@@ -57,30 +57,72 @@ bvr evaluate diarization \
 
 用 `bvr.evaluation.mix_at_snr(target, interference, snr_db)` 生成指定 SNR 的测试混合。MUSAN 用于音乐/噪声/babble，RIRS_NOISES 用于 T60 扫描。建议至少在 SNR `-5, 0, 5, 10, 15 dB` 和多档混响下分别统计 SI-SDRi、EER 与轨道纯度。
 
-## 当前已执行的小规模冒烟结果
+## 已执行的公开数据子集结果（2026-12-16）
 
-数据来自公开的 LibriSpeech `dev-clean` 校验集子集：3 位说话人、6 条 16 kHz 语音。由于只用于快速验证，以下数字**不是 Libri2Mix、VoxCeleb 或 AMI 的正式成绩**。
+以下结果是公开数据的确定性子集，不是全量榜单成绩。运行环境为 Apple M5 Pro CPU、2–4 个 ONNX Runtime 线程。
 
-### 全程重叠分离
+### Libri2Mix 16k test-clean `min`：50 / 3000 条
 
-3 对不同说话人按 0 dB、100% 重叠混合，关闭音乐/环境支路，只评估 VoxLock 说话人提取轨：
+从公开 3000 条 test-clean `min` 混合中按排序后文件名等间隔抽取 50 条，关闭音乐/环境轨，只评估 VoxLock 说话人提取。
 
-| case | SI-SDR | 混合基线 | SI-SDRi | PESQ | STOI |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| full_overlap_01 | 14.94 dB | -0.04 dB | +14.98 dB | 2.091 | 0.923 |
-| full_overlap_02 | 10.32 dB | +0.06 dB | +10.25 dB | 1.609 | 0.885 |
-| full_overlap_03 | -2.96 dB | -0.03 dB | -2.93 dB | 1.267 | 0.616 |
-| 平均 | 7.43 dB | 0.00 dB | **+7.43 dB** | **1.656** | **0.808** |
+| 指标 | 结果 |
+| --- | ---: |
+| 平均 SI-SDR | 8.23 dB |
+| 混合基线 | 0.00 dB |
+| 平均 SI-SDRi | **+8.23 dB** |
+| 中位数 SI-SDRi | +9.46 dB |
+| P10 / P90 SI-SDRi | +0.65 / +14.28 dB |
+| 最差 / 最好 SI-SDRi | -3.93 / +17.81 dB |
+| PESQ | 1.707 |
+| STOI | 0.853 |
+| 负 SI-SDRi | 5 / 50 |
 
-第三对出现负 SI-SDRi，说明声线接近或提取失败时系统表现不稳定。全量 Libri2Mix/Libri3Mix 和 SparseLibriMix 重叠率曲线尚未运行。
+全部 50 条都输出了两条估计轨，但 10% 出现负 SI-SDRi，说明整体均值不能代表困难样本。该结果只覆盖 16k `min` test-clean 的 50 条子集；完整的 3000 条、noisy `mix_both`、`max` 和 SparseLibriMix 曲线尚未运行。
 
-### 声纹 trial
+### Mini VoxCeleb1：30 位说话人 / 300 条 trial
 
-同一组 3 位说话人构造 6 个 trial（3 同人、3 不同人），结果为 AUC 1.000、EER 0%、minDCF 0。但样本量过小且来自同一朗读语料，只能验证指标链路，不能外推到 VoxCeleb1-O 或 CN-Celeb。
+使用公开 `s3prl/mini_voxceleb1` test 划分：30 位说话人、每位 10 条语音。构造 150 个同人 trial 和 150 个不同人 trial（同人与不同人各占一半），每个唯一文件只提取一次声纹后计算分数。
 
-### 合成日志
+| 指标 | 结果 |
+| --- | ---: |
+| AUC | 0.9603 |
+| EER | **10.67%** |
+| EER 阈值 | 0.5054 |
+| minDCF（p_target=0.01） | **0.6067** |
+| minDCF 阈值 | 0.6777 |
 
-一段全程双人重叠音响，以“两个说话人在整段均活跃”的人工 RTTM 为参考，`timeline.json` 测得 DER 11.38%、JER 11.38%，错误全部为遗漏，无 speaker confusion。该参考是人工重叠标签，不是 AMI/AISHELL-4/AliMeeting 的自然话轮标注。
+默认阈值 0.50 附近 FAR/FRR 约为 10.7% / 10.0%；提高到 0.60 时降到 FAR 2.7% / FRR 28.7%。这是自定义的 mini 协议，不是官方 VoxCeleb1-O；结果说明当前 BVR 前置门控与 CAM++ 组合在自然 YouTube 短语音上仍需阈值和鲁棒性优化。
+
+### AMI 真实远场会议：2 个会议
+
+音频和参考话轮来自公开 `Trelis/tiron-eval-meetings` 的 AMI `Array1-01` 单远场麦克风数据；参考来自转录话轮，使用 0.25 秒 collar。AMI 为 4 人会议。
+
+| 会议 | 聚类设置 | 预测人数 | DER | JER | miss | FA | confusion |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ES2004a（17.5 分钟） | 默认 threshold=0.5 | 36 | 56.00% | 95.24% | 15.78% | 2.79% | 37.44% |
+| ES2004a | threshold=0.8 | 7 | 38.88% | 71.31% | 15.66% | 2.76% | 20.45% |
+| EN2002a（35.7 分钟，留出） | 默认 threshold=0.5 | 52 | 64.99% | 97.14% | 14.72% | 1.24% | 49.03% |
+| EN2002a（留出） | threshold=0.8 | 6 | **21.41%** | 51.47% | 14.76% | 0.96% | 5.70% |
+
+该结果暴露了当前日志聚类的主要问题：默认 threshold 0.5 在远场会议上严重过聚类；提高到 0.8 能显著降低 DER，但在干净近场 LibriSpeech 样例上会从 4 人误并为 3 人、从 2 人误并为 1 人。当前不存在跨远近场统一的固定阈值，需要更好的日志聚类/嵌入模型或按环境校准。完整 AMI、VoxConverse、AISHELL-4、AliMeeting 尚未运行。
+
+### MUSAN 噪声 SNR 曲线
+
+1 条 LibriSpeech 干净语音 + 4 条公开 MUSAN `free-sound` 噪声，按 5 档 SNR 混合，共 20 条：
+
+| SNR | SI-SDR | SI-SDRi | PESQ | STOI | 负 SI-SDRi |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| -5 dB | 5.81 dB | +10.80 dB | 1.58 | 0.773 | 0 / 4 |
+| 0 dB | 11.92 dB | +11.92 dB | 2.05 | 0.894 | 0 / 4 |
+| 5 dB | 15.84 dB | +10.84 dB | 2.51 | 0.953 | 0 / 4 |
+| 10 dB | 20.12 dB | +10.12 dB | 2.97 | 0.980 | 0 / 4 |
+| 15 dB | 23.14 dB | +8.13 dB | 3.29 | 0.990 | 0 / 4 |
+
+这是 1 位说话人和 4 条噪声的曲线验证，不是完整 MUSAN/多说话人统计；RIRS_NOISES 的 T60 混响曲线尚未运行。
+
+### 早期 3 对合成混合冒烟
+
+最早使用 3 位 LibriSpeech 说话人、6 条语音构造的 3 对全程重叠混合仍然保留在评测记录中：平均 SI-SDRi +7.43 dB，单条范围 -2.93 至 +14.98 dB。它现在仅作为最小回归样例，不再作为主要证据。
 
 ## 全量验收建议
 
