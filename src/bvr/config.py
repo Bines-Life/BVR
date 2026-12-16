@@ -64,6 +64,11 @@ class EngineConfig:
     use_full_context_embedding: bool = True
     full_context_max_seconds: float = 60.0
     min_full_context_speech_ratio: float = 0.40
+    # None selects the embedding-model preset. Set both values explicitly to
+    # override it: a rejected VAD region is tolerated only when it is shorter
+    # than the per-region limit and rejected spans stay below the ratio limit.
+    full_context_max_rejected_ratio: float | None = None
+    full_context_max_rejected_region_seconds: float | None = None
 
     # Recognition and enrollment.
     embedding_model: str = "eres2net_base"
@@ -97,6 +102,19 @@ class EngineConfig:
                 self,
                 "match_threshold",
                 SPEAKER_MODEL_MATCH_THRESHOLDS[self.embedding_model],
+            )
+        if self.full_context_max_rejected_ratio is not None and not 0.0 <= float(
+            self.full_context_max_rejected_ratio
+        ) <= 1.0:
+            raise ValueError("full_context_max_rejected_ratio must be between 0 and 1")
+        if (
+            self.full_context_max_rejected_region_seconds is not None
+            and not 0.0
+            <= float(self.full_context_max_rejected_region_seconds)
+            <= self.max_speech_seconds
+        ):
+            raise ValueError(
+                "full_context_max_rejected_region_seconds must be between 0 and max_speech_seconds"
             )
         unit_values = {
             "vad_threshold": self.vad_threshold,
@@ -162,6 +180,28 @@ class EngineConfig:
         if self.use_full_context_embedding:
             suffix += (
                 f":ctx{self.full_context_max_seconds:.1f}"
-                f":cr{self.min_full_context_speech_ratio:.2f}:agg2"
+                f":cr{self.min_full_context_speech_ratio:.2f}"
             )
+            rejected_ratio, rejected_seconds = self.full_context_rejection_limits
+            if rejected_ratio > 0.0 or rejected_seconds > 0.0:
+                suffix += (
+                    f":rr{rejected_ratio:.2f}:rs{rejected_seconds:.2f}:agg3"
+                )
+            else:
+                suffix += ":agg2"
         return suffix
+
+    @property
+    def full_context_rejection_limits(self) -> tuple[float, float]:
+        """Return effective ``(ratio, per_region_seconds)`` rejection tolerances."""
+        if (
+            self.full_context_max_rejected_ratio is None
+            and self.full_context_max_rejected_region_seconds is None
+        ):
+            if self.embedding_model == "wespeaker_en_r34_lm":
+                return 0.15, 0.60
+            return 0.0, 0.0
+        return (
+            float(self.full_context_max_rejected_ratio or 0.0),
+            float(self.full_context_max_rejected_region_seconds or 0.0),
+        )

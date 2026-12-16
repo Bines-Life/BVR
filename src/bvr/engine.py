@@ -227,19 +227,44 @@ class VoiceprintEngine:
     ) -> bool:
         """Return whether one natural recording-level embedding is safe to use.
 
-        VAD and semantic checks remain authoritative for eligibility. When every
-        detected region is accepted, enough of the recording is speech, and the
-        input is not too long, embedding the normalized recording once preserves
-        natural pauses and phonetic context. Otherwise we keep the gated window
-        embedding so isolated speech inside a long noisy recording cannot be
-        diluted by unrelated background audio.
+        VAD and semantic checks remain authoritative for eligibility. When the
+        recording is speech-dominated and the input is not too long, embedding
+        the normalized recording once preserves natural pauses and phonetic
+        context. Rejected VAD regions are allowed only within the configured
+        span ratio and per-region limits; this prevents a brief reverberation
+        tail artifact from blocking full-context extraction. Otherwise we keep
+        the gated window embedding so isolated speech inside a long noisy
+        recording cannot be diluted by unrelated background audio.
         """
         cfg = self.config
+        rejected_ratio, rejected_seconds = cfg.full_context_rejection_limits
+        accepted_regions = [
+            region for region in regions if region.report.accepted
+        ]
+        if not accepted_regions:
+            return False
+        rejected_durations = [
+            max(0.0, region.report.end_seconds - region.report.start_seconds)
+            for region in regions
+            if not region.report.accepted
+        ]
+        candidate_duration = sum(
+            max(0.0, region.report.end_seconds - region.report.start_seconds)
+            for region in regions
+        )
+        rejected_duration = sum(rejected_durations)
+        rejection_within_ratio = (
+            rejected_duration <= rejected_ratio * candidate_duration + 1e-9
+        )
+        rejection_within_region_limit = all(
+            duration <= rejected_seconds + 1e-9 for duration in rejected_durations
+        )
         return (
             cfg.use_full_context_embedding
             and raw_region_count > 0
             and len(regions) == raw_region_count
-            and all(region.report.accepted for region in regions)
+            and rejection_within_ratio
+            and rejection_within_region_limit
             and duration_seconds <= cfg.full_context_max_seconds
             and speech_ratio >= cfg.min_full_context_speech_ratio
         )

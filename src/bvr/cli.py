@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import soundfile as sf
@@ -354,9 +354,11 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
         response_index = {
             path: index % len(room_responses) for index, path in enumerate(unique_files)
         }
-    embedding_cache = {}
+    embedding_cache: dict[Path, np.ndarray | None] = {}
+    unavailable: dict[Path, str] = {}
+    allow_rejections = bool(getattr(args, "allow_rejections", False))
 
-    def cached_embedding(path: Path) -> np.ndarray:
+    def cached_embedding(path: Path) -> np.ndarray | None:
         resolved = path.expanduser().resolve()
         if resolved not in embedding_cache:
             source: Any = resolved
@@ -378,20 +380,65 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
                 internal.report.status is not AnalysisStatus.READY
                 or internal.embedding is None
             ):
+                if allow_rejections:
+                    unavailable[resolved] = internal.report.reason
+                    embedding_cache[resolved] = None
+                    return None
                 raise EnrollmentError(
                     f"trial 音频不可用：{resolved.name} ({internal.report.reason})"
                 )
             embedding_cache[resolved] = internal.embedding
         return embedding_cache[resolved]
 
+    usable_trials = trials
+    coverage: dict[str, Any] | None = None
+    if allow_rejections:
+        unique_files = sorted(
+            path.expanduser().resolve()
+            for trial in trials
+            for path in (trial.left, trial.right)
+        )
+        # Paths can repeat across trials; the cache keeps each file single-pass.
+        for path in dict.fromkeys(unique_files):
+            cached_embedding(path)
+        usable_trials = [
+            trial
+            for trial in trials
+            if embedding_cache[trial.left.expanduser().resolve()] is not None
+            and embedding_cache[trial.right.expanduser().resolve()] is not None
+        ]
+        coverage = {
+            "files_total": len(embedding_cache),
+            "files_scored": sum(
+                value is not None for value in embedding_cache.values()
+            ),
+            "files_rejected": len(unavailable),
+            "trials_total": len(trials),
+            "trials_scored": len(usable_trials),
+            "trial_coverage": (
+                len(usable_trials) / len(trials) if trials else 0.0
+            ),
+            "rejected": [
+                {"file": str(path), "reason": reason}
+                for path, reason in unavailable.items()
+            ],
+        }
+        if not usable_trials:
+            raise EnrollmentError("所有 trial 均因门控拒绝而无法评测")
+
     report = evaluate_speaker_trials(
-        trials,
+        usable_trials,
         lambda left, right: float(
-            np.dot(cached_embedding(left), cached_embedding(right))
+            np.dot(
+                cast(np.ndarray, cached_embedding(left)),
+                cast(np.ndarray, cached_embedding(right)),
+            )
         ),
         p_target=args.p_target,
     )
     payload = report.to_dict()
+    if coverage is not None:
+        payload["coverage"] = coverage
     if room_responses and response_root is not None:
         payload["room_responses"] = {
             "directory": str(response_root),
@@ -415,6 +462,11 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
         )
         if room_responses:
             print(f"room-responses={len(room_responses)} (full BVR pipeline)")
+        if coverage is not None:
+            print(
+                f"coverage: files={coverage['files_scored']}/{coverage['files_total']} "
+                f"trials={coverage['trials_scored']}/{coverage['trials_total']}"
+            )
     return 0
 
 
@@ -785,6 +837,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--room-responses",
         metavar="DIR",
         help="对唯一语音按排序后循环施加目录内 RIR，评测完整 BVR 链路的混响鲁棒性",
+    )
+    speaker_eval.add_argument(
+        "--allow-rejections",
+        action="store_true",
+        help="跳过门控拒绝的语音及涉及它们的 trial，并在报告记录覆盖率",
     )
     speaker_eval.add_argument("--out", metavar="JSON")
     speaker_eval.add_argument("--json", action="store_true")

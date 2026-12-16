@@ -213,7 +213,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 4. 原始片段已有足够 Speech、干扰低于 `high_interference_threshold` 时，直接使用原始人声提取嵌入。这一步很重要，较强的增强有时会改变说话人特征，因此不应无条件降噪。
 5. 原始 Speech 足够但干扰较高时，尝试 GTCRN；增强后还需要再次通过 Speech 和残余干扰检查，否则回到原始片段或拒绝。
 6. 有效片段先做响度和峰值归一化，并保留 2 秒固定窗口向量，用于质量检查、说话人一致性和逐区域匹配。
-7. 如果一次输入的所有 VAD 区域都通过门控、有效人声占比不低于 40%、时长不超过 60 秒，并且窗口一致性检查通过，再对归一化后的完整录音提取一次当前嵌入模型的上下文向量。否则继续使用门控后的窗口聚合，避免长音乐/噪声或远距离非人声片段稀释声纹。注册时按样本有效时长和质量聚合这些样本向量。
+7. 如果有效人声占比不低于 40%、时长不超过 60 秒，并且窗口一致性检查通过，再对归一化后的完整录音提取一次当前嵌入模型的上下文向量。ERes2Net-Base 与 CAM++ 要求所有 VAD 区域都通过门控；英文 WeSpeaker 额外允许每个不超过 0.60 秒、合计不超过全部候选区时长 15% 的拒绝片段，避免混响尾音或短噪声误触发使整段录音退回短窗口。至少一个区域通过的要求不变，其他模型仍采用严格边界。否则继续使用门控后的窗口聚合，避免长音乐/噪声或远距离非人声片段稀释声纹。注册时按样本有效时长和质量聚合这些样本向量。
 
 `bvr analyze` 的结果会显示每个区域的原始 Speech 概率、最终 Speech 概率、原始/残余干扰概率、是否启用降噪和拒绝原因。
 
@@ -223,6 +223,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 - `--denoise off`：始终只使用原始人声；适合声纹模型在目标噪声下已足够稳健时。
 - `--denoise always`：对通过原始人声证据门控的片段都尝试增强；增强后仍要满足质量条件。
 - `--no-full-context-embedding`：关闭整段上下文嵌入，恢复 v0.3.0 的逐段固定窗口算法和声纹库指纹。v0.3.1 默认算法会拒绝直接打开 v0.3.0 声纹库，避免混用两种向量；请注册到新库，或评估期间显式使用该开关。
+- `EngineConfig(full_context_max_rejected_ratio=..., full_context_max_rejected_region_seconds=...)`：同时设置两个值可覆盖整段上下文的拒绝片段容忍度。v0.5.0 的 WeSpeaker 默认使用 `0.15 / 0.60 s`，配方指纹升级为 `agg3`，旧英文声纹库需重新注册；把两个值都显式设为 `0` 可恢复严格策略和 `agg2` 指纹，继续打开旧英文库。
 - `EngineConfig(min_raw_speech_evidence=..., high_interference_threshold=..., residual_interference_threshold=...)`：用于在目标麦克风和噪声环境中调参。
 
 ## 默认阈值与校准

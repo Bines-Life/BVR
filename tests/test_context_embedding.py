@@ -19,11 +19,17 @@ from bvr.types import AnalysisReport, AnalysisStatus, QualityReport, RegionRepor
 from bvr.vad import SpeechSegment
 
 
-def _region(*, accepted: bool = True) -> _RegionInternal:
+def _region(
+    *,
+    accepted: bool = True,
+    index: int = 0,
+    start: float = 0.0,
+    end: float = 2.0,
+) -> _RegionInternal:
     report = RegionReport(
-        index=0,
-        start_seconds=0.0,
-        end_seconds=2.0,
+        index=index,
+        start_seconds=start,
+        end_seconds=end,
         accepted=accepted,
         denoised=False,
         quality_score=0.9 if accepted else 0.0,
@@ -79,6 +85,71 @@ def test_full_context_eligibility_requires_gate_consistency_and_limits() -> None
     assert not engine._can_use_full_context_embedding(**kwargs)
 
 
+def test_wespeaker_full_context_tolerates_minor_rejected_vad_region() -> None:
+    engine = object.__new__(VoiceprintEngine)
+    engine.config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    accepted = _region(index=0, start=0.0, end=4.0)
+    short_rejected = _region(accepted=False, index=1, start=4.0, end=4.5)
+    kwargs = {
+        "duration_seconds": 8.0,
+        "raw_region_count": 2,
+        "regions": (accepted, short_rejected),
+        "speech_ratio": 0.5,
+    }
+    assert engine._can_use_full_context_embedding(**kwargs)
+
+    too_much_rejected = _region(accepted=False, index=1, start=4.0, end=5.0)
+    assert not engine._can_use_full_context_embedding(
+        **{**kwargs, "regions": (accepted, too_much_rejected)}
+    )
+    short_accepted = _region(index=0, start=0.0, end=3.0)
+    ratio_exceeded = _region(accepted=False, index=1, start=3.0, end=3.6)
+    assert not engine._can_use_full_context_embedding(
+        **{**kwargs, "regions": (short_accepted, ratio_exceeded)}
+    )
+    long_accepted = _region(index=0, start=0.0, end=10.0)
+    long_rejected = _region(accepted=False, index=1, start=10.0, end=10.7)
+    assert not engine._can_use_full_context_embedding(
+        **{
+            **kwargs,
+            "duration_seconds": 20.0,
+            "raw_region_count": 2,
+            "regions": (long_accepted, long_rejected),
+        }
+    )
+    only_rejected = _region(accepted=False, index=0, start=0.0, end=1.0)
+    assert not engine._can_use_full_context_embedding(
+        **{
+            **kwargs,
+            "raw_region_count": 1,
+            "regions": (only_rejected,),
+        }
+    )
+
+
+def test_rejection_tolerance_is_model_preset_and_explicitly_configurable() -> None:
+    default_chinese = EngineConfig()
+    assert default_chinese.full_context_rejection_limits == (0.0, 0.0)
+    english = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    assert english.full_context_rejection_limits == (0.15, 0.6)
+    explicit = EngineConfig(
+        full_context_max_rejected_ratio=0.15,
+        full_context_max_rejected_region_seconds=0.9,
+    )
+    assert explicit.full_context_rejection_limits == (0.15, 0.9)
+    disabled = EngineConfig(
+        embedding_model="wespeaker_en_r34_lm",
+        full_context_max_rejected_ratio=0.0,
+        full_context_max_rejected_region_seconds=0.0,
+    )
+    assert disabled.full_context_rejection_limits == (0.0, 0.0)
+    assert disabled.embedding_recipe_suffix == default_chinese.embedding_recipe_suffix
+    with pytest.raises(ValueError, match="ratio"):
+        EngineConfig(full_context_max_rejected_ratio=1.1)
+    with pytest.raises(ValueError, match="region_seconds"):
+        EngineConfig(full_context_max_rejected_region_seconds=11.0)
+
+
 def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
     legacy = EngineConfig(use_full_context_embedding=False)
     assert (
@@ -88,6 +159,11 @@ def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
     current = EngineConfig()
     assert current.embedding_recipe_suffix.endswith(":ctx60.0:cr0.40:agg2")
     assert current.embedding_recipe_suffix != legacy.embedding_recipe_suffix
+    english = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    assert english.embedding_recipe_suffix.endswith(
+        ":ctx60.0:cr0.40:rr0.15:rs0.60:agg3"
+    )
+    assert english.embedding_recipe_suffix != current.embedding_recipe_suffix
 
 
 def test_match_threshold_uses_model_preset_unless_explicitly_overridden() -> None:
