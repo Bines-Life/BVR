@@ -175,3 +175,21 @@ def test_ambiguous_identity_is_visible_in_track_notes() -> None:
     assert tracks[0].speaker_id is None
     assert tracks[0].identity_score is None
     assert "identity withheld: top candidates are too close" in tracks[0].notes
+
+
+def test_blind_extraction_records_voiceprint_model_used_for_analysis() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig(
+        voiceprint_model="wespeaker_en_r34_lm"
+    )
+    candidate = _SpeechCandidate(
+        audio=np.ones(1600, dtype=np.float32) * 0.1,
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("voxlock:blind_peel",),
+    )
+
+    tracks = decomposer._speech_rendered_tracks([candidate], 1.0, 0.1)
+
+    assert tracks[0].models == ("voxlock", "wespeaker_en_r34_lm")

@@ -822,6 +822,16 @@ class Decomposer:
                     if any("voxlock" in item for item in candidate.origins)
                     else "region slice"
                 )
+            models: list[str] = []
+            if any(item.startswith("diarization:") for item in candidate.origins):
+                models.extend(
+                    ("pyannote-segmentation-3.0", self.config.diarization_embedding)
+                )
+            if any("voxlock" in item for item in candidate.origins):
+                models.append("voxlock")
+            # Candidate analysis always extracts a voiceprint for consistency,
+            # duplicate suppression, and optional gallery identity mapping.
+            models.append(self.config.voiceprint_model)
             rendered.append(
                 _RenderedTrack(
                     track_id=track_id,
@@ -840,22 +850,7 @@ class Decomposer:
                     speaker_id=track_speaker,
                     display_name=display_name,
                     identity_score=candidate.identity_score,
-                    models=(
-                        (
-                            "pyannote-segmentation-3.0",
-                            self.config.diarization_embedding,
-                        )
-                        if any(
-                            item.startswith("diarization:")
-                            for item in candidate.origins
-                        )
-                        else ()
-                    )
-                    + (
-                        ("voxlock",)
-                        if any("voxlock" in item for item in candidate.origins)
-                        else ()
-                    ),
+                    models=tuple(dict.fromkeys(models)),
                     notes=tuple(notes),
                 )
             )
@@ -1238,6 +1233,7 @@ class Decomposer:
                     if self._diarizer is not None
                     else None
                 ),
+                "voiceprint_model": cfg.voiceprint_model,
             },
         )
         (output / "timeline.json").write_text(
