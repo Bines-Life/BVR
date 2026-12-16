@@ -103,6 +103,110 @@ AUDIO_TAGGER_ARCHIVE = ArchiveAsset(
     ),
 )
 
+_PYANNOTE_PREFIX = "sherpa-onnx-pyannote-segmentation-3-0"
+PYANNOTE_SEGMENTATION_MODEL = ModelAsset(
+    key="pyannote_segmentation",
+    filename="diarization/pyannote_segmentation_3_0.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speaker-segmentation-models/"
+        f"{_PYANNOTE_PREFIX}.tar.bz2"
+    ),
+    sha256="220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+    size=5_992_913,
+    license="MIT",
+)
+PYANNOTE_SEGMENTATION_ARCHIVE = ArchiveAsset(
+    key="pyannote_segmentation_archive",
+    filename=".downloads/pyannote_segmentation.tar.bz2",
+    url=PYANNOTE_SEGMENTATION_MODEL.url,
+    sha256="24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+    size=6_958_444,
+    license="MIT",
+    members=((f"{_PYANNOTE_PREFIX}/model.onnx", PYANNOTE_SEGMENTATION_MODEL),),
+)
+
+_VOXLOCK_PREFIX = "sherpa-onnx-voxlock-int8"
+VOXLOCK_ENROLL_MODEL = ModelAsset(
+    key="voxlock_enroll",
+    filename="voxlock/enroll.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speech-enhancement-models/"
+        f"{_VOXLOCK_PREFIX}.tar.bz2"
+    ),
+    sha256="5d06048c156bb8cd422d29848e6d38fb26a7b39f6f7fd92eccf2a6ed1ce003c6",
+    size=12_476_014,
+    license="Apache-2.0",
+)
+VOXLOCK_CHUNK_MODEL = ModelAsset(
+    key="voxlock_chunk",
+    filename="voxlock/chunk_int8.onnx",
+    url=VOXLOCK_ENROLL_MODEL.url,
+    sha256="df61a9d0062b0adbcf1182302b1eb8b815f15ac47ea4923e8e164c1aff64121d",
+    size=66_608_910,
+    license="Apache-2.0",
+)
+VOXLOCK_ARCHIVE = ArchiveAsset(
+    key="voxlock_archive",
+    filename=".downloads/voxlock_int8.tar.bz2",
+    url=VOXLOCK_ENROLL_MODEL.url,
+    sha256="bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b",
+    size=72_508_647,
+    license="Apache-2.0",
+    members=(
+        (f"{_VOXLOCK_PREFIX}/enroll.onnx", VOXLOCK_ENROLL_MODEL),
+        (f"{_VOXLOCK_PREFIX}/chunk_int8.onnx", VOXLOCK_CHUNK_MODEL),
+    ),
+)
+
+_SPLEETER_PREFIX = "sherpa-onnx-spleeter-2stems-int8"
+SPLEETER_VOCALS_MODEL = ModelAsset(
+    key="spleeter_vocals",
+    filename="spleeter/vocals.int8.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "source-separation-models/"
+        f"{_SPLEETER_PREFIX}.tar.bz2"
+    ),
+    sha256="6e9721864c0c1a6d86eaae92de71637b2daeb3df769c9c536053b46be8dd10aa",
+    size=26_238_864,
+    license="MIT",
+)
+SPLEETER_ACCOMPANIMENT_MODEL = ModelAsset(
+    key="spleeter_accompaniment",
+    filename="spleeter/accompaniment.int8.onnx",
+    url=SPLEETER_VOCALS_MODEL.url,
+    sha256="53a96a0d1520b45b8f3cc53262e3725defb686fc3a17490932f050721f4583f1",
+    size=26_238_869,
+    license="MIT",
+)
+SPLEETER_ARCHIVE = ArchiveAsset(
+    key="spleeter_archive",
+    filename=".downloads/spleeter_2stems_int8.tar.bz2",
+    url=SPLEETER_VOCALS_MODEL.url,
+    sha256="c5dc8edfa08cc9a6d82670fcca15cfe671e446385e1a28c9da8c1816d238ea17",
+    size=48_623_481,
+    license="MIT",
+    members=(
+        (f"{_SPLEETER_PREFIX}/vocals.int8.onnx", SPLEETER_VOCALS_MODEL),
+        (f"{_SPLEETER_PREFIX}/accompaniment.int8.onnx", SPLEETER_ACCOMPANIMENT_MODEL),
+    ),
+)
+
+MODEL_ASSETS = (
+    CAMPPUS_MODEL,
+    SILERO_VAD_MODEL,
+    GTCRN_MODEL,
+    AUDIO_TAGGER_MODEL,
+    AUDIO_TAGGER_LABELS,
+    PYANNOTE_SEGMENTATION_MODEL,
+    VOXLOCK_ENROLL_MODEL,
+    VOXLOCK_CHUNK_MODEL,
+    SPLEETER_VOCALS_MODEL,
+    SPLEETER_ACCOMPANIMENT_MODEL,
+)
+
 
 @dataclass(frozen=True)
 class ModelPaths:
@@ -111,6 +215,11 @@ class ModelPaths:
     gtcrn: Path | None
     audio_tagger_model: Path | None
     audio_tagger_labels: Path | None
+    pyannote_segmentation: Path | None = None
+    voxlock_enroll: Path | None = None
+    voxlock_chunk: Path | None = None
+    spleeter_vocals: Path | None = None
+    spleeter_accompaniment: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:
@@ -242,18 +351,21 @@ def _download_asset(asset: ModelAsset, models_dir: Path) -> Path:
         temporary.unlink(missing_ok=True)
 
 
-def _extract_archive(models_dir: Path) -> None:
-    archive_path = models_dir / AUDIO_TAGGER_ARCHIVE.filename
-    archive_asset = ModelAsset(
-        key=AUDIO_TAGGER_ARCHIVE.key,
-        filename=AUDIO_TAGGER_ARCHIVE.filename,
-        url=AUDIO_TAGGER_ARCHIVE.url,
-        sha256=AUDIO_TAGGER_ARCHIVE.sha256,
-        size=AUDIO_TAGGER_ARCHIVE.size,
-        license=AUDIO_TAGGER_ARCHIVE.license,
+def _archive_model_asset(archive: ArchiveAsset) -> ModelAsset:
+    return ModelAsset(
+        key=archive.key,
+        filename=archive.filename,
+        url=archive.url,
+        sha256=archive.sha256,
+        size=archive.size,
+        license=archive.license,
     )
-    _download_asset(archive_asset, models_dir)
-    wanted = dict(AUDIO_TAGGER_ARCHIVE.members)
+
+
+def _extract_archive(models_dir: Path, spec: ArchiveAsset) -> None:
+    archive_path = models_dir / spec.filename
+    _download_asset(_archive_model_asset(spec), models_dir)
+    wanted = dict(spec.members)
     extracted: set[str] = set()
     with tarfile.open(archive_path, "r:bz2") as archive:
         for member in archive.getmembers():
@@ -277,7 +389,7 @@ def _extract_archive(models_dir: Path) -> None:
                 temporary.unlink(missing_ok=True)
     missing = set(wanted) - extracted
     if missing:
-        raise ModelError(f"音效标签模型压缩包缺少文件：{', '.join(sorted(missing))}")
+        raise ModelError(f"{spec.key} 压缩包缺少文件：{', '.join(sorted(missing))}")
     archive_path.unlink(missing_ok=True)
     try:
         archive_path.parent.rmdir()
@@ -285,11 +397,37 @@ def _extract_archive(models_dir: Path) -> None:
         pass
 
 
+def _ensure_archive(
+    root: Path,
+    spec: ArchiveAsset,
+    *,
+    download: bool,
+    display_name: str,
+) -> None:
+    if all(_matches(root / asset.filename, asset) for _, asset in spec.members):
+        return
+    if not download:
+        existing = [
+            root / asset.filename
+            for _, asset in spec.members
+            if (root / asset.filename).exists()
+        ]
+        if existing:
+            raise ModelChecksumError(
+                f"{display_name} 文件校验失败；请重新运行 `bvr models download`"
+            )
+        raise ModelUnavailableError(f"缺少{display_name}；请运行 `bvr models download`")
+    _extract_archive(root, spec)
+
+
 def ensure_models(
     models_dir: Path | str | None = None,
     *,
     include_denoiser: bool = True,
     include_semantic: bool = True,
+    include_diarization: bool = False,
+    include_target_extraction: bool = False,
+    include_music_separation: bool = False,
     download: bool = True,
 ) -> ModelPaths:
     """Verify local models and optionally download missing pinned assets."""
@@ -317,25 +455,33 @@ def ensure_models(
                 )
             _download_asset(asset, root)
         if include_semantic:
-            tagger_ok = all(
-                _matches(root / asset.filename, asset)
-                for _, asset in AUDIO_TAGGER_ARCHIVE.members
+            _ensure_archive(
+                root,
+                AUDIO_TAGGER_ARCHIVE,
+                download=download,
+                display_name="音效标签模型",
             )
-            if not tagger_ok:
-                if not download:
-                    existing = [
-                        root / asset.filename
-                        for _, asset in AUDIO_TAGGER_ARCHIVE.members
-                        if (root / asset.filename).exists()
-                    ]
-                    if existing:
-                        raise ModelChecksumError(
-                            "音效标签模型文件校验失败；请重新运行 `bvr models download`"
-                        )
-                    raise ModelUnavailableError(
-                        "缺少音效标签模型；请运行 `bvr models download` 或关闭语义过滤"
-                    )
-                _extract_archive(root)
+        if include_diarization:
+            _ensure_archive(
+                root,
+                PYANNOTE_SEGMENTATION_ARCHIVE,
+                download=download,
+                display_name="说话人分段模型",
+            )
+        if include_target_extraction:
+            _ensure_archive(
+                root,
+                VOXLOCK_ARCHIVE,
+                download=download,
+                display_name="目标说话人提取模型",
+            )
+        if include_music_separation:
+            _ensure_archive(
+                root,
+                SPLEETER_ARCHIVE,
+                download=download,
+                display_name="音乐分离模型",
+            )
 
     return ModelPaths(
         campplus=root / CAMPPUS_MODEL.filename,
@@ -347,6 +493,21 @@ def ensure_models(
         audio_tagger_labels=(root / AUDIO_TAGGER_LABELS.filename)
         if include_semantic
         else None,
+        pyannote_segmentation=(root / PYANNOTE_SEGMENTATION_MODEL.filename)
+        if include_diarization
+        else None,
+        voxlock_enroll=(root / VOXLOCK_ENROLL_MODEL.filename)
+        if include_target_extraction
+        else None,
+        voxlock_chunk=(root / VOXLOCK_CHUNK_MODEL.filename)
+        if include_target_extraction
+        else None,
+        spleeter_vocals=(root / SPLEETER_VOCALS_MODEL.filename)
+        if include_music_separation
+        else None,
+        spleeter_accompaniment=(root / SPLEETER_ACCOMPANIMENT_MODEL.filename)
+        if include_music_separation
+        else None,
     )
 
 
@@ -357,14 +518,7 @@ def model_status(models_dir: Path | str | None = None) -> list[dict]:
         else default_models_dir()
     )
     rows = []
-    assets = [
-        CAMPPUS_MODEL,
-        SILERO_VAD_MODEL,
-        GTCRN_MODEL,
-        AUDIO_TAGGER_MODEL,
-        AUDIO_TAGGER_LABELS,
-    ]
-    for asset in assets:
+    for asset in MODEL_ASSETS:
         path = root / asset.filename
         present = path.is_file()
         rows.append(

@@ -32,6 +32,26 @@ class AudioData:
         return float(len(self.samples)) / float(self.sample_rate)
 
 
+@dataclass(frozen=True)
+class MasterAudio:
+    """Decoded source audio at its original sample rate and channel layout."""
+
+    samples: np.ndarray
+    sample_rate: int
+
+    @property
+    def channels(self) -> int:
+        return int(self.samples.shape[1])
+
+    @property
+    def frame_count(self) -> int:
+        return int(self.samples.shape[0])
+
+    @property
+    def duration_seconds(self) -> float:
+        return self.frame_count / float(self.sample_rate)
+
+
 def db_from_amplitude(value: float) -> float | None:
     if not np.isfinite(value) or value <= 0.0:
         return None
@@ -179,6 +199,41 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
         source_channels=source_channels,
         clipping_ratio=clipping,
     )
+
+
+def load_master_audio(source: AudioInput, *, fallback_rate: int = 16000) -> MasterAudio:
+    """Decode the source without downmixing or resampling when possible."""
+    if isinstance(source, AudioData):
+        data = np.asarray(source.samples, dtype=np.float32)[:, None]
+        sample_rate = source.sample_rate
+    elif (
+        isinstance(source, tuple)
+        and len(source) == 2
+        and isinstance(source[0], np.ndarray)
+    ):
+        array, rate = source
+        if isinstance(rate, bool) or int(rate) <= 0:
+            raise AudioLoadError("音频采样率必须是正整数")
+        data = np.asarray(array, dtype=np.float32)
+        if data.ndim == 1:
+            data = data[:, None]
+        if data.ndim != 2 or data.shape[0] == 0:
+            raise AudioLoadError("主音频数组必须是非空的 (samples, channels)")
+        sample_rate = int(rate)
+    elif isinstance(source, np.ndarray):
+        raise AudioLoadError("直接传入数组时必须同时提供采样率：(samples, sample_rate)")
+    elif isinstance(source, bytes):
+        data, sample_rate = _from_bytes(source)
+    elif isinstance(source, (str, Path)):
+        data, sample_rate = _read_file(Path(source).expanduser(), fallback_rate)
+    else:
+        raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
+    if data.ndim == 1:
+        data = data[:, None]
+    if not np.all(np.isfinite(data)):
+        data = np.nan_to_num(data, nan=0.0, posinf=1.0, neginf=-1.0)
+    data = np.ascontiguousarray(np.clip(data, -1.0, 1.0), dtype=np.float32)
+    return MasterAudio(samples=data, sample_rate=sample_rate)
 
 
 def remove_dc(samples: np.ndarray) -> np.ndarray:

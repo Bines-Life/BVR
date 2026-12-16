@@ -107,12 +107,19 @@ class SemanticAssessor:
     def assess(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> SemanticAssessment:
+        probabilities = self.probabilities(samples, sample_rate)
+        if not probabilities:
+            return SemanticAssessment()
+        return classify_probabilities(probabilities)
+
+    def probabilities(
+        self, samples: np.ndarray, sample_rate: int = 16000
+    ) -> dict[str, float]:
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if len(audio) == 0:
-            return SemanticAssessment()
+            return {}
         with self._lock:
             stream = self._tagger.create_stream()
             stream.accept_waveform(float(sample_rate), audio.tolist())
             events = self._tagger.compute(stream, self._label_count)
-        probabilities = {event.name: float(event.prob) for event in events}
-        return classify_probabilities(probabilities)
+        return {event.name: float(event.prob) for event in events}
