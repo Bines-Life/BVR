@@ -167,6 +167,7 @@ class SherpaDiarizer:
             clustering=sherpa_onnx.FastClusteringConfig(
                 num_clusters=int(num_speakers),
                 threshold=float(cluster_threshold),
+                compute_confidence=True,
             ),
             min_duration_on=float(min_duration_on),
             min_duration_off=float(min_duration_off),

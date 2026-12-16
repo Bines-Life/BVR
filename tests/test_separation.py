@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
+import bvr.separation as separation_module
 from bvr.cli import build_parser
 from bvr.decomposer import DecompositionConfig
 from bvr.separation import DiarizationSegment, pad_diarization_segments
@@ -77,3 +81,58 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
 
     assert diarize.boundary_padding == 0.0
     assert decompose.diarization_boundary_padding == 0.25
+
+
+def test_sherpa_diarizer_enables_cluster_confidence_and_pads_segments(
+    tmp_path, monkeypatch
+) -> None:
+    segmentation = tmp_path / "segmentation.onnx"
+    embedding = tmp_path / "embedding.onnx"
+    segmentation.write_bytes(b"placeholder")
+    embedding.write_bytes(b"placeholder")
+    captured = {}
+
+    class FakeDiarizer:
+        sample_rate = 16000
+
+        def __init__(self, config):
+            captured["config"] = config
+
+        def process(self, audio):
+            segments = [
+                SimpleNamespace(
+                    start=1.0,
+                    end=2.0,
+                    speaker=0,
+                    confidence=0.7,
+                )
+            ]
+            return SimpleNamespace(
+                sort_by_start_time=lambda: segments,
+                num_speakers=1,
+            )
+
+    monkeypatch.setattr(
+        separation_module.sherpa_onnx,
+        "OfflineSpeakerDiarization",
+        FakeDiarizer,
+    )
+    diarizer = separation_module.SherpaDiarizer(
+        segmentation,
+        embedding,
+        cluster_threshold=0.85,
+        boundary_padding_seconds=0.25,
+        num_threads=1,
+    )
+    result = diarizer.process(np.zeros(3 * 16000, dtype=np.float32))
+
+    assert captured["config"].clustering.compute_confidence is True
+    assert captured["config"].clustering.threshold == pytest.approx(0.85)
+    assert result.segments == (
+        separation_module.DiarizationSegment(
+            start=0.75,
+            end=2.25,
+            speaker=0,
+            confidence=0.7,
+        ),
+    )

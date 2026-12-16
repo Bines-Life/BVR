@@ -89,6 +89,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 - `speech.*.wav`：VoxLock 目标说话人提取轨；非重叠且未启用提取时会回退为原音区域切片。
 - 日志后处理只把说话人片段扩展到紧邻、未被原始片段占用的时间；两个说话人面向同一短空隙时都可能进入该空隙，因此保留重叠说话的可能性。可用 `--diarization-boundary-padding 0` 恢复 v0.5 的原始边界。
+- `bvr diarize meeting.wav --json` 的每个片段包含 `confidence`：它是聚类阶段基于余弦距离计算的 silhouette 均值，范围为 `-1` 到 `1`；`-2` 表示该片段无法计算置信度（例如只有一个聚类或没有可用的嵌入区间）。它是聚类诊断信号，不是说话人身份概率，当前不会自动丢弃低置信片段。
 - `background.wav`：始终保留去除已提取人声后的残差混合，避免未分类声音丢失。
 - `music.wav`：有音乐区域时，使用全混音 Spleeter 伴奏 stem 按音乐/歌声时间遮罩。
 - `music.vocals.wav`：有歌声区域时，使用去除说话人后的 Spleeter 人声 stem。
