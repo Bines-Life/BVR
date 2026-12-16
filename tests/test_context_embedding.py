@@ -90,6 +90,20 @@ def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
     assert current.embedding_recipe_suffix != legacy.embedding_recipe_suffix
 
 
+def test_match_threshold_uses_model_preset_unless_explicitly_overridden() -> None:
+    assert EngineConfig(embedding_model="campplus").match_threshold == 0.50
+    assert EngineConfig(embedding_model="eres2net_base").match_threshold == 0.525
+    assert (
+        EngineConfig(embedding_model="wespeaker_en_r34_lm").match_threshold == 0.42
+    )
+    assert (
+        EngineConfig(
+            embedding_model="wespeaker_en_r34_lm", match_threshold=0.47
+        ).match_threshold
+        == 0.47
+    )
+
+
 class _FakeGallery:
     def __init__(self) -> None:
         self.embedding: np.ndarray | None = None

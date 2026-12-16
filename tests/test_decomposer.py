@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from bvr.audio import MasterAudio
+from bvr.config import EngineConfig
 from bvr.decomposer import (
     Decomposer,
     DecompositionConfig,
@@ -71,3 +74,29 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
     )()
     assert engine._duplicate_index(same_wave, [first]) == 0
     assert engine._duplicate_index(different, [first]) is None
+
+
+def test_known_identity_mapping_uses_selected_model_threshold() -> None:
+    engine = object.__new__(Decomposer)
+    engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    engine._gallery = SimpleNamespace(
+        search=lambda embedding, top_k=1: [
+            {
+                "score": 0.44,
+                "threshold": None,
+                "speaker_id": "alice",
+                "display_name": "Alice",
+            }
+        ]
+    )
+    candidate = SimpleNamespace(
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        speaker_id=None,
+        display_name=None,
+        identity_score=None,
+    )
+
+    engine._assign_known_identities([candidate])
+
+    assert candidate.speaker_id == "alice"
+    assert candidate.identity_score == 0.44

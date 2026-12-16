@@ -103,10 +103,17 @@ class DecompositionConfig:
             raise ValueError("max_speakers must be positive")
         if self.num_speakers != -1 and not 1 <= self.num_speakers <= self.max_speakers:
             raise ValueError("num_speakers must be -1 or between 1 and max_speakers")
-        allowed_models = {"campplus", "eres2net_base"}
-        if self.voiceprint_model not in allowed_models:
-            raise ValueError("voiceprint_model 必须是 campplus 或 eres2net_base")
-        if self.diarization_embedding not in allowed_models:
+        allowed_voiceprint_models = {
+            "campplus",
+            "eres2net_base",
+            "wespeaker_en_r34_lm",
+        }
+        allowed_diarization_models = {"campplus", "eres2net_base"}
+        if self.voiceprint_model not in allowed_voiceprint_models:
+            raise ValueError(
+                "voiceprint_model 必须是 campplus、eres2net_base 或 wespeaker_en_r34_lm"
+            )
+        if self.diarization_embedding not in allowed_diarization_models:
             raise ValueError("diarization_embedding 必须是 campplus 或 eres2net_base")
         for name in (
             "cluster_threshold",
@@ -259,6 +266,7 @@ class Decomposer:
                     and cfg.diarization_embedding == "eres2net_base"
                 )
             ),
+            include_wespeaker_en=(cfg.voiceprint_model == "wespeaker_en_r34_lm"),
             download=cfg.auto_download,
         )
         self._engine_config = EngineConfig(
@@ -552,7 +560,11 @@ class Decomposer:
             if not rows:
                 continue
             top = rows[0]
-            threshold = top["threshold"] if top["threshold"] is not None else 0.5
+            threshold = (
+                top["threshold"]
+                if top["threshold"] is not None
+                else self._engine_config.match_threshold
+            )
             if top["score"] >= threshold:
                 candidate.speaker_id = top["speaker_id"]
                 candidate.display_name = top["display_name"]

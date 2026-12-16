@@ -14,12 +14,23 @@ class DenoiseMode(str, Enum):
     ALWAYS = "always"
 
 
+SPEAKER_MODEL_MATCH_THRESHOLDS = {
+    "campplus": 0.50,
+    "eres2net_base": 0.525,
+    "wespeaker_en_r34_lm": 0.42,
+}
+
+SPEAKER_MODELS = tuple(SPEAKER_MODEL_MATCH_THRESHOLDS)
+_AUTO_MATCH_THRESHOLD = -1.0
+
+
 @dataclass(frozen=True)
 class EngineConfig:
     """Runtime settings for speech gating, embeddings, and matching.
 
-    The defaults are intentionally conservative. Deployments should calibrate
-    ``match_threshold`` on their own microphones and enrolled population.
+    ``match_threshold`` defaults to a model-specific starting point and can be
+    overridden explicitly. Deployments should calibrate it on their own
+    microphones and enrolled population.
     """
 
     sample_rate: int = 16000
@@ -56,7 +67,7 @@ class EngineConfig:
 
     # Recognition and enrollment.
     embedding_model: str = "eres2net_base"
-    match_threshold: float = 0.525
+    match_threshold: float = _AUTO_MATCH_THRESHOLD
     match_margin: float = 0.05
     min_enrollment_consistency: float = 0.20
     warn_enrollment_consistency: float = 0.40
@@ -78,8 +89,15 @@ class EngineConfig:
             raise ValueError("BVR models require sample_rate=16000")
         if isinstance(self.denoise_mode, str):
             object.__setattr__(self, "denoise_mode", DenoiseMode(self.denoise_mode))
-        if self.embedding_model not in {"campplus", "eres2net_base"}:
-            raise ValueError("embedding_model 必须是 campplus 或 eres2net_base")
+        if self.embedding_model not in SPEAKER_MODEL_MATCH_THRESHOLDS:
+            allowed = "、".join(SPEAKER_MODEL_MATCH_THRESHOLDS)
+            raise ValueError(f"embedding_model 必须是 {allowed}")
+        if self.match_threshold == _AUTO_MATCH_THRESHOLD:
+            object.__setattr__(
+                self,
+                "match_threshold",
+                SPEAKER_MODEL_MATCH_THRESHOLDS[self.embedding_model],
+            )
         unit_values = {
             "vad_threshold": self.vad_threshold,
             "speech_probability_threshold": self.speech_probability_threshold,

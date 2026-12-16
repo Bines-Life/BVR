@@ -61,9 +61,23 @@ ERES2NET_BASE_MODEL = ModelAsset(
     license="Apache-2.0",
 )
 
+WESPEAKER_EN_R34_LM_MODEL = ModelAsset(
+    key="wespeaker_en_r34_lm",
+    filename="wespeaker_en_voxceleb_resnet34_LM.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speaker-recongition-models/"
+        "wespeaker_en_voxceleb_resnet34_LM.onnx"
+    ),
+    sha256="ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
+    size=26_530_589,
+    license="Apache-2.0",
+)
+
 SPEAKER_MODEL_IDS = {
     "campplus": "3dspeaker-campplus-zh-cn-16k-common-v1",
     "eres2net_base": "3dspeaker-eres2net-base-200k-zh-cn-16k-v1",
+    "wespeaker_en_r34_lm": "wespeaker-en-voxceleb-resnet34-lm-v1",
 }
 
 SILERO_VAD_MODEL = ModelAsset(
@@ -215,6 +229,7 @@ SPLEETER_ARCHIVE = ArchiveAsset(
 MODEL_ASSETS = (
     CAMPPUS_MODEL,
     ERES2NET_BASE_MODEL,
+    WESPEAKER_EN_R34_LM_MODEL,
     SILERO_VAD_MODEL,
     GTCRN_MODEL,
     AUDIO_TAGGER_MODEL,
@@ -240,6 +255,7 @@ class ModelPaths:
     spleeter_vocals: Path | None = None
     spleeter_accompaniment: Path | None = None
     eres2net_base: Path | None = None
+    wespeaker_en_r34_lm: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:
@@ -259,6 +275,16 @@ class ModelPaths:
                 self.eres2net_base,
                 SPEAKER_MODEL_IDS[name],
                 ERES2NET_BASE_MODEL.sha256,
+            )
+        if name == "wespeaker_en_r34_lm":
+            if self.wespeaker_en_r34_lm is None:
+                raise ModelUnavailableError(
+                    "WeSpeaker 英文 ResNet34-LM 模型未启用或未安装"
+                )
+            return (
+                self.wespeaker_en_r34_lm,
+                SPEAKER_MODEL_IDS[name],
+                WESPEAKER_EN_R34_LM_MODEL.sha256,
             )
         raise ValueError(f"未知说话人模型：{name}")
 
@@ -462,6 +488,7 @@ def ensure_models(
     include_target_extraction: bool = False,
     include_music_separation: bool = False,
     include_eres2net: bool = False,
+    include_wespeaker_en: bool = False,
     download: bool = True,
 ) -> ModelPaths:
     """Verify local models and optionally download missing pinned assets."""
@@ -474,6 +501,8 @@ def ensure_models(
     required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
     if include_eres2net:
         required.append(ERES2NET_BASE_MODEL)
+    if include_wespeaker_en:
+        required.append(WESPEAKER_EN_R34_LM_MODEL)
     if include_denoiser:
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
@@ -546,6 +575,9 @@ def ensure_models(
         else None,
         eres2net_base=(root / ERES2NET_BASE_MODEL.filename)
         if include_eres2net
+        else None,
+        wespeaker_en_r34_lm=(root / WESPEAKER_EN_R34_LM_MODEL.filename)
+        if include_wespeaker_en
         else None,
     )
 

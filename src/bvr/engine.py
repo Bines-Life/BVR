@@ -151,6 +151,9 @@ class VoiceprintEngine:
             include_denoiser=include_denoiser,
             include_semantic=include_semantic,
             include_eres2net=self.config.embedding_model == "eres2net_base",
+            include_wespeaker_en=(
+                self.config.embedding_model == "wespeaker_en_r34_lm"
+            ),
             download=self.config.auto_download,
         )
         self._segmenter = SileroSegmenter(self.model_paths.silero_vad, self.config)

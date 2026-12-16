@@ -17,7 +17,7 @@ import soundfile as sf
 from . import __version__
 from .audio import load_audio
 from .calibration import compute_calibration
-from .config import DenoiseMode, EngineConfig
+from .config import SPEAKER_MODELS, DenoiseMode, EngineConfig
 from .decomposer import Decomposer, DecompositionConfig
 from .engine import VoiceprintEngine
 from .errors import BvrError, EnrollmentError
@@ -65,21 +65,21 @@ def _make_config(args: argparse.Namespace) -> EngineConfig:
     threshold = getattr(args, "threshold", None)
     top_k = getattr(args, "top_k", None)
     threads = getattr(args, "threads", None)
-    return EngineConfig(
-        denoise_mode=DenoiseMode(getattr(args, "denoise", "auto")),
-        enable_denoiser=not getattr(args, "no_denoiser", False),
-        enable_semantic_filter=not getattr(args, "no_semantic", False),
-        use_full_context_embedding=not getattr(
+    options: dict[str, Any] = {
+        "denoise_mode": DenoiseMode(getattr(args, "denoise", "auto")),
+        "enable_denoiser": not getattr(args, "no_denoiser", False),
+        "enable_semantic_filter": not getattr(args, "no_semantic", False),
+        "use_full_context_embedding": not getattr(
             args, "no_full_context_embedding", False
         ),
-        auto_download=not getattr(args, "offline", False),
-        embedding_model=getattr(args, "embedding_model", "eres2net_base"),
-        match_threshold=defaults.match_threshold
-        if threshold is None
-        else float(threshold),
-        top_k=defaults.top_k if not top_k else int(top_k),
-        num_threads=defaults.num_threads if not threads else int(threads),
-    )
+        "auto_download": not getattr(args, "offline", False),
+        "embedding_model": getattr(args, "embedding_model", "eres2net_base"),
+        "top_k": defaults.top_k if not top_k else int(top_k),
+        "num_threads": defaults.num_threads if not threads else int(threads),
+    }
+    if threshold is not None:
+        options["match_threshold"] = float(threshold)
+    return EngineConfig(**options)
 
 
 def _engine(args: argparse.Namespace) -> VoiceprintEngine:
@@ -114,9 +114,9 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--offline", action="store_true", help="禁止自动下载模型")
     parser.add_argument(
         "--embedding-model",
-        choices=["campplus", "eres2net_base"],
+        choices=SPEAKER_MODELS,
         default="eres2net_base",
-        help="声纹嵌入模型（默认 ERes2Net-Base）",
+        help="声纹嵌入模型（默认 ERes2Net-Base；英文推荐 wespeaker_en_r34_lm）",
     )
     parser.add_argument(
         "--threads", type=int, default=None, help="ONNX Runtime CPU 线程数"
@@ -150,6 +150,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
         include_target_extraction=not args.voiceprint_only,
         include_music_separation=not args.voiceprint_only,
         include_eres2net=True,
+        include_wespeaker_en=True,
         download=True,
     )
     rows = model_status(args.models_dir)
@@ -649,7 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--cluster-threshold", type=float, default=0.5)
     decompose.add_argument(
         "--voiceprint-model",
-        choices=["campplus", "eres2net_base"],
+        choices=SPEAKER_MODELS,
         default="eres2net_base",
     )
     decompose.add_argument(
@@ -720,7 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("--p-target", type=float, default=0.01)
     speaker_eval.add_argument(
         "--embedding-model",
-        choices=["campplus", "eres2net_base"],
+        choices=SPEAKER_MODELS,
         default="eres2net_base",
     )
     speaker_eval.add_argument("--models-dir", metavar="DIR")

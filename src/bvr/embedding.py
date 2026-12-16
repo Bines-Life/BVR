@@ -1,4 +1,4 @@
-"""CAM++ embeddings and fixed-length window aggregation."""
+"""Speaker embeddings and fixed-length window aggregation."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ class EmbeddingWindow:
 
 
 class CamPlusEmbedder:
-    """sherpa-onnx speaker embedding extractor (CAM++ or ERes2Net family)."""
+    """sherpa-onnx speaker embedding extractor (CAM++, ERes2Net, or WeSpeaker)."""
 
     def __init__(
         self,
@@ -78,7 +78,7 @@ class CamPlusEmbedder:
         self.model_path = Path(model_path)
         self.model_id = model_id or SPEAKER_MODEL_IDS["campplus"]
         if not self.model_path.is_file():
-            raise ModelError(f"CAM++ 模型不存在：{self.model_path}")
+            raise ModelError(f"说话人嵌入模型不存在：{self.model_path}")
         extractor_config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
             model=str(self.model_path),
             num_threads=config.num_threads,
@@ -86,16 +86,16 @@ class CamPlusEmbedder:
             provider=config.provider,
         )
         if not extractor_config.validate():
-            raise ModelError("CAM++ 模型配置无效")
+            raise ModelError("说话人嵌入模型配置无效")
         self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(extractor_config)
         self.dim = int(self._extractor.dim)
         if self.dim <= 0:
-            raise ModelError("CAM++ 返回了无效嵌入维度")
+            raise ModelError("说话人嵌入模型返回了无效嵌入维度")
         self._lock = threading.RLock()
 
     def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
         if sample_rate != 16000:
-            raise ValueError(f"CAM++ 需要 16000 Hz，收到 {sample_rate} Hz")
+            raise ValueError(f"说话人嵌入模型需要 16000 Hz，收到 {sample_rate} Hz")
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if len(audio) == 0:
             raise ValueError("不能从空音频提取嵌入")
@@ -104,10 +104,10 @@ class CamPlusEmbedder:
             stream.accept_waveform(float(sample_rate), audio.tolist())
             stream.input_finished()
             if not self._extractor.is_ready(stream):
-                raise ModelError("CAM++ 输入不足或模型未就绪")
+                raise ModelError("说话人嵌入模型输入不足或模型未就绪")
             vector = np.asarray(self._extractor.compute(stream), dtype=np.float32)
         if vector.shape != (self.dim,):
-            raise ModelError(f"CAM++ 输出维度异常：{vector.shape}")
+            raise ModelError(f"说话人嵌入模型输出维度异常：{vector.shape}")
         return l2_normalize(vector)
 
 
@@ -116,7 +116,7 @@ def extract_windows(
     samples: np.ndarray,
     config: EngineConfig,
 ) -> list[EmbeddingWindow]:
-    """Embed fixed-length windows to keep CAM++ input geometry stable."""
+    """Embed fixed-length windows to keep input geometry stable."""
     audio = normalize_level(
         samples,
         target_rms_dbfs=config.target_rms_dbfs,

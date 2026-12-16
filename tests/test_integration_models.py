@@ -17,7 +17,10 @@ from bvr import (
 
 
 @pytest.mark.integration
-def test_real_models_enroll_identify_verify_and_reject_noise(tmp_path) -> None:
+@pytest.mark.parametrize("embedding_model", ["eres2net_base", "wespeaker_en_r34_lm"])
+def test_real_models_enroll_identify_verify_and_reject_noise(
+    tmp_path, embedding_model: str
+) -> None:
     if os.environ.get("BVR_RUN_INTEGRATION") != "1":
         pytest.skip("set BVR_RUN_INTEGRATION=1 to run model integration tests")
     audio_dir = Path(os.environ["BVR_TEST_AUDIO_DIR"])
@@ -29,7 +32,11 @@ def test_real_models_enroll_identify_verify_and_reject_noise(tmp_path) -> None:
         pytest.skip("reference speaker audio fixtures are unavailable")
 
     engine = VoiceprintEngine(
-        EngineConfig(auto_download=False, num_threads=2),
+        EngineConfig(
+            auto_download=False,
+            num_threads=2,
+            embedding_model=embedding_model,
+        ),
         models_dir=models_dir,
         gallery_path=tmp_path / "voices.sqlite3",
     )
