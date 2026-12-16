@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bvr"
+version = "0.1.0"
+description = "Local voice activity gating, noise filtering, enrollment, and speaker recognition."
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "numpy>=1.26,<3",
+  "scipy>=1.11,<2",
+  "soundfile>=0.12,<1",
+  "sherpa-onnx>=1.12,<3",
+]
+
+[project.optional-dependencies]
+dev = ["mypy>=1.10,<2", "pytest>=8,<10", "ruff>=0.8,<1"]
+
+[project.scripts]
+bvr = "bvr.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bvr = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "integration: requires downloaded ONNX models or external audio fixtures",
+]
+
+[tool.mypy]
+ignore_missing_imports = true
+
