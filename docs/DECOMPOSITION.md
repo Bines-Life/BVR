@@ -43,7 +43,7 @@ PROJECT_DIR/
 ## 处理流程
 
 1. 解码母带，同时生成 16 kHz 分析单声道。
-2. pyannote segmentation ONNX + CAM++ 建立说话人日志。
+2. pyannote segmentation ONNX + CAM++（快速）或 ERes2Net-Base（远场高精度）建立说话人日志。
 3. 对每个日志聚类生成 3–5 秒参考片段，交给 VoxLock 提取该说话人。
 4. 从混音中减去已经验证的目标说话人波形成分；若残差仍检测到人声，则 VoxLock 自动选取残差中的主要说话人并继续提取，直到达到 `max_speakers`、残差能量过低或不再检测到人声。
 5. 用已注册声纹库匹配说话人向量；匹配成功的轨道使用真实姓名，其他轨道保持 `speaker_01`、`speaker_02`。

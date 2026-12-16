@@ -22,12 +22,12 @@ project/
 
 ## 能做什么
 
-- 使用 pyannote 分段 + CAM++ 聚类建立说话人日志，发现多个说话人。
+- 使用 pyannote 分段与 CAM++/ERes2Net-Base 聚类建立说话人日志，发现多个说话人。
 - 使用 VoxLock 做目标说话人提取；已知参考声音时直接按声纹提取，也支持从混合音频中连续提取并相减，从而拆开没有停顿的重叠说话人。
 - 使用 Spleeter 2-stem 分离全混音伴奏与残余歌声，并使用 AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
 - 使用 Silero VAD 找出可能包含人声的时间段。
 - 只有在原始音频已经具有人声证据时，才按需调用 GTCRN 增强；降噪不会凭空“创造”一段人声来通过门控。
-- 使用预训练 CAM++ 模型提取 192 维说话人嵌入；按固定 2 秒窗口、1 秒步长提取并按质量加权，减少输入长度和背景音对嵌入的影响。
+- 默认使用 ERes2Net-Base（200k，Apache-2.0）提取说话人嵌入，也保留 CAM++ 快速模式；按固定 2 秒窗口、1 秒步长提取并按质量加权。
 - 支持多样本注册、嵌入一致性检查、SQLite 持久化声纹库、开放集辨认、1:1 验证、多片段匹配和已注册说话人命名。
 - 支持用带标签的同人/不同人配对计算 AUC、EER、目标 FAR 下的阈值。
 - 音频只在本机解码和推理。默认不保存原始音频，只保存向量和质量元数据。
@@ -70,6 +70,10 @@ bvr decompose meeting.wav --out project/ --max-speakers 4
 
 # 使用已注册声纹给说话人轨命名
 bvr decompose input.wav --out project/ --gallery ~/.local/share/bvr/voices.sqlite3
+
+# 远场/混响会议的高精度日志预设（结合已知人数效果更稳定）
+bvr decompose meeting.wav --out project/ --num-speakers 4 \
+  --diarization-embedding eres2net_base --cluster-threshold 0.85
 
 # 关闭音乐分离或环境事件轨
 bvr decompose input.wav --out project/ --no-music --no-events
@@ -199,7 +203,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 3. 原始人声证据不足 `min_raw_speech_evidence`（默认 0.15）时直接拒绝该区域，不启动降噪。
 4. 原始片段已有足够 Speech、干扰低于 `high_interference_threshold` 时，直接使用原始人声提取嵌入。这一步很重要，较强的增强有时会改变说话人特征，因此不应无条件降噪。
 5. 原始 Speech 足够但干扰较高时，尝试 GTCRN；增强后还需要再次通过 Speech 和残余干扰检查，否则回到原始片段或拒绝。
-6. 嵌入前对有效片段做响度和峰值归一化，并按固定 2 秒窗口提取 CAM++ 向量。
+6. 嵌入前对有效片段做响度和峰值归一化，并按固定 2 秒窗口提取 ERes2Net-Base 或 CAM++ 向量。
 
 `bvr analyze` 的结果会显示每个区域的原始 Speech 概率、最终 Speech 概率、原始/残余干扰概率、是否启用降噪和拒绝原因。
 
@@ -212,7 +216,14 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 
 ## 默认阈值与校准
 
-默认 `match_threshold=0.50`、`match_margin=0.05` 只是 CAM++ 的保守起点，不代表对所有麦克风、语言、距离和噪声环境都最优。
+默认 `match_threshold=0.525`、`match_margin=0.05` 是 ERes2Net-Base 的起点；选择 `--embedding-model campplus` 时 `0.50` 是更合适的起点。两者都必须按真实麦克风、语言、距离和噪声环境校准。
+
+如果已有旧版 CAM++ 声纹库，可继续使用：
+
+```bash
+bvr identify question.wav --embedding-model campplus
+bvr decompose input.wav --out project/ --voiceprint-model campplus --gallery <旧声纹库>
+```
 
 准备一个 CSV，列名为 `file_a,file_b,same`，`same` 可用 `true/false` 或 `1/0`。相对路径按 CSV 所在目录解析：
 
