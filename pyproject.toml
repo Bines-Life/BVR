@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bvr"
-version = "0.1.0"
-description = "Local voice activity gating, noise filtering, enrollment, and speaker recognition."
+version = "0.2.0"
+description = "Local multitrack audio decomposition, speaker tracks, soundscape tracks, and voiceprint recognition."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "numpy>=1.26,<3",
   "scipy>=1.11,<2",
   "soundfile>=0.12,<1",
-  "sherpa-onnx>=1.12,<3",
+  "sherpa-onnx>=2.0.4,<3",
 ]
 
 [project.optional-dependencies]

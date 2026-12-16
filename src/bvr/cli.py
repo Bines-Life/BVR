@@ -16,9 +16,11 @@ import numpy as np
 from . import __version__
 from .calibration import compute_calibration
 from .config import DenoiseMode, EngineConfig
+from .decomposer import Decomposer, DecompositionConfig
 from .engine import VoiceprintEngine
 from .errors import BvrError, EnrollmentError
 from .models import ensure_models, model_status
+from .timeline import TrackKind
 from .types import AnalysisStatus, RecognitionStatus, VerificationStatus
 
 
@@ -116,6 +118,9 @@ def _cmd_models(args: argparse.Namespace) -> int:
         args.models_dir,
         include_denoiser=not args.no_denoiser,
         include_semantic=not args.no_semantic,
+        include_diarization=not args.voiceprint_only,
+        include_target_extraction=not args.voiceprint_only,
+        include_music_separation=not args.voiceprint_only,
         download=True,
     )
     rows = model_status(args.models_dir)
@@ -151,6 +156,53 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         for warning in report.warnings:
             print(f"提示: {warning}")
     return _analysis_exit(report)
+
+
+def _cmd_decompose(args: argparse.Namespace) -> int:
+    config = DecompositionConfig(
+        num_threads=args.threads or 2,
+        auto_download=not args.offline,
+        num_speakers=args.num_speakers,
+        max_speakers=args.max_speakers,
+        enable_diarization=not args.no_diarization,
+        enable_target_extraction=not args.no_target_extraction,
+        enable_blind_speaker_discovery=not args.no_blind_speakers,
+        enable_music_separation=not args.no_music,
+        enable_event_tracks=not args.no_events,
+        overwrite=args.overwrite,
+    )
+    decomposer = Decomposer(
+        config,
+        models_dir=args.models_dir,
+        gallery_path=args.gallery,
+    )
+    project = decomposer.decompose(args.audio, args.out)
+    if args.json:
+        _emit(project.to_dict(), json_mode=True)
+        return 0
+    speech_tracks = [
+        track for track in project.tracks if track.kind is TrackKind.SPEECH
+    ]
+    background_tracks = [
+        track
+        for track in project.tracks
+        if track.kind
+        in {
+            TrackKind.BACKGROUND,
+            TrackKind.MUSIC,
+            TrackKind.MUSIC_VOCALS,
+            TrackKind.ANIMAL,
+            TrackKind.ENVIRONMENT,
+        }
+    ]
+    print(f"已生成时间线项目：{Path(args.out).expanduser()}")
+    print(f"时长：{project.duration_ms / 1000:.2f}s，采样率：{project.sample_rate} Hz")
+    print(f"语音轨道：{len(speech_tracks)}，背景/事件轨道：{len(background_tracks)}")
+    for track in project.tracks:
+        print(f"  {track.track_id:22s} {track.kind.value:14s} {track.file}")
+    for warning in project.warnings:
+        print(f"提示: {warning}")
+    return 0
 
 
 def _cmd_enroll(args: argparse.Namespace) -> int:
@@ -316,7 +368,8 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="bvr", description="本地声纹识别：人声门控、降噪、注册、辨认与验证"
+        prog="bvr",
+        description="本地音频多轨分解与声纹识别：时间线、说话人轨、音乐与环境轨",
     )
     parser.add_argument("--version", action="version", version=f"BVR {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -331,6 +384,11 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--models-dir", metavar="DIR")
     download.add_argument("--no-denoiser", action="store_true")
     download.add_argument("--no-semantic", action="store_true")
+    download.add_argument(
+        "--voiceprint-only",
+        action="store_true",
+        help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",
+    )
     download.add_argument("--json", action="store_true")
     download.set_defaults(func=_cmd_models)
 
@@ -339,6 +397,30 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--json", action="store_true")
     _add_runtime_options(analyze)
     analyze.set_defaults(func=_cmd_analyze)
+
+    decompose = subparsers.add_parser(
+        "decompose", help="把混合音频分解为带标签、时间对齐的多轨工程"
+    )
+    decompose.add_argument("audio")
+    decompose.add_argument("--out", required=True, help="输出项目目录")
+    decompose.add_argument(
+        "--gallery", metavar="DB", help="可选声纹库，用于给已注册说话人命名"
+    )
+    decompose.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
+    decompose.add_argument(
+        "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
+    )
+    decompose.add_argument("--max-speakers", type=int, default=4)
+    decompose.add_argument("--no-diarization", action="store_true")
+    decompose.add_argument("--no-target-extraction", action="store_true")
+    decompose.add_argument("--no-blind-speakers", action="store_true")
+    decompose.add_argument("--no-music", action="store_true")
+    decompose.add_argument("--no-events", action="store_true")
+    decompose.add_argument("--offline", action="store_true")
+    decompose.add_argument("--threads", type=int, default=None)
+    decompose.add_argument("--overwrite", action="store_true")
+    decompose.add_argument("--json", action="store_true")
+    decompose.set_defaults(func=_cmd_decompose)
 
     enroll = subparsers.add_parser("enroll", help="注册说话人声纹")
     enroll.add_argument("speaker")
