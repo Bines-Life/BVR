@@ -38,6 +38,7 @@ class SpeakerClusteringResult:
     method: str
     eigengap: float | None = None
     alternative_scores: tuple[tuple[str, float], ...] = ()
+    candidate_speaker_counts: tuple[int, ...] = ()
 
     def summary(self) -> dict[str, object]:
         return {
@@ -62,6 +63,7 @@ class SpeakerClusteringResult:
                 {"method": name, "silhouette": round(float(score), 6)}
                 for name, score in self.alternative_scores
             ],
+            "candidate_speaker_counts": list(self.candidate_speaker_counts),
         }
 
 
@@ -333,7 +335,9 @@ def cluster_speaker_embeddings(
     min_cluster_weight_ratio: float = 0.05,
     complexity_penalty: float = 0.75,
     count_mode: str = "silhouette",
-    min_eigengap: float = 0.02,
+    min_eigengap: float = 0.01,
+    relative_eigengap_ratio: float = 0.15,
+    max_eigengap_candidates: int = 3,
     spectral_neighbors: int = 30,
     complete_linkage: bool = True,
 ) -> SpeakerClusteringResult:
@@ -364,8 +368,12 @@ def cluster_speaker_embeddings(
         raise ValueError("count_mode must be silhouette or spectral")
     if min_eigengap < 0.0:
         raise ValueError("min_eigengap must not be negative")
+    if not 0.0 <= relative_eigengap_ratio <= 1.0:
+        raise ValueError("relative_eigengap_ratio must be between 0 and 1")
     if spectral_neighbors < 2:
         raise ValueError("spectral_neighbors must be at least 2")
+    if max_eigengap_candidates < 1:
+        raise ValueError("max_eigengap_candidates must be positive")
     known_count = int(num_speakers)
     if known_count != -1 and known_count < 1:
         raise ValueError("num_speakers must be -1 or positive")
@@ -464,10 +472,21 @@ def cluster_speaker_embeddings(
                 neighbors=spectral_neighbors,
             )
             gaps = eigenvalues[:-1] - eigenvalues[1:]
-            gap_index = int(np.argmax(gaps))
-            spectral_count = gap_index + 1
-            selected_gap = float(gaps[gap_index])
-            if spectral_count == 1 or selected_gap < min_eigengap:
+            top_index = int(np.argmax(gaps))
+            top_gap = float(gaps[top_index])
+            gap_cutoff = max(
+                min_eigengap,
+                relative_eigengap_ratio * max(0.0, top_gap),
+            )
+            eligible = sorted(
+                (
+                    (float(gaps[count - 1]), count)
+                    for count in range(2, max_count + 1)
+                    if float(gaps[count - 1]) >= gap_cutoff
+                ),
+                reverse=True,
+            )[:max_eigengap_candidates]
+            if top_index == 0 or not eligible:
                 partition = _partition(
                     matrix, distance, weight_vector, tree, 1
                 )
@@ -483,81 +502,121 @@ def cluster_speaker_embeddings(
                     candidate_scores=((1, score),),
                     estimated=True,
                     method="spectral-eigengap",
-                    eigengap=selected_gap,
+                    eigengap=top_gap,
+                    candidate_speaker_counts=(),
                 )
 
-            alternatives: dict[
-                str, tuple[np.ndarray, float, np.ndarray]
-            ] = {}
-            ahc_partition = _partition(
-                matrix, distance, weight_vector, tree, spectral_count
-            )
-            if ahc_partition is not None:
-                ahc_labels, _, ahc_score, ahc_components = ahc_partition
-                ahc_totals = [
-                    float(np.sum(weight_vector[ahc_labels == label]))
-                    for label in range(spectral_count)
-                ]
-                if (
-                    min(ahc_totals) / float(np.sum(weight_vector))
-                    >= min_cluster_weight_ratio
-                ):
-                    alternatives["ahc"] = (
-                        ahc_labels,
-                        ahc_score,
-                        ahc_components,
-                    )
-            spectral_partition = _spectral_partition(
-                eigenvectors,
-                spectral_count,
-                distance,
-                weight_vector,
-            )
-            if spectral_partition is not None:
-                spectral_labels, spectral_score, spectral_components = (
-                    spectral_partition
+            best_choice: tuple[
+                float,
+                int,
+                str,
+                np.ndarray,
+                np.ndarray,
+                float,
+                tuple[tuple[str, float], ...],
+            ] | None = None
+            for gap_value, candidate_count in eligible:
+                alternatives: dict[
+                    str, tuple[np.ndarray, float, np.ndarray]
+                ] = {}
+                ahc_partition = _partition(
+                    matrix, distance, weight_vector, tree, candidate_count
                 )
-                spectral_totals = [
-                    float(np.sum(weight_vector[spectral_labels == label]))
-                    for label in range(spectral_count)
-                ]
-                if (
-                    min(spectral_totals) / float(np.sum(weight_vector))
-                    >= min_cluster_weight_ratio
-                ):
-                    alternatives["spectral"] = (
-                        spectral_labels,
-                        spectral_score,
-                        spectral_components,
+                if ahc_partition is not None:
+                    ahc_labels, _, ahc_score, ahc_components = ahc_partition
+                    ahc_totals = [
+                        float(np.sum(weight_vector[ahc_labels == label]))
+                        for label in range(candidate_count)
+                    ]
+                    if (
+                        min(ahc_totals) / float(np.sum(weight_vector))
+                        >= min_cluster_weight_ratio
+                    ):
+                        alternatives["ahc"] = (
+                            ahc_labels,
+                            ahc_score,
+                            ahc_components,
+                        )
+                spectral_partition = _spectral_partition(
+                    eigenvectors,
+                    candidate_count,
+                    distance,
+                    weight_vector,
+                )
+                if spectral_partition is not None:
+                    spectral_labels, spectral_score, spectral_components = (
+                        spectral_partition
                     )
-            if alternatives:
+                    spectral_totals = [
+                        float(np.sum(weight_vector[spectral_labels == label]))
+                        for label in range(candidate_count)
+                    ]
+                    if (
+                        min(spectral_totals) / float(np.sum(weight_vector))
+                        >= min_cluster_weight_ratio
+                    ):
+                        alternatives["spectral"] = (
+                            spectral_labels,
+                            spectral_score,
+                            spectral_components,
+                        )
+                if not alternatives:
+                    continue
                 alternatives_list = sorted(
                     alternatives.items(), key=lambda item: item[1][1]
                 )
-                best_name, best_partition = max(
+                method_name, chosen_partition = max(
                     alternatives_list, key=lambda item: item[1][1]
                 )
-                best_labels, best_score, best_components = best_partition
+                (
+                    partition_labels,
+                    partition_score,
+                    partition_components,
+                ) = chosen_partition
+                alternative_scores = tuple(
+                    (name, float(values[1]))
+                    for name, values in alternatives_list
+                )
+                if best_choice is None or partition_score > best_choice[0] + 1e-9:
+                    best_choice = (
+                        partition_score,
+                        candidate_count,
+                        method_name,
+                        partition_labels,
+                        partition_components,
+                        gap_value,
+                        alternative_scores,
+                    )
+            if best_choice is not None:
+                (
+                    best_score,
+                    best_count,
+                    best_name,
+                    best_labels,
+                    best_components,
+                    selected_gap,
+                    best_alternatives,
+                ) = best_choice
                 labels = _remap_labels(best_labels)
                 centroids = _centroids(
-                    matrix, labels, weight_vector, spectral_count
+                    matrix, labels, weight_vector, best_count
                 )
                 return SpeakerClusteringResult(
                     labels=tuple(int(item) for item in labels),
                     centroids=centroids,
-                    num_speakers=spectral_count,
+                    num_speakers=best_count,
                     silhouette=best_score,
                     selection_score=best_score,
                     point_silhouettes=tuple(
                         float(item) for item in best_components
                     ),
-                    candidate_scores=((spectral_count, best_score),),
+                    candidate_scores=((best_count, best_score),),
                     estimated=True,
                     method=f"spectral-eigengap+{best_name}",
                     eigengap=selected_gap,
-                    alternative_scores=tuple(
-                        (name, float(values[1]))
-                        for name, values in alternatives_list
+                    alternative_scores=best_alternatives,
+                    candidate_speaker_counts=tuple(
+                        sorted(count for _, count in eligible)
                     ),
                 )
 

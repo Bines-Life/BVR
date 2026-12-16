@@ -372,6 +372,30 @@ def test_frame_center_boundaries_collars_and_duplicate_turns() -> None:
     assert scores.der == scores.jer == 0
 
 
+def test_diarization_metrics_can_mask_unknown_annotator_spans() -> None:
+    reference = [
+        DiarizationTurn(0.0, 1.0, "A"),
+        DiarizationTurn(1.0, 2.0, "B"),
+    ]
+    hypothesis = [
+        DiarizationTurn(0.0, 1.0, "speaker_0"),
+        DiarizationTurn(1.0, 3.0, "speaker_1"),
+    ]
+
+    unmasked = diarization_metrics(reference, hypothesis, collar=0.0)
+    masked = diarization_metrics(
+        reference,
+        hypothesis,
+        collar=0.0,
+        ignored_intervals=[(2.0, 3.0)],
+    )
+
+    assert unmasked.der == pytest.approx(0.5)
+    assert masked.der == pytest.approx(0.0)
+    assert masked.jer == pytest.approx(0.0)
+    assert masked.track_completeness == pytest.approx(1.0)
+
+
 def test_librimix_manifest_discovers_standard_layout(tmp_path) -> None:
     directory = tmp_path / "wav16k" / "min" / "test"
     for name in ("mix_both", "s1", "s2"):

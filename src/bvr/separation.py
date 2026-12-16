@@ -41,9 +41,9 @@ class SherpaDiarizer:
         min_duration_off: float = 0.5,
         boundary_padding_seconds: float = 0.25,
         speaker_count_mode: str = "adaptive",
-        min_speaker_eigengap: float = 0.02,
+        min_speaker_eigengap: float = 0.01,
         min_cluster_weight_ratio: float = 0.01,
-        max_speakers: int = 4,
+        max_speakers: int = 8,
         num_threads: int = 2,
         provider: str = "cpu",
     ):

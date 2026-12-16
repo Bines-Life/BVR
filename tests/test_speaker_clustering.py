@@ -5,6 +5,7 @@ from itertools import permutations
 import numpy as np
 import pytest
 
+import bvr.speaker_clustering as clustering_module
 from bvr.speaker_clustering import (
     cluster_speaker_embeddings,
     match_to_prototypes,
@@ -90,8 +91,10 @@ def test_spectral_eigengap_mode_estimates_separable_speaker_count(
     assert result.num_speakers == speaker_count
     assert result.method.startswith("spectral-eigengap")
     assert result.eigengap is not None and result.eigengap > 0.02
+    assert speaker_count in result.candidate_speaker_counts
     assert _partition_accuracy(truth, result.labels) > 0.97
     assert result.summary()["eigengap"] is not None
+    assert result.summary()["candidate_speaker_counts"]
 
 
 def test_spectral_eigengap_mode_keeps_single_speaker_together() -> None:
@@ -108,6 +111,42 @@ def test_spectral_eigengap_mode_keeps_single_speaker_together() -> None:
 
     assert result.num_speakers == 1
     assert len(set(result.labels)) == 1
+
+
+def test_spectral_candidates_filter_low_gaps_relative_to_strongest(
+    monkeypatch,
+) -> None:
+    embeddings, truth = _synthetic_clusters(4)
+    original = clustering_module._spectral_embedding
+
+    def fake_spectral(matrix, max_speakers, *, neighbors=30):
+        _, eigenvectors = original(
+            matrix, max_speakers, neighbors=neighbors
+        )
+        gaps = np.array(
+            [0.001, 0.012, 0.001, 0.100, 0.005, 0.003, 0.002, 0.001],
+            dtype=np.float64,
+        )[:max_speakers]
+        eigenvalues = np.concatenate(([1.0], 1.0 - np.cumsum(gaps)))
+        return eigenvalues, eigenvectors
+
+    monkeypatch.setattr(
+        clustering_module, "_spectral_embedding", fake_spectral
+    )
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=8,
+        count_mode="spectral",
+        min_eigengap=0.01,
+        relative_eigengap_ratio=0.15,
+        max_eigengap_candidates=3,
+    )
+
+    assert result.num_speakers == 4
+    assert 4 in result.candidate_speaker_counts
+    assert 2 not in result.candidate_speaker_counts
+    assert _partition_accuracy(truth, result.labels) > 0.97
 
 
 def test_known_speaker_count_bypasses_estimation_and_is_bounded() -> None:

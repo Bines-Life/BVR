@@ -73,12 +73,12 @@ class DecompositionConfig:
     auto_download: bool = True
 
     num_speakers: int = -1
-    max_speakers: int = 4
+    max_speakers: int = 8
     voiceprint_model: str = "eres2net_base"
     diarization_embedding: str = "eres2net_base"
     cluster_threshold: float = 0.5
     speaker_count_mode: str = "adaptive"
-    min_speaker_eigengap: float = 0.02
+    min_speaker_eigengap: float = 0.01
     min_cluster_weight_ratio: float = 0.01
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
@@ -1699,6 +1699,7 @@ class Decomposer:
             processing_seconds=round(time.monotonic() - started, 3),
             metadata={
                 "analysis_sample_rate": self.sample_rate,
+                "max_speakers": cfg.max_speakers,
                 "speakers_extracted": len(candidates),
                 "background_separated": any(
                     track.kind is TrackKind.BACKGROUND for track in tracks

@@ -622,6 +622,7 @@ def diarization_metrics(
     step: float = 0.01,
     collar: float = 0.0,
     ignore_overlap: bool = False,
+    ignored_intervals: Sequence[tuple[float, float]] = (),
 ) -> DiarizationMetrics:
     """Score frame centers; ``collar`` is the excluded radius around each boundary.
 
@@ -634,6 +635,14 @@ def diarization_metrics(
     """
     if step <= 0 or collar < 0:
         raise ValueError("step 必须为正数，collar 不能为负")
+    raw_ignored = [
+        (max(0.0, float(start)), float(end)) for start, end in ignored_intervals
+    ]
+    if any(end < start for start, end in raw_ignored):
+        raise ValueError("ignored_intervals 不能包含负区间")
+    ignored = [
+        (start, end) for start, end in raw_ignored if end > start
+    ]
     max_end = max(
         [0.0] + [turn.end for turn in reference] + [turn.end for turn in hypothesis]
     )
@@ -666,6 +675,12 @@ def diarization_metrics(
     collar_times = ref_times.ravel() if collar > 0 else np.empty(0)
     collar_starts = centers.searchsorted(collar_times - collar)
     collar_ends = centers.searchsorted(collar_times + collar, side="right")
+    ignored_times = (
+        np.asarray(ignored, dtype=np.float64).reshape(-1, 2)
+        if ignored
+        else np.empty((0, 2), dtype=np.float64)
+    )
+    ignored_bounds = centers.searchsorted(ignored_times)
     edges = np.unique(
         np.concatenate(
             (
@@ -674,6 +689,7 @@ def diarization_metrics(
                 hyp_bounds.ravel(),
                 collar_starts,
                 collar_ends,
+                ignored_bounds.ravel(),
             )
         )
     )
@@ -695,6 +711,12 @@ def diarization_metrics(
         edges.searchsorted(collar_starts), edges.searchsorted(collar_ends)
     )
     for start, end in collar_ranges:
+        weights[start:end] = 0
+    ignored_ranges = zip(
+        edges.searchsorted(ignored_bounds[:, 0]),
+        edges.searchsorted(ignored_bounds[:, 1]),
+    )
+    for start, end in ignored_ranges:
         weights[start:end] = 0
     if ignore_overlap:
         weights[ref_count > 1] = 0

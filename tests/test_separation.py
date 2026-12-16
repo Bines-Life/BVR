@@ -70,7 +70,8 @@ def test_decomposition_config_validates_boundary_padding() -> None:
     assert config.diarization_boundary_padding_seconds == 0.25
     assert config.speaker_count_mode == "adaptive"
     assert config.diarization_embedding == "eres2net_base"
-    assert config.min_speaker_eigengap == 0.02
+    assert config.min_speaker_eigengap == 0.01
+    assert config.max_speakers == 8
     assert config.enforce_extraction_consistency is True
     assert config.enable_crosstalk_gating is True
     assert (
@@ -99,6 +100,8 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
     assert decompose.speaker_count_mode == "adaptive"
     assert diarize.embedding == "eres2net_base"
     assert decompose.diarization_embedding == "eres2net_base"
+    assert diarize.max_speakers == 8
+    assert decompose.max_speakers == 8
     adaptive = parser.parse_args(
         [
             "decompose",

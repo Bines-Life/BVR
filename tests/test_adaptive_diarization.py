@@ -23,7 +23,7 @@ def _backend() -> AdaptivePyannoteDiarizer:
     backend.powerset_max_classes = 2
     backend.min_active_samples = 32000
     backend.max_speakers = 4
-    backend.min_speaker_eigengap = 0.02
+    backend.min_speaker_eigengap = 0.01
     backend.min_cluster_weight_ratio = 0.01
     backend.min_duration_on = 0.3
     backend.min_duration_off = 0.5

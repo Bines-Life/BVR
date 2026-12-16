@@ -772,7 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument(
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
-    decompose.add_argument("--max-speakers", type=int, default=4)
+    decompose.add_argument("--max-speakers", type=int, default=8)
     decompose.add_argument("--cluster-threshold", type=float, default=0.5)
     decompose.add_argument(
         "--speaker-count-mode",
@@ -780,7 +780,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="adaptive",
         help="adaptive 自动估计说话人数；threshold 沿用固定阈值",
     )
-    decompose.add_argument("--min-speaker-eigengap", type=float, default=0.02)
+    decompose.add_argument("--min-speaker-eigengap", type=float, default=0.01)
     decompose.add_argument(
         "--diarization-boundary-padding",
         type=float,
@@ -834,8 +834,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=SPEAKER_COUNT_MODES,
         default="adaptive",
     )
-    diarize.add_argument("--min-speaker-eigengap", type=float, default=0.02)
-    diarize.add_argument("--max-speakers", type=int, default=4)
+    diarize.add_argument("--min-speaker-eigengap", type=float, default=0.01)
+    diarize.add_argument("--max-speakers", type=int, default=8)
     diarize.add_argument(
         "--boundary-padding",
         type=float,
