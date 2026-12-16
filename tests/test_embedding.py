@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from bvr.config import EngineConfig
+from bvr.embedding import (
+    extract_windows,
+    l2_normalize,
+    mean_pairwise_cosine,
+    weighted_aggregate,
+)
+
+
+class FakeEmbedder:
+    def __init__(self) -> None:
+        self.lengths: list[int] = []
+
+    def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        self.lengths.append(len(samples))
+        offset = float(np.mean(samples) if len(samples) else 0.0)
+        return l2_normalize(np.array([1.0, offset], dtype=np.float32))
+
+
+def test_windows_are_exact_fixed_length_and_cover_tail() -> None:
+    embedder = FakeEmbedder()
+    config = EngineConfig(embedding_window_seconds=2.0, embedding_hop_seconds=1.0)
+    samples = np.linspace(-0.1, 0.1, 49_000, dtype=np.float32)
+    windows = extract_windows(embedder, samples, config)
+    assert all(window.end_sample <= len(samples) for window in windows)
+    assert all(
+        window.padded_end_sample - window.start_sample == 32_000 for window in windows
+    )
+    assert windows[-1].end_sample == len(samples)
+    assert set(embedder.lengths) == {32_000}
+
+
+def test_short_audio_is_padded_to_exact_window() -> None:
+    embedder = FakeEmbedder()
+    windows = extract_windows(
+        embedder, np.ones(12_000, dtype=np.float32) * 0.1, EngineConfig()
+    )
+    assert len(windows) == 1
+    assert windows[0].end_sample == 12_000
+    assert windows[0].padded_end_sample == 32_000
+    assert windows[0].weight == pytest.approx(12_000 / 32_000)
+
+
+def test_weighted_aggregate_normalizes_and_ignores_zero_weights() -> None:
+    first = l2_normalize(np.array([1.0, 0.0], dtype=np.float32))
+    second = l2_normalize(np.array([0.0, 1.0], dtype=np.float32))
+    result = weighted_aggregate([first, second], [3.0, 1.0])
+    assert float(np.linalg.norm(result)) == pytest.approx(1.0)
+    assert result[0] > result[1]
+
+
+def test_consistency_detects_two_different_clusters() -> None:
+    a = l2_normalize(np.array([1.0, 0.0], dtype=np.float32))
+    b = l2_normalize(np.array([0.0, 1.0], dtype=np.float32))
+    assert mean_pairwise_cosine([a, a]) == pytest.approx(1.0)
+    assert mean_pairwise_cosine([a, b]) == pytest.approx(0.0)
