@@ -89,6 +89,25 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
 
+### 基准评测
+
+安装可选评测指标依赖：
+
+```bash
+uv pip install -e '.[eval]'
+```
+
+运行 LibriMix/Libri2Mix 风格分离评测、VoxCeleb 风格 trial 评测和 RTTM 日志评测：
+
+```bash
+bvr evaluate separation --librimix-root /data/LibriMix --subset test --mode min --limit 100
+bvr evaluate separation --manifest cases.jsonl --out separation.json
+bvr evaluate speaker trials.txt --root /data/VoxCeleb1 --p-target 0.01
+bvr evaluate diarization --reference meeting.rttm --timeline project/timeline.json --collar 0.25
+```
+
+评测口径、数据准备和当前已运行的小样本结果见 [docs/EVALUATION.md](docs/EVALUATION.md)。
+
 ### 声纹识别
 
 查看或下载模型：
