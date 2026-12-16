@@ -12,11 +12,15 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.cluster.vq import kmeans2
+from scipy.sparse import csr_matrix, diags
+from scipy.sparse.linalg import eigsh
 from scipy.spatial.distance import squareform
 
 from .embedding import l2_normalize
 
 SPEAKER_COUNT_MODES = ("adaptive", "threshold")
+CLUSTERING_COUNT_MODES = ("silhouette", "spectral")
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,8 @@ class SpeakerClusteringResult:
     candidate_scores: tuple[tuple[int, float], ...]
     estimated: bool
     method: str
+    eigengap: float | None = None
+    alternative_scores: tuple[tuple[str, float], ...] = ()
 
     def summary(self) -> dict[str, object]:
         return {
@@ -47,6 +53,15 @@ class SpeakerClusteringResult:
             ],
             "estimated": self.estimated,
             "method": self.method,
+            "eigengap": (
+                round(float(self.eigengap), 6)
+                if self.eigengap is not None
+                else None
+            ),
+            "alternative_scores": [
+                {"method": name, "silhouette": round(float(score), 6)}
+                for name, score in self.alternative_scores
+            ],
         }
 
 
@@ -63,7 +78,7 @@ class PrototypeMatch:
 
 def _normalize_embeddings(
     embeddings: Sequence[np.ndarray] | np.ndarray,
-    weights: Sequence[float] | None,
+    weights: Sequence[float] | np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
     matrix = np.asarray(embeddings, dtype=np.float32)
     if matrix.ndim != 2:
@@ -208,49 +223,118 @@ def _partition(
     return labels, centroids, score, components
 
 
-def _coalesce_small_clusters(
+def _spectral_embedding(
     matrix: np.ndarray,
+    max_speakers: int,
+    *,
+    neighbors: int = 30,
+) -> tuple[np.ndarray, np.ndarray]:
+    sample_count = len(matrix)
+    neighbor_count = min(neighbors, max(2, sample_count - 1))
+    normalized = matrix.astype(np.float64, copy=False)
+    neighbor_indices = np.empty(
+        (sample_count, neighbor_count), dtype=np.int64
+    )
+    neighbor_similarities = np.empty(
+        (sample_count, neighbor_count), dtype=np.float64
+    )
+    block_size = 256
+    for start in range(0, sample_count, block_size):
+        end = min(sample_count, start + block_size)
+        block = normalized[start:end] @ normalized.T
+        for row in range(end - start):
+            block[row, start + row] = -np.inf
+        indices = np.argpartition(
+            -block, neighbor_count - 1, axis=1
+        )[:, :neighbor_count]
+        neighbor_indices[start:end] = indices
+        neighbor_similarities[start:end] = np.take_along_axis(
+            block, indices, axis=1
+        )
+
+    rows = np.repeat(np.arange(sample_count), neighbor_count)
+    columns = neighbor_indices.ravel()
+    similarities = np.clip(neighbor_similarities.ravel(), -1.0, 1.0)
+    distances = np.clip(1.0 - similarities, 0.0, 2.0)
+    scales = np.maximum(
+        distances.reshape(sample_count, neighbor_count).max(axis=1),
+        1e-3,
+    )
+    affinity_values = np.exp(
+        -(distances * distances)
+        / (scales[rows] * scales[columns] + 1e-12)
+    )
+    affinity = csr_matrix(
+        (affinity_values, (rows, columns)),
+        shape=(sample_count, sample_count),
+        dtype=np.float64,
+    )
+    affinity = affinity.maximum(affinity.T)
+    affinity.setdiag(0.0)
+    affinity.eliminate_zeros()
+    degree = np.asarray(affinity.sum(axis=1)).ravel()
+    inverse_sqrt = 1.0 / np.sqrt(np.maximum(degree, 1e-12))
+    normalized_affinity = (
+        diags(inverse_sqrt) @ affinity @ diags(inverse_sqrt)
+    )
+    rank = min(max_speakers + 1, sample_count - 1)
+    eigenvalues, eigenvectors = eigsh(
+        normalized_affinity,
+        k=rank,
+        which="LA",
+        tol=1e-4,
+        maxiter=max(1000, sample_count * 5),
+    )
+    order = np.argsort(-eigenvalues)
+    return eigenvalues[order], eigenvectors[:, order]
+
+
+def _spectral_partition(
+    eigenvectors: np.ndarray,
+    count: int,
     distance: np.ndarray,
     weights: np.ndarray,
-    labels: np.ndarray,
-    count: int,
-    min_weight_ratio: float,
-) -> tuple[np.ndarray, tuple[np.ndarray, ...], float, np.ndarray] | None:
-    total_weight = float(np.sum(weights))
-    totals = [float(np.sum(weights[labels == label])) for label in range(count)]
-    valid = [
-        label
-        for label, total in enumerate(totals)
-        if total / total_weight >= min_weight_ratio
-    ]
-    if len(valid) == count:
-        centroids = _centroids(matrix, labels, weights, count)
+) -> tuple[np.ndarray, float, np.ndarray] | None:
+    embedding = eigenvectors[:, :count]
+    norms = np.linalg.norm(embedding, axis=1, keepdims=True)
+    normalized = embedding / np.maximum(norms, 1e-12)
+    best: tuple[np.ndarray, float, np.ndarray] | None = None
+    for seed in (0, 1, 2):
+        raw_labels: np.ndarray | None
+        try:
+            _, raw_labels = kmeans2(
+                normalized,
+                count,
+                iter=50,
+                minit="++",
+                seed=seed,
+                missing="raise",
+            )
+        except ValueError:
+            raw_labels = None
+        if raw_labels is None:
+            continue
+        labels = _remap_labels(np.asarray(raw_labels, dtype=np.int64))
+        if len(np.unique(labels)) != count:
+            continue
         score, components = _weighted_silhouette(distance, labels, weights)
-        return labels, centroids, score, components
-    if len(valid) < 2:
-        return None
-    all_centroids = _centroids(matrix, labels, weights, count)
-    valid_centroids = np.stack([all_centroids[label] for label in valid])
-    cleaned = _remap_labels(
-        np.argmax(matrix @ valid_centroids.T, axis=1).astype(np.int64)
-    )
-    cleaned_count = len(np.unique(cleaned))
-    if cleaned_count != len(valid):
-        return None
-    centroids = _centroids(matrix, cleaned, weights, cleaned_count)
-    score, components = _weighted_silhouette(distance, cleaned, weights)
-    return cleaned, centroids, score, components
+        if best is None or score > best[1]:
+            best = (labels, score, components)
+    return best
 
 
 def cluster_speaker_embeddings(
     embeddings: Sequence[np.ndarray] | np.ndarray,
     *,
-    weights: Sequence[float] | None = None,
+    weights: Sequence[float] | np.ndarray | None = None,
     num_speakers: int = -1,
     max_speakers: int = 8,
     min_silhouette: float = 0.10,
     min_cluster_weight_ratio: float = 0.05,
     complexity_penalty: float = 0.75,
+    count_mode: str = "silhouette",
+    min_eigengap: float = 0.02,
+    spectral_neighbors: int = 30,
     complete_linkage: bool = True,
 ) -> SpeakerClusteringResult:
     """Cluster anonymous speaker embeddings and estimate the speaker count.
@@ -261,8 +345,12 @@ def cluster_speaker_embeddings(
     speaker, and ``min_cluster_weight_ratio`` rejects tiny outlier clusters.
     A small-sample complexity penalty discourages isolated transition units
     from inflating the speaker count in short recordings.
-    When ``num_speakers`` is positive, model selection is skipped and that
-    count is forced.
+    In ``spectral`` mode, a local-scaling k-nearest-neighbor affinity graph
+    estimates the count from the largest normalized-Laplacian eigengap. AHC
+    and spectral k-means partitions are then compared at that count using
+    weighted silhouette, keeping whichever partition is cleaner. When
+    ``num_speakers`` is positive, model selection is skipped and that count
+    is forced.
     """
     if max_speakers < 1:
         raise ValueError("max_speakers must be positive")
@@ -272,6 +360,12 @@ def cluster_speaker_embeddings(
         raise ValueError("min_cluster_weight_ratio must be between 0 and 0.5")
     if complexity_penalty < 0.0:
         raise ValueError("complexity_penalty must not be negative")
+    if count_mode not in CLUSTERING_COUNT_MODES:
+        raise ValueError("count_mode must be silhouette or spectral")
+    if min_eigengap < 0.0:
+        raise ValueError("min_eigengap must not be negative")
+    if spectral_neighbors < 2:
+        raise ValueError("spectral_neighbors must be at least 2")
     known_count = int(num_speakers)
     if known_count != -1 and known_count < 1:
         raise ValueError("num_speakers must be -1 or positive")
@@ -361,8 +455,114 @@ def cluster_speaker_embeddings(
             method=f"{linkage_method}-linkage",
         )
 
+    if count_mode == "spectral" and sample_count >= 32:
+        max_count = min(max_speakers, sample_count - 2)
+        if max_count >= 1:
+            eigenvalues, eigenvectors = _spectral_embedding(
+                matrix,
+                max_count,
+                neighbors=spectral_neighbors,
+            )
+            gaps = eigenvalues[:-1] - eigenvalues[1:]
+            gap_index = int(np.argmax(gaps))
+            spectral_count = gap_index + 1
+            selected_gap = float(gaps[gap_index])
+            if spectral_count == 1 or selected_gap < min_eigengap:
+                partition = _partition(
+                    matrix, distance, weight_vector, tree, 1
+                )
+                assert partition is not None
+                labels, centroids, score, components = partition
+                return SpeakerClusteringResult(
+                    labels=tuple(int(item) for item in labels),
+                    centroids=centroids,
+                    num_speakers=1,
+                    silhouette=score,
+                    selection_score=score,
+                    point_silhouettes=tuple(float(item) for item in components),
+                    candidate_scores=((1, score),),
+                    estimated=True,
+                    method="spectral-eigengap",
+                    eigengap=selected_gap,
+                )
+
+            alternatives: dict[
+                str, tuple[np.ndarray, float, np.ndarray]
+            ] = {}
+            ahc_partition = _partition(
+                matrix, distance, weight_vector, tree, spectral_count
+            )
+            if ahc_partition is not None:
+                ahc_labels, _, ahc_score, ahc_components = ahc_partition
+                ahc_totals = [
+                    float(np.sum(weight_vector[ahc_labels == label]))
+                    for label in range(spectral_count)
+                ]
+                if (
+                    min(ahc_totals) / float(np.sum(weight_vector))
+                    >= min_cluster_weight_ratio
+                ):
+                    alternatives["ahc"] = (
+                        ahc_labels,
+                        ahc_score,
+                        ahc_components,
+                    )
+            spectral_partition = _spectral_partition(
+                eigenvectors,
+                spectral_count,
+                distance,
+                weight_vector,
+            )
+            if spectral_partition is not None:
+                spectral_labels, spectral_score, spectral_components = (
+                    spectral_partition
+                )
+                spectral_totals = [
+                    float(np.sum(weight_vector[spectral_labels == label]))
+                    for label in range(spectral_count)
+                ]
+                if (
+                    min(spectral_totals) / float(np.sum(weight_vector))
+                    >= min_cluster_weight_ratio
+                ):
+                    alternatives["spectral"] = (
+                        spectral_labels,
+                        spectral_score,
+                        spectral_components,
+                    )
+            if alternatives:
+                alternatives_list = sorted(
+                    alternatives.items(), key=lambda item: item[1][1]
+                )
+                best_name, best_partition = max(
+                    alternatives_list, key=lambda item: item[1][1]
+                )
+                best_labels, best_score, best_components = best_partition
+                labels = _remap_labels(best_labels)
+                centroids = _centroids(
+                    matrix, labels, weight_vector, spectral_count
+                )
+                return SpeakerClusteringResult(
+                    labels=tuple(int(item) for item in labels),
+                    centroids=centroids,
+                    num_speakers=spectral_count,
+                    silhouette=best_score,
+                    selection_score=best_score,
+                    point_silhouettes=tuple(
+                        float(item) for item in best_components
+                    ),
+                    candidate_scores=((spectral_count, best_score),),
+                    estimated=True,
+                    method=f"spectral-eigengap+{best_name}",
+                    eigengap=selected_gap,
+                    alternative_scores=tuple(
+                        (name, float(values[1]))
+                        for name, values in alternatives_list
+                    ),
+                )
+
     maximum = min(max_speakers, sample_count - 1)
-    scores_by_count: dict[int, tuple[float, float]] = {}
+    scores_by_count: dict[int, float] = {}
     best: tuple[int, np.ndarray, tuple[np.ndarray, ...], float, np.ndarray] | None = (
         None
     )
@@ -372,37 +572,24 @@ def cluster_speaker_embeddings(
         if partition is None:
             continue
         labels, centroids, score, components = partition
-        coalesced = _coalesce_small_clusters(
-            matrix,
-            distance,
-            weight_vector,
-            labels,
-            count,
-            min_cluster_weight_ratio,
-        )
-        if coalesced is None:
+        totals = [
+            float(np.sum(weight_vector[labels == label])) for label in range(count)
+        ]
+        if min(totals) / float(np.sum(weight_vector)) < min_cluster_weight_ratio:
             continue
-        labels, centroids, score, components = coalesced
-        effective_count = len(centroids)
-        selection_score = score - complexity_penalty * (
-            (effective_count - 1) / sample_count
-        )
-        previous = scores_by_count.get(effective_count)
-        if previous is None or selection_score > previous[1]:
-            scores_by_count[effective_count] = (score, selection_score)
+        selection_score = score - complexity_penalty * ((count - 1) / sample_count)
+        scores_by_count[count] = selection_score
         if selection_score > best_score + 1e-9:
             best_score = selection_score
-            best = (effective_count, labels, centroids, score, components)
+            best = (count, labels, centroids, score, components)
         elif (
             abs(selection_score - best_score) <= 1e-9
             and best is not None
-            and effective_count < best[0]
+            and count < best[0]
         ):
-            best = (effective_count, labels, centroids, score, components)
+            best = (count, labels, centroids, score, components)
 
-    candidate_scores = sorted(
-        (count, values[1]) for count, values in scores_by_count.items()
-    )
+    candidate_scores = sorted(scores_by_count.items())
 
     if best is None or best_score < min_silhouette:
         partition = _partition(matrix, distance, weight_vector, tree, 1)

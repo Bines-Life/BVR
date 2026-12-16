@@ -80,6 +80,7 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
             "audio": np.ones(16000, dtype=np.float32),
             "embedding": np.array([1.0, 0.0], dtype=np.float32),
             "cluster_id": None,
+            "origins": (),
         },
     )()
     same_wave = type(
@@ -89,6 +90,7 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
             "audio": np.ones(16000, dtype=np.float32) * 0.5,
             "embedding": np.array([0.0, 1.0], dtype=np.float32),
             "cluster_id": None,
+            "origins": (),
         },
     )()
     different = type(
@@ -100,6 +102,7 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
             ),
             "embedding": np.array([0.85, 0.52], dtype=np.float32),
             "cluster_id": None,
+            "origins": (),
         },
     )()
     assert engine._duplicate_index(same_wave, [first]) == 0
@@ -127,6 +130,39 @@ def test_duplicate_detection_does_not_waveform_merge_distinct_anonymous_clusters
     )
 
     assert engine._duplicate_index(different_cluster, [first]) is None
+
+
+def test_final_candidate_selection_uses_count_hint_but_keeps_strong_blind_pair() -> None:
+    def candidate(duration: float) -> _SpeechCandidate:
+        return _SpeechCandidate(
+            audio=np.zeros(1, dtype=np.float32),
+            clips=((0.0, duration, 0.9),),
+            embedding=np.array([1.0, 0.0], dtype=np.float32),
+            confidence=0.9,
+            origins=("voxlock:blind_peel",),
+        )
+
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+
+    pruned = engine._select_final_candidates(
+        [candidate(0.79), candidate(5.2), candidate(0.96)], 2
+    )
+    strong_pair = engine._select_final_candidates(
+        [candidate(6.8), candidate(5.3)], 1
+    )
+    weak_fragment = engine._select_final_candidates(
+        [candidate(9.8), candidate(2.3)], 1
+    )
+    engine.config = DecompositionConfig(num_speakers=1, max_speakers=4)
+    explicit_one = engine._select_final_candidates(
+        [candidate(6.8), candidate(5.3)], 1
+    )
+
+    assert [item.duration for item in pruned] == [5.2, 0.96]
+    assert [item.duration for item in strong_pair] == [6.8, 5.3]
+    assert [item.duration for item in weak_fragment] == [9.8]
+    assert [item.duration for item in explicit_one] == [6.8]
 
 
 def test_known_identity_mapping_uses_selected_model_threshold() -> None:
@@ -320,7 +356,7 @@ def test_crosstalk_gate_rejects_track_when_no_region_matches_target() -> None:
     )
 
 
-def test_extraction_consistency_gates_crosstalk_and_preserves_it_in_residual() -> None:
+def test_extraction_consistency_gates_crosstalk_in_final_track() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(
         num_speakers=1,
@@ -374,4 +410,3 @@ def test_extraction_consistency_gates_crosstalk_and_preserves_it_in_residual() -
     assert candidate.clips[-1][1] <= 3.03
     assert "extraction_cluster_mismatch:1" not in warnings
     assert float(np.sqrt(np.mean(residual[:46000] ** 2))) < 0.005
-    assert float(np.sqrt(np.mean(residual[52000:66000] ** 2))) > 0.015

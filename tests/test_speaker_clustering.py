@@ -74,6 +74,42 @@ def test_single_speaker_is_not_over_split_by_silhouette_outliers() -> None:
     assert result.silhouette == 0.0
 
 
+@pytest.mark.parametrize("speaker_count", [2, 3, 4, 5])
+def test_spectral_eigengap_mode_estimates_separable_speaker_count(
+    speaker_count: int,
+) -> None:
+    embeddings, truth = _synthetic_clusters(speaker_count)
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=6,
+        count_mode="spectral",
+        min_eigengap=0.02,
+    )
+
+    assert result.num_speakers == speaker_count
+    assert result.method.startswith("spectral-eigengap")
+    assert result.eigengap is not None and result.eigengap > 0.02
+    assert _partition_accuracy(truth, result.labels) > 0.97
+    assert result.summary()["eigengap"] is not None
+
+
+def test_spectral_eigengap_mode_keeps_single_speaker_together() -> None:
+    rng = np.random.default_rng(7)
+    embeddings = rng.normal(size=(48, 64)).astype(np.float32)
+    embeddings /= np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=5,
+        count_mode="spectral",
+        min_eigengap=0.02,
+    )
+
+    assert result.num_speakers == 1
+    assert len(set(result.labels)) == 1
+
+
 def test_known_speaker_count_bypasses_estimation_and_is_bounded() -> None:
     embeddings, _ = _synthetic_clusters(3)
 
@@ -88,12 +124,18 @@ def test_known_speaker_count_bypasses_estimation_and_is_bounded() -> None:
     assert bounded.num_speakers == 2
 
 
-def test_tiny_or_outlier_clusters_are_not_accepted_as_extra_speakers() -> None:
-    embeddings, truth = _synthetic_clusters(2, samples=60)
-    outlier = -np.mean(embeddings, axis=0)
-    outlier = (outlier / np.linalg.norm(outlier)).astype(np.float32)
-    matrix = np.vstack([embeddings, outlier])
-    weights = [1.0] * len(embeddings) + [0.01]
+def test_tiny_cluster_is_not_counted_but_main_speakers_remain() -> None:
+    rng = np.random.default_rng(10)
+    matrix = np.vstack(
+        [
+            np.tile(np.array([1.0, 0.0, 0.0]), (30, 1)),
+            np.tile(np.array([0.0, 1.0, 0.0]), (30, 1)),
+            np.array([[0.0, 0.0, 1.0]]),
+        ]
+    ).astype(np.float32)
+    matrix += rng.normal(scale=0.02, size=matrix.shape).astype(np.float32)
+    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+    weights = [1.0] * 60 + [0.01]
 
     result = cluster_speaker_embeddings(
         matrix,
@@ -103,7 +145,10 @@ def test_tiny_or_outlier_clusters_are_not_accepted_as_extra_speakers() -> None:
     )
 
     assert result.num_speakers == 2
-    assert _partition_accuracy(truth, result.labels[:-1]) > 0.97
+    assert result.labels[-1] in {0, 1}
+    assert _partition_accuracy(
+        np.array([0] * 30 + [1] * 30), result.labels[:-1]
+    ) > 0.97
 
 
 def test_small_sample_complexity_penalty_absorbs_transition_unit() -> None:

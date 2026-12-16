@@ -43,9 +43,9 @@ PROJECT_DIR/
 ## 处理流程
 
 1. 解码母带，同时生成 16 kHz 分析单声道。
-2. pyannote segmentation ONNX + CAM++（默认日志嵌入）或 ERes2Net-Base 生成初始分段。未知人数且 `speaker_count_mode=adaptive` 时，把每条初始分段按 `cluster_window_seconds`（默认 2 秒）切成嵌入单元，对单元重新提取声纹，以时长加权余弦轮廓系数选择人数，并用完整链接聚类、质心重分配和小簇合并得到匿名说话人簇。小样本会按 `complexity_penalty=0.75` 扣除复杂度分数，防止过渡段单独形成伪说话人。`--num-speakers` 正数或 `threshold` 模式沿用固定人数/固定阈值。最后将边界向相邻空白最多扩展 0.25 秒，并合并同一说话人的重叠或相接片段。
-3. 用每个匿名簇的无重叠独白区间生成参考，在用于后续一致性校验的声纹模型空间中得到簇原型。之后对混合音执行 VoxLock 盲剥离；每个候选首先与匿名原型匹配，低于目标阈值或候选间隔不足时不会冒充已有说话人。匹配成功的候选接受整轨和 2 秒区块两级回判，只扣除通过校验的波形；低一致性区块继续留在残差。
-4. 对尚未被覆盖的日志聚类，用其独白区间生成 3–5 秒参考并提取目标。整轨声纹与目标原型不一致时直接拒绝，不扣减残差；通过后再剔除低一致性区块。若残差仍检测到人声，则继续盲剥离直到达到 `max_speakers`、残差能量过低或不再检测到人声。
+2. 默认日志嵌入为 ERes2Net-Base（可切回 CAM++）。未知人数且 `speaker_count_mode=adaptive` 时，按 pyannote 的 10 秒窗口/1 秒步长运行分段，排除重叠帧；每个 `(chunk, speaker_slot)` 的干净片段拼接后提取声纹。本地缩放 kNN 亲和图的谱特征值间隔估计人数（`min_speaker_eigengap`，默认 0.02），仅用语音占比 ≥20% 的嵌入定簇，其余嵌入分配到最近质心；在该人数下分别计算完整链接 AHC 与谱 k-means，再按原始嵌入空间的时长加权轮廓选择更好的划分。少于 32 个嵌入或回退时使用加权轮廓人数选择。`--num-speakers` 正数或 `threshold` 模式沿用固定人数/旧阈值。最后将边界向相邻空白最多扩展 0.25 秒，并合并同一说话人的重叠或相接片段。
+3. 对每个匿名簇优先用无重叠独白区间构造声纹原型。VoxLock 盲剥离连续提取主要说话人并始终按完整 VoxLock 输出扣减残差，以暴露后续说话人；候选与原型匹配后，仅在相似度过门槛且能保留至少 55% 候选时应用区块修剪，否则保守保留原候选并记录 fallback。
+4. 盲剥离候选不足时，对尚未被覆盖且具有独白区间的日志簇用 3–5 秒参考做定向提取；整轨相似度过低则记录不一致且不扣减残差。最终候选按估计人数、轨道时长和置信度筛选，约为单人设置却出现两条足够强的独立候选时保留两者，再按首次出现时间重排匿名轨编号。若提供可选声纹库，最后才附加姓名。
 5. 匿名轨编号按首次出现时间稳定生成。若提供可选声纹库，再用向量匹配附加姓名；最高分超过阈值且领先第二名至少 `match_margin` 时使用姓名，否则保持 `speaker_NN`。声纹库不参与人数估计、聚类或核心拆分。
 6. 剩余背景用 2 秒窗口/1 秒步长的 AudioSet 标签分类成 music、singing、animal、environment 和 unknown 时间段。
 7. Spleeter 分别从全混音和说话人提取后的残差中取得音乐伴奏与残余歌声，用时间窗遮罩输出音乐轨。
@@ -66,8 +66,8 @@ PROJECT_DIR/
 
 - `possible_unresolved_speech_in_background` 表示提取后残差里仍有语音证据；可增大 `max_speakers` 或使用已知声纹参考。
 - `--num-speakers N` 会约束日志聚类数；`--max-speakers N` 只限制最大提取轨数，不会强迫每次创建 N 条语音轨。
-- `speaker_count_mode=adaptive` 是默认的无参考人数估计模式；可用 `min_cluster_silhouette`（默认 `0.10`）控制接受多人而非单人的最低证据。`threshold` 模式继续使用 `cluster_threshold`。当前实机基准仍在补跑，真实远场会议应按录音环境复核这两个阈值。
-- `extraction_cluster_mismatch:N` 表示有 N 次 VoxLock 提取结果与目标匿名原型不一致，已被整轨拒绝；`crosstalk_gate_rejections:N` 表示有 N 条候选在区块门控后没有任何区域达标。被拒绝的波形没有被减去，仍可由后续轮次或背景轨保留。
+- `speaker_count_mode=adaptive` 是默认的无参考人数估计模式；`min_speaker_eigengap`（默认 `0.02`）控制谱间隔接受多人的最低证据，`min_cluster_weight_ratio`（默认 `0.01`）防止极小簇进入候选。`threshold` 模式继续使用 `cluster_threshold`。
+- `extraction_cluster_mismatch:N` 表示有 N 次定向 VoxLock 提取与目标匿名原型整体不一致，未扣减残差；`crosstalk_gate_fallbacks:N` 表示有 N 条候选因门控会过度删减或无可信区域而保守保留原轨。盲剥离候选自身继续扣减完整 VoxLock 输出，以保证下一轮能发现其他说话人。
 - `extraction_consistency_threshold`（默认 `0.35`）、`extraction_consistency_margin`（默认 `0.05`）和 `enable_crosstalk_gating` 控制最终轨道纯度；`--no-extraction-consistency` / `--no-crosstalk-gating` 可分别关闭。门控越严格，错误串音越少，但可能降低弱语音或强混响片段的保留时长。
 - 轨道 `notes` 中的 `speaker_cluster` 是匿名簇编号，`cluster_similarity` 是提取轨与目标簇原型的余弦相似度，`competitor_similarity` 是最接近的其他匿名原型分数，`crosstalk_gated_seconds` 是区块门控从该候选剔除的秒数。
 - `--diarization-boundary-padding SECONDS` 控制日志边界扩展，默认 `0.25`，可设为 `0` 关闭。扩展主要降低切掉词首词尾造成的漏检，也会少量增加空白误报；若下游使用逐帧标签，应通过 `--diarization-boundary-padding 0` 保持旧边界。

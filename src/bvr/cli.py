@@ -200,8 +200,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         max_speakers=args.max_speakers,
         cluster_threshold=args.cluster_threshold,
         speaker_count_mode=args.speaker_count_mode,
-        min_cluster_silhouette=args.min_cluster_silhouette,
-        cluster_window_seconds=args.cluster_window_seconds,
+        min_speaker_eigengap=args.min_speaker_eigengap,
         diarization_boundary_padding_seconds=args.diarization_boundary_padding,
         enable_diarization=not args.no_diarization,
         enable_target_extraction=not args.no_target_extraction,
@@ -532,8 +531,7 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         num_speakers=args.num_speakers,
         cluster_threshold=args.cluster_threshold,
         speaker_count_mode=args.speaker_count_mode,
-        min_cluster_silhouette=args.min_cluster_silhouette,
-        cluster_window_seconds=args.cluster_window_seconds,
+        min_speaker_eigengap=args.min_speaker_eigengap,
         max_speakers=args.max_speakers,
         boundary_padding_seconds=args.boundary_padding,
         num_threads=args.threads or 2,
@@ -782,8 +780,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="adaptive",
         help="adaptive 自动估计说话人数；threshold 沿用固定阈值",
     )
-    decompose.add_argument("--min-cluster-silhouette", type=float, default=0.10)
-    decompose.add_argument("--cluster-window-seconds", type=float, default=2.0)
+    decompose.add_argument("--min-speaker-eigengap", type=float, default=0.02)
     decompose.add_argument(
         "--diarization-boundary-padding",
         type=float,
@@ -799,7 +796,7 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument(
         "--diarization-embedding",
         choices=["campplus", "eres2net_base"],
-        default="campplus",
+        default="eres2net_base",
     )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
@@ -837,9 +834,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=SPEAKER_COUNT_MODES,
         default="adaptive",
     )
-    diarize.add_argument("--min-cluster-silhouette", type=float, default=0.10)
-    diarize.add_argument("--cluster-window-seconds", type=float, default=2.0)
-    diarize.add_argument("--max-speakers", type=int, default=8)
+    diarize.add_argument("--min-speaker-eigengap", type=float, default=0.02)
+    diarize.add_argument("--max-speakers", type=int, default=4)
     diarize.add_argument(
         "--boundary-padding",
         type=float,
@@ -850,7 +846,7 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument(
         "--embedding",
         choices=["campplus", "eres2net_base"],
-        default="campplus",
+        default="eres2net_base",
         help="日志聚类使用的说话人嵌入模型",
     )
     diarize.add_argument("--models-dir", metavar="DIR")

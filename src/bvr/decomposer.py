@@ -75,12 +75,11 @@ class DecompositionConfig:
     num_speakers: int = -1
     max_speakers: int = 4
     voiceprint_model: str = "eres2net_base"
-    diarization_embedding: str = "campplus"
+    diarization_embedding: str = "eres2net_base"
     cluster_threshold: float = 0.5
     speaker_count_mode: str = "adaptive"
-    min_cluster_silhouette: float = 0.10
-    min_cluster_weight_ratio: float = 0.05
-    cluster_window_seconds: float = 2.0
+    min_speaker_eigengap: float = 0.02
+    min_cluster_weight_ratio: float = 0.01
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
     diarization_boundary_padding_seconds: float = 0.25
@@ -138,11 +137,9 @@ class DecompositionConfig:
             raise ValueError(
                 "min_cluster_weight_ratio must be between 0 and 0.5"
             )
-        if self.cluster_window_seconds < 0.5:
-            raise ValueError("cluster_window_seconds must be at least 0.5")
         for name in (
             "cluster_threshold",
-            "min_cluster_silhouette",
+            "min_speaker_eigengap",
             "duplicate_similarity",
             "duplicate_waveform_similarity",
             "event_threshold",
@@ -342,9 +339,8 @@ class Decomposer:
                 num_speakers=cfg.num_speakers,
                 cluster_threshold=cfg.cluster_threshold,
                 speaker_count_mode=cfg.speaker_count_mode,
-                min_cluster_silhouette=cfg.min_cluster_silhouette,
+                min_speaker_eigengap=cfg.min_speaker_eigengap,
                 min_cluster_weight_ratio=cfg.min_cluster_weight_ratio,
-                cluster_window_seconds=cfg.cluster_window_seconds,
                 max_speakers=cfg.max_speakers,
                 min_duration_on=cfg.min_duration_on,
                 min_duration_off=cfg.min_duration_off,
@@ -579,12 +575,20 @@ class Decomposer:
         best_index = None
         best_score = self.config.duplicate_similarity
         for index, item in enumerate(existing):
-            if candidate.cluster_id is not None or item.cluster_id is not None:
-                if (
-                    candidate.cluster_id is not None
-                    and candidate.cluster_id == item.cluster_id
-                ):
-                    return index
+            candidate_is_diarization = any(
+                origin.startswith("diarization:")
+                for origin in candidate.origins
+            )
+            item_is_diarization = any(
+                origin.startswith("diarization:") for origin in item.origins
+            )
+            if (
+                candidate_is_diarization
+                and item_is_diarization
+                and candidate.cluster_id is not None
+                and item.cluster_id is not None
+                and candidate.cluster_id != item.cluster_id
+            ):
                 score = float(
                     np.dot(
                         l2_normalize(candidate.embedding),
@@ -727,6 +731,11 @@ class Decomposer:
             margin is not None
             and margin < self.config.extraction_consistency_margin
         )
+
+    def _whole_track_matches(self, similarity: float) -> bool:
+        if not self.config.enforce_extraction_consistency:
+            return True
+        return similarity >= self.config.extraction_consistency_threshold
 
     def _target_match(
         self,
@@ -900,6 +909,33 @@ class Decomposer:
                 result.append(candidate)
         return result
 
+    def _select_final_candidates(
+        self,
+        candidates: Sequence[_SpeechCandidate],
+        estimated_target: int,
+    ) -> list[_SpeechCandidate]:
+        ranked = sorted(
+            candidates,
+            key=lambda item: (item.duration, item.confidence),
+            reverse=True,
+        )
+        if self.config.num_speakers > 0:
+            return ranked[: self.config.num_speakers]
+        if estimated_target >= 2:
+            return ranked[: min(estimated_target, self.config.max_speakers)]
+        if not ranked:
+            return []
+        strongest = ranked[0]
+        minimum_extra = max(
+            self.config.min_speaker_track_seconds,
+            0.30 * strongest.duration,
+        )
+        selected = [strongest]
+        selected.extend(
+            item for item in ranked[1:] if item.duration >= minimum_extra
+        )
+        return selected[: self.config.max_speakers]
+
     def _extract_speech_tracks(
         self, mixture_scaled: np.ndarray
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
@@ -921,11 +957,17 @@ class Decomposer:
         next_cluster_id = max(prototypes, default=-1) + 1
         covered_clusters: set[int] = set()
         mismatch_rejections = 0
-        crosstalk_rejections = 0
-        desired = min(
-            cfg.max_speakers,
-            cfg.num_speakers if cfg.num_speakers > 0 else cfg.max_speakers,
+        crosstalk_fallbacks = 0
+        estimated_target = (
+            int(diarization.num_speakers) if diarization is not None else 0
         )
+        target_count = min(
+            cfg.max_speakers,
+            cfg.num_speakers
+            if cfg.num_speakers > 0
+            else (estimated_target if estimated_target > 0 else cfg.max_speakers),
+        )
+        pool_limit = min(cfg.max_speakers + 2, max(target_count + 2, target_count))
 
         # Blind peeling proposes the dominant voice first. Before touching the
         # residual, match it to an anonymous diarization prototype and gate
@@ -933,7 +975,7 @@ class Decomposer:
         if self._extractor is not None and cfg.enable_blind_speaker_discovery:
             attempts = 0
             max_attempts = min(cfg.max_speakers + 2, 6)
-            while attempts < max_attempts and len(candidates) < desired:
+            while attempts < max_attempts and len(candidates) < pool_limit:
                 attempts += 1
                 residual_level = rms_dbfs(residual)
                 if residual_level is None or residual_level < -48.0:
@@ -951,9 +993,7 @@ class Decomposer:
                         candidate.cluster_id = cluster_id
                         candidate.cluster_similarity = match.similarity
                         candidate.competitor_similarity = match.competitor_similarity
-                        if self._match_passes_consistency(
-                            match.similarity, match.margin
-                        ):
+                        if self._whole_track_matches(match.similarity):
                             rivals = [
                                 vector
                                 for item_id, vector in prototypes.items()
@@ -962,25 +1002,20 @@ class Decomposer:
                             gated = self._gate_candidate_regions(
                                 candidate, prototypes[cluster_id], rivals
                             )
-                            if gated is None:
-                                crosstalk_rejections += 1
-                                break
-                            candidate = gated
-                            covered_clusters.add(cluster_id)
-                        elif (
-                            match.similarity
-                            >= cfg.extraction_consistency_threshold
-                            and match.margin is not None
-                            and match.margin
-                            < cfg.extraction_consistency_margin
-                        ):
-                            mismatch_rejections += 1
-                            break
+                            minimum_kept = max(
+                                cfg.min_speaker_track_seconds,
+                                0.55 * candidate.duration,
+                            )
+                            if gated is not None and gated.duration >= minimum_kept:
+                                candidate = gated
+                                covered_clusters.add(cluster_id)
+                            else:
+                                crosstalk_fallbacks += 1
                         else:
                             candidate.cluster_id = None
                             candidate.cluster_similarity = None
                             candidate.competitor_similarity = None
-                residual = residual - candidate.audio
+                residual = residual - proposed
                 duplicate = self._duplicate_index(candidate, candidates)
                 if duplicate is None:
                     if candidate.cluster_id is None:
@@ -1009,14 +1044,14 @@ class Decomposer:
         if (
             self._extractor is not None
             and diarization is not None
-            and len(candidates) < desired
+            and len(candidates) < target_count
         ):
             all_segments = list(diarization.segments)
             for speaker, segments in sorted(
                 diarization.by_speaker().items(),
                 key=lambda item: min(seg.start for seg in item[1]),
             ):
-                if len(candidates) >= desired:
+                if len(candidates) >= target_count:
                     break
                 if speaker in covered_clusters:
                     continue
@@ -1039,25 +1074,29 @@ class Decomposer:
                         for item_id, vector in prototypes.items()
                         if item_id != speaker
                     ]
-                    similarity, competitor, margin = self._target_match(
+                    similarity, competitor, _margin = self._target_match(
                         candidate.embedding, target, rivals
                     )
                     candidate.cluster_id = speaker
                     candidate.cluster_similarity = similarity
                     candidate.competitor_similarity = competitor
-                    if not self._match_passes_consistency(similarity, margin):
+                    if not self._whole_track_matches(similarity):
                         mismatch_rejections += 1
                         continue
                     gated = self._gate_candidate_regions(
                         candidate, target, rivals
                     )
-                    if gated is None:
-                        crosstalk_rejections += 1
-                        continue
-                    candidate = gated
+                    minimum_kept = max(
+                        cfg.min_speaker_track_seconds,
+                        0.55 * candidate.duration,
+                    )
+                    if gated is not None and gated.duration >= minimum_kept:
+                        candidate = gated
+                    else:
+                        crosstalk_fallbacks += 1
                 else:
                     candidate.cluster_id = speaker
-                residual = residual - candidate.audio
+                residual = residual - proposed
                 covered_clusters.add(speaker)
                 duplicate = self._duplicate_index(candidate, candidates)
                 if duplicate is None:
@@ -1115,12 +1154,50 @@ class Decomposer:
             )
             residual = mixture_scaled - speech_mask
 
+        candidates = self._select_final_candidates(
+            candidates, estimated_target
+        )
+
+        cluster_winners: dict[int, tuple[tuple[float, float], int]] = {}
+        for candidate in candidates:
+            if candidate.cluster_id is None:
+                continue
+            score = (
+                candidate.cluster_similarity
+                if candidate.cluster_similarity is not None
+                else -1.0,
+                candidate.duration,
+            )
+            current = cluster_winners.get(candidate.cluster_id)
+            if current is None or score > current[0]:
+                cluster_winners[candidate.cluster_id] = (score, id(candidate))
+        used_clusters: set[int] = set()
+        for candidate in sorted(candidates, key=lambda item: item.start):
+            current_cluster = candidate.cluster_id
+            winner = (
+                cluster_winners.get(current_cluster)
+                if current_cluster is not None
+                else None
+            )
+            if (
+                current_cluster is not None
+                and current_cluster not in used_clusters
+                and winner is not None
+                and winner[1] == id(candidate)
+            ):
+                used_clusters.add(current_cluster)
+                continue
+            candidate.cluster_id = next_cluster_id
+            next_cluster_id += 1
+            candidate.cluster_similarity = None
+            candidate.competitor_similarity = None
+
         if mismatch_rejections:
             warnings.append(
                 f"extraction_cluster_mismatch:{mismatch_rejections}"
             )
-        if crosstalk_rejections:
-            warnings.append(f"crosstalk_gate_rejections:{crosstalk_rejections}")
+        if crosstalk_fallbacks:
+            warnings.append(f"crosstalk_gate_fallbacks:{crosstalk_fallbacks}")
 
         self._assign_known_identities(candidates)
         ambiguous_identities = sum(
@@ -1637,8 +1714,8 @@ class Decomposer:
                 "speaker_count_mode": (
                     cfg.speaker_count_mode if self._diarizer is not None else None
                 ),
-                "min_cluster_silhouette": (
-                    cfg.min_cluster_silhouette
+                "min_speaker_eigengap": (
+                    cfg.min_speaker_eigengap
                     if self._diarizer is not None
                     else None
                 ),

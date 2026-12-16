@@ -58,8 +58,8 @@ bvr evaluate diarization \
 按 BVR 的初衷，主验收不采用声纹库 EER，而采用以下四组指标：
 
 1. **人数与聚类划分**：预测人数是否等于参考人数、混淆时长、JER、`track_purity`（是否把不同人合进同一轨）与 `track_completeness`（是否把同一人拆成多轨）。
-2. **声纹簇质量**：`cluster_speaker_embeddings` 的加权轮廓 `silhouette`、经小样本复杂度修正的 `selection_score`，以及各候选人数的分数；这些值用于诊断人数选择，不替代带参考标注的评测。
-3. **提取与聚类一致性**：`extraction_cluster_mismatch:N`、`crosstalk_gate_rejections:N`，以及每条语音轨 `notes` 中的 `cluster_similarity`、`competitor_similarity`；被拒绝或剔除的音频必须仍存在于残差/背景中。
+2. **声纹簇质量**：`cluster_speaker_embeddings` 的谱特征值间隔 `eigengap`、最终划分的加权轮廓 `silhouette`、AHC/谱划分的 `alternative_scores`，以及各候选人数分数；这些值用于诊断，不替代带参考标注的评测。
+3. **提取与聚类一致性**：`extraction_cluster_mismatch:N`、`crosstalk_gate_fallbacks:N`，以及每条语音轨 `notes` 中的 `cluster_similarity`、`competitor_similarity`。盲剥离继续用完整 VoxLock 输出扣减残差，门控只修剪最终轨；门控会导致过度删减时保守回退并告警。
 4. **最终轨道串音**：`cross_talk_db` 与 `worst_cross_talk_db`，同时报告 SI-SDRi，避免通过过度删减来把串音压低却损失目标语音。
 
 建议按 0%、20%、50%、100% 重叠率、2–6 位说话人、相似声线、混响和背景噪声分层报告，并把“人数完全正确”和“最差轨串音”作为硬门槛，而不是只报均值。
@@ -81,7 +81,7 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 
 ## 已执行的公开数据子集结果（2026-12-16）
 
-> 以下 Libri2Mix、AMI、声纹与混响数字是在新增自适应聚类与一致性门控前得到的固定阈值/历史链路结果，保留为回归基线。它们尚未在 `adaptive` 默认模式下重新跑完，不能直接当作新聚类器的效果。
+> 以下 Libri2Mix、声纹、混响以及 AMI 固定阈值表是在新增自适应聚类与一致性门控前得到的历史链路结果，保留为回归基线。除文末单独标注的四个 AMI 自适应会议和短音频真实模型冒烟外，其他数字尚未在 `adaptive` 默认模式下重跑，不能直接当作新聚类器的效果。
 
 以下结果是公开数据的确定性子集，不是全量榜单成绩。运行环境为 Apple M5 Pro CPU、2–4 个 ONNX Runtime 线程。
 
@@ -178,9 +178,24 @@ v0.4.0 在同一整段上下文链路上增加显式英文模型 `wespeaker_en_r
 | EN2002a（留出） | threshold=0.8 | 6 | 23.33% | 28.09% |
 | EN2002a（留出） | threshold=0.85 | 5 | **23.00%** | **28.04%** |
 
-ERes2Net-Base 显著降低了 AMI JER，阈值 0.85 时两个会议 DER 降到约 23%；在已知 4 人时 ES2004a DER 为 23.02%。但 ERes 阈值 0.8 会把干净近场的 4 人/2 人样例误并为 3 人/1 人，阈值 0.5 才能保持 4/2。因此现在提供两种日志模式：CAM++ 快速模式，以及 `--diarization-embedding eres2net_base --cluster-threshold 0.85` 的远场高精度模式；已知人数时优先同时传入 `--num-speakers`。
+ERes2Net-Base 显著降低了 AMI JER，阈值 0.85 时两个会议 DER 降到约 23%；在已知 4 人时 ES2004a DER 为 23.02%。但 ERes 阈值 0.8 会把干净近场的 4 人/2 人样例误并为 3 人/1 人，阈值 0.5 才能保持 4/2。历史上的固定阈值模式因此保留了 CAM++ 快速设置以及 `--diarization-embedding eres2net_base --cluster-threshold 0.85` 的远场设置；当前默认已改为 ERes2Net-Base 槽位嵌入与自适应谱间隔人数估计，`--speaker-count-mode threshold` 继续提供旧行为。
 
 WeSpeaker 英文 ResNet34-LM 虽然更适合英文声纹，但在 ES2004a 默认阈值 0.5 的日志聚类中预测 88 人，DER 77.67%、JER 73.40%，明显差于 ERes2Net-Base，因此 v0.4.0 只把它开放为英文声纹模型，不用于日志聚类。
+
+### AMI 自适应日志重跑：4 个远场会议（当前默认实现）
+
+从公开 `Trelis/tiron-eval-meetings` 的 AMI 分区取得 `ES2004a`、`IS1009a`、`TS3003a`、`EN2002a` 四个完整远场会议（Array1-01，16 kHz 单声道），参考来自数据集的转录话轮，使用 0.25 秒 collar。配置为当前默认：ERes2Net-Base 槽位嵌入、`adaptive` 人数估计、`max_speakers=4`、`min_speaker_eigengap=0.02`、20% 活跃度过滤、0.25 秒边界扩展，运行环境为 Apple M5 Pro CPU、4 个 ONNX Runtime 线程。
+
+| 会议 | 时长 | 预测/参考人数 | 方法 | DER | JER | miss | FA | confusion | purity | completeness |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `IS1009a` | 14.0 min | **4 / 4** | spectral-eigengap+spectral | **16.66%** | 30.97% | 6.75% | 3.58% | 6.33% | 87.41% | 76.29% |
+| `TS3003a` | 25.1 min | **4 / 4** | spectral-eigengap+ahc | **16.35%** | 38.37% | 13.14% | 0.86% | 2.34% | 87.41% | 66.49% |
+| `EN2002a`（留出） | 35.7 min | **4 / 4** | spectral-eigengap+ahc | **19.94%** | 24.69% | 15.06% | 0.86% | 4.03% | 93.90% | 79.10% |
+| `ES2004a` | 17.5 min | **4 / 4** | spectral-eigengap+ahc | **21.35%** | 27.11% | 15.69% | 2.65% | 3.01% | 92.13% | 77.45% |
+
+四个会议均未过分裂或欠分。与此前同一 `ES2004a` / `EN2002a` 的 ERes2Net 固定阈值 0.85 + 0.25 秒边界结果相比，DER 从 22.60% / 22.26% 降到 **21.35% / 19.94%**，混淆率从 5.40% / 7.47% 降到 **3.01% / 4.03%**。谱特征值间隔在四会上都选出 K=4；`IS1009a` 上谱划分的轮廓质量更高而被采用，其余三会采用 AHC 划分。
+
+这些数字仍显示边界与重叠处理是下一步瓶颈：`TS3003a` 虽只有 2.34% 混淆，但 JER 38.37%、完整性 66.49%，说明同一人的话轮仍被切碎。四会嵌入均由真实 ONNX 模型提取，并送入同一生产聚类/分段函数；`IS1009a` 另完成一次端到端实际推理，得到与重放完全相同的 4 人、DER 16.66%、JER 30.97% 和 141 个片段。
 
 ### v0.6.0 日志边界后处理
 
@@ -277,13 +292,13 @@ v0.5.0 针对 WeSpeaker 调整了整段上下文准入：有效语音占比等�
 
 在本地下载并校验固定 SHA-256 模型后，使用 VoxLock 上游公开 demo 的三段 12–14 秒模拟双人混音 `bystander_000_off`、`tail_024_off`、`tail_028_off` 做工程冒烟；demo 元数据明确标注每段由两位 LibriSpeech test-clean 说话人和模拟房间构成。它们没有 RTTM 与干净分轨，因此只核对人数并检查完整流程是否稳定，不能计算 DER、纯度或 SI-SDRi。
 
-| 音频 | 旧 `threshold=0.5` 预测人数 | 新 `adaptive` 预测人数 | 有效嵌入单元 | 参考人数（demo 元数据） |
+| 音频 | 旧 `threshold=0.5` 预测人数 | 新 `adaptive` 预测人数 | 有效槽位嵌入 | 参考人数（demo 元数据） |
 | --- | ---: | ---: | ---: | ---: |
 | `bystander_000_off` | 1 | **2** | 7 | 2 |
 | `tail_024_off` | 1 | **2** | 6 | 2 |
-| `tail_028_off` | 1 | **2** | 6 | 2 |
+| `tail_028_off` | 1 | **2** | 3 | 2 |
 
-三段的上游 fast clustering 都把双人音频预测为 1 人（其中两段合并成一条长段，另一段分成两条同人段）；切成短嵌入单元后，自适应模式在 6–7 个单元上均恢复为 2 人。完整 `bvr decompose`（关闭音乐/环境事件）在三段上均输出两条 VoxLock 语音轨，无未解决语音或一致性拒绝告警；`tail_028` 的区块门控从一条候选轨剔除了 0.444 秒低一致性区域。
+三段的上游 fast clustering 都把双人音频预测为 1 人；新的槽位嵌入 + 自适应模型分别在 7、6、3 个有效槽位上恢复为 2 人。短音频嵌入数量不足 32 时走加权轮廓回退，仍得到正确人数。完整 `bvr decompose`（关闭音乐/环境事件）在三段上均输出两条 VoxLock 语音轨、无未解决语音或整体不一致告警；区块修剪分别剔除 1.788、0.508、0 秒，其中 `bystander_000` 因一组候选难以可靠区分而保留原轨并记录 1 次门控 fallback。
 
 另用两份 speech-only demo 输出 `tail_024_on` 与 `tail_028_on` 各截 10 秒构造一个有干净参考的 50% 重叠混合（第二人后移 5 秒、增益 0.8，全长 15 秒），运行包含自适应日志、VoxLock、匿名原型回判和串音门控的完整 `Decomposer`：
 
@@ -291,12 +306,12 @@ v0.5.0 针对 WeSpeaker 调整了整段上下文准入：有效语音占比等�
 | --- | ---: |
 | 输出语音轨 / 参考人数 | 2 / 2 |
 | 最优轨道排列 | `(0, 1)` |
-| SI-SDR / SI-SDRi | **+12.75 dB / +12.75 dB** |
-| 平均参考串音 | **-32.83 dB** |
-| 最差轨串音 | **-27.20 dB** |
-| 关闭串音门控 | -32.85 dB 平均 / -27.20 dB 最差（门控剔除 0 秒） |
+| SI-SDR / SI-SDRi | **+12.86 dB / +12.86 dB** |
+| 平均参考串音 | **-32.99 dB** |
+| 最差轨串音 | **-27.21 dB** |
+| 关闭串音门控 | SI-SDRi +12.88 dB，-32.99 dB 平均 / -27.22 dB 最差 |
 
-这个 15 秒样例用于验证真实 ONNX 链路的指标和门控行为：VoxLock 已给出较干净的分轨，门控没有误删片段，数值与关闭门控时基本一致。两份源音频本身经过 VoxLock 处理，不是 LibriSpeech 原始干声，因此仍不能替代 Libri2Mix / SparseLibriMix 的标准评测。
+这个 15 秒样例用于验证真实 ONNX 链路的指标和门控行为：VoxLock 已给出较干净的分轨，门控剔除 0 秒，数值与关闭门控时基本一致，没有为了压低串音而误删目标语音。两份源音频本身经过 VoxLock 处理，不是 LibriSpeech 原始干声，因此仍不能替代 Libri2Mix / SparseLibriMix 的标准评测。
 
 ## 全量验收建议
 
