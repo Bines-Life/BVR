@@ -307,10 +307,11 @@ def librimix_manifest(
                 metadata={"dataset": "LibriMix", "mode": mode, "subset": subset},
             )
         )
-        if limit is not None and len(cases) >= limit:
-            break
     if not cases:
         raise ValueError("LibriMix 目录没有完整 mixture/reference 配对")
+    if limit is not None and 0 < limit < len(cases):
+        indices = np.linspace(0, len(cases) - 1, num=limit, dtype=int)
+        cases = [cases[int(index)] for index in indices]
     return cases
 
 
@@ -437,7 +438,10 @@ def load_trial_list(
             parts = line.split()
             if len(parts) < 3:
                 continue
-            left, right, label = parts[:3]
+            if parts[0] in {"0", "1"}:
+                label, left, right = parts[:3]
+            else:
+                left, right, label = parts[:3]
             same = label in {"1", "true", "target"}
         left_path = Path(left)
         right_path = Path(right)

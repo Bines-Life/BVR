@@ -15,6 +15,7 @@ import numpy as np
 import soundfile as sf
 
 from . import __version__
+from .audio import load_audio
 from .calibration import compute_calibration
 from .config import DenoiseMode, EngineConfig
 from .decomposer import Decomposer, DecompositionConfig
@@ -31,6 +32,7 @@ from .evaluation import (
     timeline_to_turns,
 )
 from .models import ensure_models, model_status
+from .separation import SherpaDiarizer
 from .timeline import TrackKind
 from .types import AnalysisStatus, RecognitionStatus, VerificationStatus
 
@@ -302,9 +304,27 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
         ),
         models_dir=args.models_dir,
     )
+    embedding_cache = {}
+
+    def cached_embedding(path: Path) -> np.ndarray:
+        resolved = path.expanduser().resolve()
+        if resolved not in embedding_cache:
+            internal = engine._analyze_internal(resolved)
+            if (
+                internal.report.status is not AnalysisStatus.READY
+                or internal.embedding is None
+            ):
+                raise EnrollmentError(
+                    f"trial 音频不可用：{resolved.name} ({internal.report.reason})"
+                )
+            embedding_cache[resolved] = internal.embedding
+        return embedding_cache[resolved]
+
     report = evaluate_speaker_trials(
         trials,
-        lambda left, right: engine.pair_similarity(left, right),
+        lambda left, right: float(
+            np.dot(cached_embedding(left), cached_embedding(right))
+        ),
         p_target=args.p_target,
     )
     payload = report.to_dict()
@@ -349,6 +369,50 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
             f"DER={metrics.der:.2%} JER={metrics.jer:.2%} "
             f"miss={metrics.miss_rate:.2%} FA={metrics.false_alarm_rate:.2%} "
             f"confusion={metrics.confusion_rate:.2%}"
+        )
+    return 0
+
+
+def _cmd_diarize(args: argparse.Namespace) -> int:
+    paths = ensure_models(
+        args.models_dir,
+        include_denoiser=False,
+        include_semantic=False,
+        include_diarization=True,
+        download=not args.offline,
+    )
+    assert paths.pyannote_segmentation is not None
+    diarizer = SherpaDiarizer(
+        paths.pyannote_segmentation,
+        paths.campplus,
+        num_speakers=args.num_speakers,
+        cluster_threshold=args.cluster_threshold,
+        num_threads=args.threads or 2,
+    )
+    audio = load_audio(args.audio).samples
+    result = diarizer.process(audio, diarizer.sample_rate)
+    uri = Path(args.audio).stem
+    lines = [
+        f"SPEAKER {uri} 1 {segment.start:.3f} {segment.duration:.3f} <NA> <NA> "
+        f"speaker_{segment.speaker:02d} <NA> <NA>"
+        for segment in result.segments
+    ]
+    if args.rttm:
+        target = Path(args.rttm).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    if args.json:
+        _emit(
+            {
+                "speakers": result.num_speakers,
+                "segments": [asdict(segment) for segment in result.segments],
+            },
+            json_mode=True,
+        )
+    else:
+        print(
+            f"speakers={result.num_speakers} segments={len(result.segments)}"
+            + (f" rttm={args.rttm}" if args.rttm else "")
         )
     return 0
 
@@ -569,6 +633,17 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--overwrite", action="store_true")
     decompose.add_argument("--json", action="store_true")
     decompose.set_defaults(func=_cmd_decompose)
+
+    diarize = subparsers.add_parser("diarize", help="只运行说话人日志并输出 RTTM")
+    diarize.add_argument("audio")
+    diarize.add_argument("--rttm", metavar="FILE")
+    diarize.add_argument("--num-speakers", type=int, default=-1)
+    diarize.add_argument("--cluster-threshold", type=float, default=0.5)
+    diarize.add_argument("--models-dir", metavar="DIR")
+    diarize.add_argument("--offline", action="store_true")
+    diarize.add_argument("--threads", type=int, default=None)
+    diarize.add_argument("--json", action="store_true")
+    diarize.set_defaults(func=_cmd_diarize)
 
     evaluate = subparsers.add_parser(
         "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
