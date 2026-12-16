@@ -26,10 +26,16 @@ from .evaluation import (
     load_room_response,
     mix_at_snr,
     permutation_metrics,
+    projection_cross_talk_db,
     si_sdr,
 )
 from .gallery import Gallery
 from .models import default_data_dir, default_models_dir, ensure_models, model_status
+from .speaker_clustering import (
+    SpeakerClusteringResult,
+    cluster_speaker_embeddings,
+    match_to_prototypes,
+)
 from .timeline import RenderMode, TimelineClip, TimelineProject, Track, TrackKind
 from .types import (
     AnalysisReport,
@@ -72,6 +78,7 @@ __all__ = [
     "RecognitionStatus",
     "RegionMatch",
     "RenderMode",
+    "SpeakerClusteringResult",
     "TimelineClip",
     "TimelineProject",
     "Track",
@@ -80,6 +87,7 @@ __all__ = [
     "VerificationStatus",
     "VoiceprintEngine",
     "apply_room_response",
+    "cluster_speaker_embeddings",
     "compute_calibration",
     "default_data_dir",
     "default_models_dir",
@@ -89,10 +97,12 @@ __all__ = [
     "evaluate_separation",
     "evaluate_speaker_trials",
     "load_room_response",
+    "match_to_prototypes",
     "mix_at_snr",
     "model_status",
     "permutation_metrics",
+    "projection_cross_talk_db",
     "si_sdr",
 ]
 
-__version__ = "0.6.4"
+__version__ = "0.7.0"

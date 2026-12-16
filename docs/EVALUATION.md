@@ -23,7 +23,7 @@ bvr evaluate separation \
 bvr evaluate separation --manifest cases.jsonl --out reports/custom.json
 ```
 
-评测器计算排列不变的 SI-SDR、相对混合音的 SI-SDRi；安装 `fast-bss-eval`、`pesq`、`pystoi` 后同时输出 PESQ 和 STOI。评测时关闭音乐/环境轨，只验证说话人提取轨。
+评测器计算排列不变的 SI-SDR、相对混合音的 SI-SDRi，并把每条估计轨投影到全部干净参考轨，输出目标以外参考方向的平均/最差串音 `cross_talk_db` / `worst_cross_talk_db`（值越低越干净）。安装 `fast-bss-eval`、`pesq`、`pystoi` 后同时输出 PESQ 和 STOI。评测时关闭音乐/环境轨，只验证说话人提取轨。该投影指标只测参考说话人泄漏，不把非参考噪声或一般分离残差算作串音。
 
 ## 2. 声纹 trial 评测
 
@@ -51,7 +51,18 @@ bvr evaluate diarization \
   --out reports/meeting-der.json
 ```
 
-也可以直接比较两个 RTTM：`--hypothesis system.rttm`。报告包含 DER、JER、miss、false alarm 和 confusion。AMI、VoxConverse、AISHELL-4、AliMeeting 应按数据集约定的 collar 分别运行，不应混用阈值。
+也可以直接比较两个 RTTM：`--hypothesis system.rttm`。报告除 DER、JER、miss、false alarm、confusion 外，还包含 `speaker_count_error` / `speaker_count_exact`、`track_purity` 和 `track_completeness`：前者衡量每条输出轨在多条参考说话人之间的纯度，后者衡量每位参考说话人是否被完整地归到单条轨。它们是匿名分离指标，不需要也不使用声纹库。AMI、VoxConverse、AISHELL-4、AliMeeting 应按数据集约定的 collar 分别运行，不应混用阈值。
+
+## 无参考说话人分离的核心验收口径
+
+按 BVR 的初衷，主验收不采用声纹库 EER，而采用以下四组指标：
+
+1. **人数与聚类划分**：预测人数是否等于参考人数、混淆时长、JER、`track_purity`（是否把不同人合进同一轨）与 `track_completeness`（是否把同一人拆成多轨）。
+2. **声纹簇质量**：`cluster_speaker_embeddings` 的加权轮廓 `silhouette`、经小样本复杂度修正的 `selection_score`，以及各候选人数的分数；这些值用于诊断人数选择，不替代带参考标注的评测。
+3. **提取与聚类一致性**：`extraction_cluster_mismatch:N`、`crosstalk_gate_rejections:N`，以及每条语音轨 `notes` 中的 `cluster_similarity`、`competitor_similarity`；被拒绝或剔除的音频必须仍存在于残差/背景中。
+4. **最终轨道串音**：`cross_talk_db` 与 `worst_cross_talk_db`，同时报告 SI-SDRi，避免通过过度删减来把串音压低却损失目标语音。
+
+建议按 0%、20%、50%、100% 重叠率、2–6 位说话人、相似声线、混响和背景噪声分层报告，并把“人数完全正确”和“最差轨串音”作为硬门槛，而不是只报均值。
 
 ## 4. 噪声和混响曲线
 
@@ -69,6 +80,8 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 每档 RIR 单独运行；目录内支持 WAV、FLAC、OGG。报告附加响应数量和确定性分配方式。完整链路遇到门控拒绝时默认报错；显式传入 `--allow-rejections` 会跳过不可用语音及涉及它们的 trial，并在 JSON 的 `coverage` 中记录逐文件覆盖率、被拒原因和保留 trial 数，避免只报告筛选后的分数而隐藏拒绝代价。若要隔离嵌入模型本身的鲁棒性，下面的受控实验直接对归一化后的整段音频取向量，不经过 BVR 门控。
 
 ## 已执行的公开数据子集结果（2026-12-16）
+
+> 以下 Libri2Mix、AMI、声纹与混响数字是在新增自适应聚类与一致性门控前得到的固定阈值/历史链路结果，保留为回归基线。它们尚未在 `adaptive` 默认模式下重新跑完，不能直接当作新聚类器的效果。
 
 以下结果是公开数据的确定性子集，不是全量榜单成绩。运行环境为 Apple M5 Pro CPU、2–4 个 ONNX Runtime 线程。
 
@@ -259,6 +272,31 @@ v0.5.0 针对 WeSpeaker 调整了整段上下文准入：有效语音占比等�
 ### 早期 3 对合成混合冒烟
 
 最早使用 3 位 LibriSpeech 说话人、6 条语音构造的 3 对全程重叠混合仍然保留在评测记录中：平均 SI-SDRi +7.43 dB，单条范围 -2.93 至 +14.98 dB。它现在仅作为最小回归样例，不再作为主要证据。
+
+### 自适应聚类与串音门控的真实模型冒烟
+
+在本地下载并校验固定 SHA-256 模型后，使用 VoxLock 上游公开 demo 的三段 12–14 秒模拟双人混音 `bystander_000_off`、`tail_024_off`、`tail_028_off` 做工程冒烟；demo 元数据明确标注每段由两位 LibriSpeech test-clean 说话人和模拟房间构成。它们没有 RTTM 与干净分轨，因此只核对人数并检查完整流程是否稳定，不能计算 DER、纯度或 SI-SDRi。
+
+| 音频 | 旧 `threshold=0.5` 预测人数 | 新 `adaptive` 预测人数 | 有效嵌入单元 | 参考人数（demo 元数据） |
+| --- | ---: | ---: | ---: | ---: |
+| `bystander_000_off` | 1 | **2** | 7 | 2 |
+| `tail_024_off` | 1 | **2** | 6 | 2 |
+| `tail_028_off` | 1 | **2** | 6 | 2 |
+
+三段的上游 fast clustering 都把双人音频预测为 1 人（其中两段合并成一条长段，另一段分成两条同人段）；切成短嵌入单元后，自适应模式在 6–7 个单元上均恢复为 2 人。完整 `bvr decompose`（关闭音乐/环境事件）在三段上均输出两条 VoxLock 语音轨，无未解决语音或一致性拒绝告警；`tail_028` 的区块门控从一条候选轨剔除了 0.444 秒低一致性区域。
+
+另用两份 speech-only demo 输出 `tail_024_on` 与 `tail_028_on` 各截 10 秒构造一个有干净参考的 50% 重叠混合（第二人后移 5 秒、增益 0.8，全长 15 秒），运行包含自适应日志、VoxLock、匿名原型回判和串音门控的完整 `Decomposer`：
+
+| 指标 | 结果 |
+| --- | ---: |
+| 输出语音轨 / 参考人数 | 2 / 2 |
+| 最优轨道排列 | `(0, 1)` |
+| SI-SDR / SI-SDRi | **+12.75 dB / +12.75 dB** |
+| 平均参考串音 | **-32.83 dB** |
+| 最差轨串音 | **-27.20 dB** |
+| 关闭串音门控 | -32.85 dB 平均 / -27.20 dB 最差（门控剔除 0 秒） |
+
+这个 15 秒样例用于验证真实 ONNX 链路的指标和门控行为：VoxLock 已给出较干净的分轨，门控没有误删片段，数值与关闭门控时基本一致。两份源音频本身经过 VoxLock 处理，不是 LibriSpeech 原始干声，因此仍不能替代 Libri2Mix / SparseLibriMix 的标准评测。
 
 ## 全量验收建议
 

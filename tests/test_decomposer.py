@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from bvr.audio import MasterAudio
 from bvr.config import EngineConfig
@@ -14,6 +15,31 @@ from bvr.decomposer import (
     _resample_to_master,
     _SpeechCandidate,
 )
+from bvr.errors import BvrError
+from bvr.separation import DiarizationResult, DiarizationSegment
+
+
+class _FrequencyEmbedder:
+    """Map a 220 Hz tone to speaker A and a 440 Hz tone to speaker B."""
+
+    def __init__(self) -> None:
+        self.sample_rate = 16000
+
+    def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        audio = np.asarray(samples, dtype=np.float64)
+        if len(audio) == 0 or float(np.mean(audio**2)) < 1e-10:
+            raise BvrError("静音无法提取声纹")
+        spectrum = np.abs(np.fft.rfft(audio * np.hanning(len(audio))))
+        frequencies = np.fft.rfftfreq(len(audio), d=1.0 / sample_rate)
+        peak = float(frequencies[int(np.argmax(spectrum))])
+        if peak < 330.0:
+            return np.array([1.0, 0.0], dtype=np.float32)
+        return np.array([0.0, 1.0], dtype=np.float32)
+
+
+def _tone(frequency: float, amplitude: float, seconds: float) -> np.ndarray:
+    time = np.arange(round(seconds * 16000), dtype=np.float64) / 16000.0
+    return (amplitude * np.cos(2 * np.pi * frequency * time)).astype(np.float32)
 
 
 def test_normalization_gain_restores_original_scale() -> None:
@@ -53,6 +79,7 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
         {
             "audio": np.ones(16000, dtype=np.float32),
             "embedding": np.array([1.0, 0.0], dtype=np.float32),
+            "cluster_id": None,
         },
     )()
     same_wave = type(
@@ -61,6 +88,7 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
         {
             "audio": np.ones(16000, dtype=np.float32) * 0.5,
             "embedding": np.array([0.0, 1.0], dtype=np.float32),
+            "cluster_id": None,
         },
     )()
     different = type(
@@ -71,10 +99,34 @@ def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -
                 [np.ones(8000, dtype=np.float32), -np.ones(8000, dtype=np.float32)]
             ),
             "embedding": np.array([0.85, 0.52], dtype=np.float32),
+            "cluster_id": None,
         },
     )()
     assert engine._duplicate_index(same_wave, [first]) == 0
     assert engine._duplicate_index(different, [first]) is None
+
+
+def test_duplicate_detection_does_not_waveform_merge_distinct_anonymous_clusters() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig()
+    first = _SpeechCandidate(
+        audio=np.ones(16000, dtype=np.float32),
+        clips=((0.0, 1.0, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("diarization:0+voxlock",),
+        cluster_id=0,
+    )
+    different_cluster = _SpeechCandidate(
+        audio=np.ones(16000, dtype=np.float32),
+        clips=((0.0, 1.0, 0.9),),
+        embedding=np.array([0.85, 0.5268], dtype=np.float32),
+        confidence=0.9,
+        origins=("diarization:1+voxlock",),
+        cluster_id=1,
+    )
+
+    assert engine._duplicate_index(different_cluster, [first]) is None
 
 
 def test_known_identity_mapping_uses_selected_model_threshold() -> None:
@@ -193,3 +245,133 @@ def test_blind_extraction_records_voiceprint_model_used_for_analysis() -> None:
     tracks = decomposer._speech_rendered_tracks([candidate], 1.0, 0.1)
 
     assert tracks[0].models == ("voxlock", "wespeaker_en_r34_lm")
+
+
+def test_crosstalk_gate_removes_low_consistency_region() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig(
+        extraction_consistency_threshold=0.35,
+        extraction_consistency_margin=0.05,
+        enable_crosstalk_gating=True,
+    )
+    decomposer.sample_rate = 16000
+    decomposer._engine_config = EngineConfig(
+        embedding_window_seconds=1.0,
+        embedding_hop_seconds=0.5,
+        use_full_context_embedding=False,
+    )
+    decomposer._embedder = _FrequencyEmbedder()
+    audio = np.concatenate(
+        [_tone(220, 0.12, 2.0), _tone(440, 0.12, 2.0)]
+    )
+    candidate = _SpeechCandidate(
+        audio=audio,
+        clips=((0.0, 2.0, 0.95), (2.0, 4.0, 0.90)),
+        embedding=np.array([0.2, 0.98], dtype=np.float32),
+        confidence=0.95,
+        origins=("diarization:0+voxlock",),
+        cluster_id=0,
+        cluster_similarity=0.80,
+        competitor_similarity=0.20,
+    )
+
+    gated = decomposer._gate_candidate_regions(
+        candidate,
+        np.array([1.0, 0.0], dtype=np.float32),
+        [np.array([0.0, 1.0], dtype=np.float32)],
+    )
+
+    assert gated is not None
+    assert gated.cluster_id == 0
+    assert gated.duration == pytest.approx(2.0, abs=0.05)
+    assert gated.crosstalk_gated_seconds == pytest.approx(2.0, abs=0.05)
+    assert gated.clips[0][0] == pytest.approx(0.0, abs=0.02)
+    assert gated.clips[-1][1] <= 2.02
+    assert float(np.max(np.abs(gated.audio[32000:]))) == 0.0
+    assert gated.embedding[0] > 0.98
+    assert gated.cluster_similarity == 0.80
+
+
+def test_crosstalk_gate_rejects_track_when_no_region_matches_target() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig()
+    decomposer.sample_rate = 16000
+    decomposer._engine_config = EngineConfig(
+        embedding_window_seconds=1.0,
+        embedding_hop_seconds=0.5,
+        use_full_context_embedding=False,
+    )
+    decomposer._embedder = _FrequencyEmbedder()
+    candidate = _SpeechCandidate(
+        audio=_tone(440, 0.12, 2.0),
+        clips=((0.0, 2.0, 0.9),),
+        embedding=np.array([0.0, 1.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("diarization:0+voxlock",),
+    )
+
+    assert (
+        decomposer._gate_candidate_regions(
+            candidate,
+            np.array([1.0, 0.0], dtype=np.float32),
+            [np.array([0.0, 1.0], dtype=np.float32)],
+        )
+        is None
+    )
+
+
+def test_extraction_consistency_gates_crosstalk_and_preserves_it_in_residual() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig(
+        num_speakers=1,
+        max_speakers=1,
+        enable_blind_speaker_discovery=False,
+        enable_crosstalk_gating=True,
+        enforce_extraction_consistency=True,
+        extraction_consistency_threshold=0.35,
+        extraction_consistency_margin=0.05,
+        diarization_boundary_padding_seconds=0.0,
+    )
+    decomposer.sample_rate = 16000
+    decomposer._engine_config = EngineConfig(
+        embedding_window_seconds=1.0,
+        embedding_hop_seconds=0.5,
+        use_full_context_embedding=True,
+    )
+    decomposer._embedder = _FrequencyEmbedder()
+    decomposer._semantic = None
+    decomposer._gallery = None
+    decomposer._gallery_warning = ""
+    target = _tone(220, 0.12, 3.0)
+    silence = np.zeros(3200, dtype=np.float32)
+    rival = _tone(440, 0.03, 1.0)
+    mixture = np.concatenate([target, silence, rival])
+
+    def vad(audio: np.ndarray, sample_rate: int):
+        return [
+            SimpleNamespace(start_sample=0, end_sample=48000),
+            SimpleNamespace(start_sample=51200, end_sample=67200),
+        ]
+
+    decomposer._segmenter = SimpleNamespace(segments=vad)
+    decomposer._diarizer = SimpleNamespace(
+        process=lambda audio, sample_rate: DiarizationResult(
+            segments=(DiarizationSegment(0.0, 4.2, 0),),
+            num_speakers=1,
+        )
+    )
+    decomposer._extractor = SimpleNamespace(
+        extract=lambda samples, reference=None: samples.copy()
+    )
+
+    candidates, residual, warnings = decomposer._extract_speech_tracks(mixture)
+
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.cluster_id == 0
+    assert candidate.duration == pytest.approx(3.0, abs=0.08)
+    assert candidate.crosstalk_gated_seconds == pytest.approx(1.0, abs=0.08)
+    assert candidate.clips[-1][1] <= 3.03
+    assert "extraction_cluster_mismatch:1" not in warnings
+    assert float(np.sqrt(np.mean(residual[:46000] ** 2))) < 0.005
+    assert float(np.sqrt(np.mean(residual[52000:66000] ** 2))) > 0.015

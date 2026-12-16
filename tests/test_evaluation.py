@@ -24,6 +24,7 @@ from bvr.evaluation import (
     mix_at_snr,
     parse_rttm,
     permutation_metrics,
+    projection_cross_talk_db,
     si_sdr,
     timeline_to_turns,
 )
@@ -52,6 +53,26 @@ def test_permutation_metrics_matches_swapped_estimates() -> None:
     assert assignment == (1, 0)
     assert score > baseline
     assert improvement > 10
+
+
+def test_projection_cross_talk_db_measures_other_speaker_leakage() -> None:
+    time = np.arange(16000, dtype=np.float32) / 16000
+    first = np.sin(2 * np.pi * 220 * time).astype(np.float32)
+    second = np.sin(2 * np.pi * 440 * time).astype(np.float32)
+    clean = projection_cross_talk_db([first, second], [first, second], (0, 1))
+    leaky = projection_cross_talk_db(
+        [first + 0.1 * second, second], [first, second], (0, 1)
+    )
+    mixture = projection_cross_talk_db(
+        [first + second, first + second], [first, second], (0, 1)
+    )
+
+    assert clean[0] is not None and clean[0] < -50
+    assert clean[1] is not None and clean[1] < -50
+    assert leaky[0] == pytest.approx(-20.0, abs=0.5)
+    assert leaky[1] is not None and leaky[1] < -50
+    assert mixture[0] == pytest.approx(0.0, abs=0.5)
+    assert projection_cross_talk_db([first], [first], (0,)) == (None,)
 
 
 def test_mix_at_snr_hits_requested_ratio() -> None:
@@ -274,6 +295,36 @@ def test_jer_scores_a_split_identity_against_one_reference_speaker() -> None:
     assert scores.jer == pytest.approx(0.5)
     assert scores.confusion_rate == pytest.approx(0.5)
     assert scores.false_alarm_rate == 0
+    assert scores.speaker_count_error == 1
+    assert scores.speaker_count_exact is False
+    assert scores.track_purity == pytest.approx(1.0)
+    assert scores.track_completeness == pytest.approx(0.5)
+
+
+def test_diarization_metrics_exposes_merged_track_and_count_error() -> None:
+    reference = [
+        DiarizationTurn(0, 2, "first"),
+        DiarizationTurn(2, 4, "second"),
+    ]
+    merged = [DiarizationTurn(0, 4, "one-track")]
+    scores = diarization_metrics(reference, merged)
+    perfect = diarization_metrics(
+        reference,
+        [
+            DiarizationTurn(0, 2, "x"),
+            DiarizationTurn(2, 4, "y"),
+        ],
+    )
+
+    assert scores.hypothesis_speaker_count == 1
+    assert scores.speaker_count_error == 1
+    assert scores.speaker_count_exact is False
+    assert scores.confusion_rate == pytest.approx(0.5)
+    assert scores.track_purity == pytest.approx(0.5)
+    assert scores.track_completeness == pytest.approx(1.0)
+    assert perfect.speaker_count_exact is True
+    assert perfect.track_purity == pytest.approx(1.0)
+    assert perfect.track_completeness == pytest.approx(1.0)
 
 
 def test_jer_uses_best_jaccard_match_independently_of_der() -> None:

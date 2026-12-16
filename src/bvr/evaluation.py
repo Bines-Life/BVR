@@ -41,6 +41,8 @@ class SeparationCaseResult:
     pesq: float | None
     stoi: float | None
     assignment: tuple[int, ...]
+    cross_talk_db: float | None = None
+    max_cross_talk_db: float | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,8 @@ class SeparationReport:
     mean_si_sdri: float
     mean_pesq: float | None
     mean_stoi: float | None
+    mean_cross_talk_db: float | None = None
+    worst_cross_talk_db: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -110,6 +114,10 @@ class DiarizationMetrics:
     hypothesis_speaker_count: int
     collar: float
     step: float
+    speaker_count_error: int = 0
+    speaker_count_exact: bool = False
+    track_purity: float = 0.0
+    track_completeness: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -228,6 +236,64 @@ def permutation_metrics(
     )
 
 
+def projection_cross_talk_db(
+    estimates: Sequence[np.ndarray],
+    references: Sequence[np.ndarray],
+    assignment: Sequence[int],
+    *,
+    eps: float = 1e-10,
+) -> tuple[float | None, ...]:
+    """Estimate leakage from other reference speakers in each assigned track.
+
+    The assigned estimate is projected onto the subspace spanned by all clean
+    reference tracks. Energy on the assigned reference is treated as target
+    signal; energy on the remaining reference directions is treated as
+    cross-talk. Non-reference artifacts are intentionally excluded so this
+    metric measures speaker leakage rather than general separation quality.
+    """
+    if len(references) < 2 or not assignment:
+        return tuple(None for _ in assignment)
+    length = max(
+        [len(item) for item in estimates]
+        + [len(item) for item in references]
+        + [0]
+    )
+    if length == 0:
+        return tuple(None for _ in assignment)
+
+    def padded(item: np.ndarray) -> np.ndarray:
+        vector = np.asarray(item, dtype=np.float64).reshape(-1)
+        if len(vector) < length:
+            vector = np.pad(vector, (0, length - len(vector)))
+        vector = vector[:length]
+        return vector - float(np.mean(vector))
+
+    reference_matrix = np.stack([padded(item) for item in references], axis=1)
+    values: list[float | None] = []
+    for reference_index, estimate_index in enumerate(assignment):
+        if (
+            reference_index >= len(references)
+            or estimate_index < 0
+            or estimate_index >= len(estimates)
+        ):
+            values.append(None)
+            continue
+        estimate = padded(estimates[estimate_index])
+        coefficients, *_ = np.linalg.lstsq(reference_matrix, estimate, rcond=None)
+        target_component = coefficients[reference_index] * reference_matrix[
+            :, reference_index
+        ]
+        residual_component = reference_matrix @ coefficients - target_component
+        target_energy = float(np.dot(target_component, target_component))
+        other_energy = float(np.dot(residual_component, residual_component))
+        if target_energy <= eps and other_energy <= eps:
+            values.append(-60.0)
+            continue
+        ratio = max(other_energy, eps) / max(target_energy, eps)
+        values.append(float(np.clip(10.0 * np.log10(ratio), -60.0, 60.0)))
+    return tuple(values)
+
+
 def load_separation_manifest(
     path: Path | str, *, limit: int | None = None
 ) -> list[SeparationCase]:
@@ -339,6 +405,8 @@ def evaluate_separation(
             sample_rate=sample_rate,
             compute_audio_metrics=compute_audio_metrics,
         )
+        cross_talk = projection_cross_talk_db(estimates, references, assignment)
+        cross_talk_values = [value for value in cross_talk if value is not None]
         results.append(
             SeparationCaseResult(
                 case_id=case.case_id,
@@ -350,10 +418,24 @@ def evaluate_separation(
                 pesq=pesq,
                 stoi=stoi,
                 assignment=assignment,
+                cross_talk_db=(
+                    float(np.mean(cross_talk_values)) if cross_talk_values else None
+                ),
+                max_cross_talk_db=(
+                    float(max(cross_talk_values)) if cross_talk_values else None
+                ),
             )
         )
     pesq_values = [item.pesq for item in results if item.pesq is not None]
     stoi_values = [item.stoi for item in results if item.stoi is not None]
+    cross_talk_means = [
+        item.cross_talk_db for item in results if item.cross_talk_db is not None
+    ]
+    cross_talk_worst = [
+        item.max_cross_talk_db
+        for item in results
+        if item.max_cross_talk_db is not None
+    ]
     return SeparationReport(
         cases=tuple(results),
         mean_si_sdr=float(np.mean([item.si_sdr for item in results])),
@@ -361,6 +443,12 @@ def evaluate_separation(
         mean_si_sdri=float(np.mean([item.si_sdri for item in results])),
         mean_pesq=float(np.mean(pesq_values)) if pesq_values else None,
         mean_stoi=float(np.mean(stoi_values)) if stoi_values else None,
+        mean_cross_talk_db=(
+            float(np.mean(cross_talk_means)) if cross_talk_means else None
+        ),
+        worst_cross_talk_db=(
+            float(max(cross_talk_worst)) if cross_talk_worst else None
+        ),
     )
 
 
@@ -539,7 +627,10 @@ def diarization_metrics(
 
     JER averages over reference speakers active on scored frames. With no scored
     reference speaker, JER is 1 for scored system speech and 0 otherwise.
-    Speaker counts describe the inputs before exclusions.
+    Speaker counts describe the inputs before exclusions. ``track_purity``
+    averages each output track's best single-reference overlap, while
+    ``track_completeness`` averages each reference speaker's best single-track
+    overlap; together they expose merged and split anonymous speakers.
     """
     if step <= 0 or collar < 0:
         raise ValueError("step 必须为正数，collar 不能为负")
@@ -547,7 +638,21 @@ def diarization_metrics(
         [0.0] + [turn.end for turn in reference] + [turn.end for turn in hypothesis]
     )
     if max_end <= 0:
-        return DiarizationMetrics(0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, collar, step)
+        return DiarizationMetrics(
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0,
+            0,
+            collar,
+            step,
+            speaker_count_error=0,
+            speaker_count_exact=True,
+            track_purity=1.0,
+            track_completeness=1.0,
+        )
     frame_count = math.ceil(max_end / step)
     centers = (np.arange(frame_count, dtype=np.float64) + 0.5) * step
 
@@ -619,16 +724,50 @@ def diarization_metrics(
     else:
         jer = float(hyp_durations.any())
 
+    reference_count = ref_active.shape[0]
+    hypothesis_count = hyp_active.shape[0]
+    speaker_count_error = abs(reference_count - hypothesis_count)
+    speaker_count_exact = speaker_count_error == 0
+    active_reference = ref_durations > 0
+    active_hypothesis = hyp_durations > 0
+    if active_reference.any() and active_hypothesis.any():
+        track_purity = float(
+            np.mean(
+                [
+                    float(np.max(overlap[:, index])) / hyp_durations[index]
+                    for index in np.flatnonzero(active_hypothesis)
+                ]
+            )
+        )
+        track_completeness = float(
+            np.mean(
+                [
+                    float(np.max(overlap[index, :])) / ref_durations[index]
+                    for index in np.flatnonzero(active_reference)
+                ]
+            )
+        )
+    elif not active_reference.any() and not active_hypothesis.any():
+        track_purity = 1.0
+        track_completeness = 1.0
+    else:
+        track_purity = 0.0
+        track_completeness = 0.0
+
     return DiarizationMetrics(
         der=float(der),
         jer=float(jer),
         miss_rate=float(miss_rate),
         false_alarm_rate=float(false_alarm_rate),
         confusion_rate=float(confusion_rate),
-        reference_speaker_count=ref_active.shape[0],
-        hypothesis_speaker_count=hyp_active.shape[0],
+        reference_speaker_count=reference_count,
+        hypothesis_speaker_count=hypothesis_count,
         collar=float(collar),
         step=float(step),
+        speaker_count_error=speaker_count_error,
+        speaker_count_exact=speaker_count_exact,
+        track_purity=track_purity,
+        track_completeness=track_completeness,
     )
 
 

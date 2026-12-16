@@ -36,6 +36,7 @@ from .evaluation import (
 )
 from .models import ensure_models, model_status
 from .separation import SherpaDiarizer
+from .speaker_clustering import SPEAKER_COUNT_MODES
 from .timeline import TrackKind
 from .types import AnalysisStatus, RecognitionStatus, VerificationStatus
 
@@ -198,6 +199,9 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         num_speakers=args.num_speakers,
         max_speakers=args.max_speakers,
         cluster_threshold=args.cluster_threshold,
+        speaker_count_mode=args.speaker_count_mode,
+        min_cluster_silhouette=args.min_cluster_silhouette,
+        cluster_window_seconds=args.cluster_window_seconds,
         diarization_boundary_padding_seconds=args.diarization_boundary_padding,
         enable_diarization=not args.no_diarization,
         enable_target_extraction=not args.no_target_extraction,
@@ -207,6 +211,8 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         voiceprint_model=args.voiceprint_model,
         diarization_embedding=args.diarization_embedding,
         use_full_context_embedding=not args.no_full_context_embedding,
+        enforce_extraction_consistency=not args.no_extraction_consistency,
+        enable_crosstalk_gating=not args.no_crosstalk_gating,
         overwrite=args.overwrite,
     )
     decomposer = Decomposer(
@@ -313,6 +319,11 @@ def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
             print(f"PESQ={report.mean_pesq:.3f}")
         if report.mean_stoi is not None:
             print(f"STOI={report.mean_stoi:.3f}")
+        if report.mean_cross_talk_db is not None:
+            print(
+                f"cross-talk={report.mean_cross_talk_db:.2f} dB "
+                f"worst={report.worst_cross_talk_db:.2f} dB"
+            )
     return 0
 
 
@@ -495,6 +506,13 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
             f"miss={metrics.miss_rate:.2%} FA={metrics.false_alarm_rate:.2%} "
             f"confusion={metrics.confusion_rate:.2%}"
         )
+        print(
+            f"speakers={metrics.reference_speaker_count}->"
+            f"{metrics.hypothesis_speaker_count} "
+            f"exact={str(metrics.speaker_count_exact).lower()} "
+            f"purity={metrics.track_purity:.2%} "
+            f"completeness={metrics.track_completeness:.2%}"
+        )
     return 0
 
 
@@ -513,6 +531,10 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         paths.speaker_model(args.embedding)[0],
         num_speakers=args.num_speakers,
         cluster_threshold=args.cluster_threshold,
+        speaker_count_mode=args.speaker_count_mode,
+        min_cluster_silhouette=args.min_cluster_silhouette,
+        cluster_window_seconds=args.cluster_window_seconds,
+        max_speakers=args.max_speakers,
         boundary_padding_seconds=args.boundary_padding,
         num_threads=args.threads or 2,
     )
@@ -529,11 +551,14 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     if args.json:
+        payload: dict[str, Any] = {
+            "speakers": result.num_speakers,
+            "segments": [asdict(segment) for segment in result.segments],
+        }
+        if result.clustering is not None:
+            payload["clustering"] = result.clustering
         _emit(
-            {
-                "speakers": result.num_speakers,
-                "segments": [asdict(segment) for segment in result.segments],
-            },
+            payload,
             json_mode=True,
         )
     else:
@@ -752,6 +777,14 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--max-speakers", type=int, default=4)
     decompose.add_argument("--cluster-threshold", type=float, default=0.5)
     decompose.add_argument(
+        "--speaker-count-mode",
+        choices=SPEAKER_COUNT_MODES,
+        default="adaptive",
+        help="adaptive 自动估计说话人数；threshold 沿用固定阈值",
+    )
+    decompose.add_argument("--min-cluster-silhouette", type=float, default=0.10)
+    decompose.add_argument("--cluster-window-seconds", type=float, default=2.0)
+    decompose.add_argument(
         "--diarization-boundary-padding",
         type=float,
         default=0.25,
@@ -778,6 +811,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="禁用整段上下文嵌入，以兼容 v0.3.0 声纹库",
     )
+    decompose.add_argument(
+        "--no-extraction-consistency",
+        action="store_true",
+        help="关闭提取轨与声纹簇原型的一致性检查",
+    )
+    decompose.add_argument(
+        "--no-crosstalk-gating",
+        action="store_true",
+        help="关闭按片段剔除低一致性串音区域的保护",
+    )
     decompose.add_argument("--offline", action="store_true")
     decompose.add_argument("--threads", type=int, default=None)
     decompose.add_argument("--overwrite", action="store_true")
@@ -789,6 +832,14 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument("--rttm", metavar="FILE")
     diarize.add_argument("--num-speakers", type=int, default=-1)
     diarize.add_argument("--cluster-threshold", type=float, default=0.5)
+    diarize.add_argument(
+        "--speaker-count-mode",
+        choices=SPEAKER_COUNT_MODES,
+        default="adaptive",
+    )
+    diarize.add_argument("--min-cluster-silhouette", type=float, default=0.10)
+    diarize.add_argument("--cluster-window-seconds", type=float, default=2.0)
+    diarize.add_argument("--max-speakers", type=int, default=8)
     diarize.add_argument(
         "--boundary-padding",
         type=float,

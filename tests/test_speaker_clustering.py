@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from itertools import permutations
+
+import numpy as np
+import pytest
+
+from bvr.speaker_clustering import (
+    cluster_speaker_embeddings,
+    match_to_prototypes,
+)
+
+
+def _partition_accuracy(truth: np.ndarray, predicted: tuple[int, ...]) -> float:
+    pred = np.asarray(predicted)
+    truth_labels = sorted(set(truth.tolist()))
+    pred_labels = sorted(set(pred.tolist()))
+    if len(truth_labels) != len(pred_labels):
+        return 0.0
+    best = 0.0
+    for assignment in permutations(pred_labels):
+        mapping = dict(zip(truth_labels, assignment))
+        mapped = np.asarray([mapping[item] for item in truth])
+        best = max(best, float(np.mean(mapped == pred)))
+    return best
+
+
+def _synthetic_clusters(
+    speakers: int, *, samples: int = 72, noise: float = 0.06
+) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(20261216 + speakers)
+    centers = rng.normal(size=(speakers, 64))
+    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
+    truth = np.arange(samples) % speakers
+    rng.shuffle(truth)
+    matrix = centers[truth] + rng.normal(scale=noise, size=(samples, 64))
+    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+    return matrix.astype(np.float32), truth
+
+
+@pytest.mark.parametrize("speaker_count", [2, 3, 4, 5])
+def test_adaptive_clustering_estimates_separable_speaker_count(
+    speaker_count: int,
+) -> None:
+    embeddings, truth = _synthetic_clusters(speaker_count)
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=6,
+        min_silhouette=0.10,
+    )
+
+    assert result.estimated is True
+    assert result.num_speakers == speaker_count
+    assert result.silhouette > 0.5
+    assert _partition_accuracy(truth, result.labels) > 0.97
+    assert len(result.centroids) == speaker_count
+    assert all(
+        np.linalg.norm(centroid) == pytest.approx(1.0, abs=1e-5)
+        for centroid in result.centroids
+    )
+
+
+def test_single_speaker_is_not_over_split_by_silhouette_outliers() -> None:
+    rng = np.random.default_rng(7)
+    embeddings = rng.normal(size=(48, 64)).astype(np.float32)
+    embeddings /= np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+    result = cluster_speaker_embeddings(embeddings, max_speakers=5)
+
+    assert result.num_speakers == 1
+    assert result.labels == (0,) * len(embeddings)
+    assert result.point_silhouettes == (-2.0,) * len(embeddings)
+    assert result.silhouette == 0.0
+
+
+def test_known_speaker_count_bypasses_estimation_and_is_bounded() -> None:
+    embeddings, _ = _synthetic_clusters(3)
+
+    forced = cluster_speaker_embeddings(embeddings, num_speakers=2)
+    bounded = cluster_speaker_embeddings(
+        embeddings, num_speakers=3, max_speakers=2
+    )
+
+    assert forced.num_speakers == 2
+    assert forced.estimated is False
+    assert forced.candidate_scores == ((2, forced.silhouette),)
+    assert bounded.num_speakers == 2
+
+
+def test_tiny_or_outlier_clusters_are_not_accepted_as_extra_speakers() -> None:
+    embeddings, truth = _synthetic_clusters(2, samples=60)
+    outlier = -np.mean(embeddings, axis=0)
+    outlier = (outlier / np.linalg.norm(outlier)).astype(np.float32)
+    matrix = np.vstack([embeddings, outlier])
+    weights = [1.0] * len(embeddings) + [0.01]
+
+    result = cluster_speaker_embeddings(
+        matrix,
+        weights=weights,
+        max_speakers=4,
+        min_cluster_weight_ratio=0.05,
+    )
+
+    assert result.num_speakers == 2
+    assert _partition_accuracy(truth, result.labels[:-1]) > 0.97
+
+
+def test_small_sample_complexity_penalty_absorbs_transition_unit() -> None:
+    rng = np.random.default_rng(3)
+    first = np.tile(np.array([1.0, 0.0, 0.0]), (3, 1))
+    second = np.tile(np.array([0.0, 0.0, 1.0]), (2, 1))
+    bridge = np.array([[0.5, 0.0, 0.5]])
+    embeddings = np.vstack([first, second, bridge]).astype(np.float32)
+    embeddings[:, 1] += rng.normal(scale=0.01, size=len(embeddings))
+    embeddings /= np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+    unpenalized = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=4,
+        complexity_penalty=0.0,
+    )
+    penalized = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=4,
+        complexity_penalty=0.75,
+    )
+
+    assert unpenalized.num_speakers == 3
+    assert penalized.num_speakers == 2
+    assert penalized.selection_score < penalized.silhouette
+    assert penalized.labels[-1] in {0, 1}
+
+
+def test_prototype_match_returns_similarity_and_runner_up_margin() -> None:
+    target = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    rival = np.array([0.8, 0.6, 0.0], dtype=np.float32)
+
+    match = match_to_prototypes(
+        np.array([0.95, 0.05, 0.0], dtype=np.float32), [rival, target]
+    )
+
+    assert match is not None
+    assert match.index == 1
+    assert match.competitor_index == 0
+    assert match.similarity == pytest.approx(0.996, abs=0.01)
+    assert match.competitor_similarity is not None
+    assert match.margin is not None
+    assert match.margin > 0.15
+    assert match_to_prototypes(target, []) is None
+
+
+def test_clustering_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="二维"):
+        cluster_speaker_embeddings([1.0, 2.0])
+    with pytest.raises(ValueError, match="weights"):
+        cluster_speaker_embeddings(
+            np.eye(2, dtype=np.float32), weights=[1.0, 0.0]
+        )
+    with pytest.raises(ValueError, match="min_silhouette"):
+        cluster_speaker_embeddings(np.eye(2, dtype=np.float32), min_silhouette=1.1)

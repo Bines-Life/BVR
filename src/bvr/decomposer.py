@@ -12,7 +12,7 @@ import json
 import shutil
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from math import gcd
 from pathlib import Path
@@ -43,12 +43,18 @@ from .gallery import Gallery
 from .models import ModelPaths, ensure_models
 from .semantic import SemanticAssessor
 from .separation import (
+    DiarizationResult,
     DiarizationSegment,
     SherpaDiarizer,
     SpleeterSeparator,
     TargetSpeakerExtractor,
 )
 from .soundscape import EventRegion, SoundscapeAnalyzer, smooth_and_merge_frames
+from .speaker_clustering import (
+    SPEAKER_COUNT_MODES,
+    PrototypeMatch,
+    match_to_prototypes,
+)
 from .timeline import (
     RenderMode,
     TimelineClip,
@@ -71,6 +77,10 @@ class DecompositionConfig:
     voiceprint_model: str = "eres2net_base"
     diarization_embedding: str = "campplus"
     cluster_threshold: float = 0.5
+    speaker_count_mode: str = "adaptive"
+    min_cluster_silhouette: float = 0.10
+    min_cluster_weight_ratio: float = 0.05
+    cluster_window_seconds: float = 2.0
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
     diarization_boundary_padding_seconds: float = 0.25
@@ -80,6 +90,10 @@ class DecompositionConfig:
     duplicate_waveform_similarity: float = 0.40
     reference_seconds: float = 5.0
     use_full_context_embedding: bool = True
+    enforce_extraction_consistency: bool = True
+    extraction_consistency_threshold: float = 0.35
+    extraction_consistency_margin: float = 0.05
+    enable_crosstalk_gating: bool = True
 
     enable_diarization: bool = True
     enable_target_extraction: bool = True
@@ -116,12 +130,25 @@ class DecompositionConfig:
             )
         if self.diarization_embedding not in allowed_diarization_models:
             raise ValueError("diarization_embedding 必须是 campplus 或 eres2net_base")
+        if self.speaker_count_mode not in SPEAKER_COUNT_MODES:
+            raise ValueError(
+                "speaker_count_mode 必须是 adaptive 或 threshold"
+            )
+        if not 0.0 <= self.min_cluster_weight_ratio < 0.5:
+            raise ValueError(
+                "min_cluster_weight_ratio must be between 0 and 0.5"
+            )
+        if self.cluster_window_seconds < 0.5:
+            raise ValueError("cluster_window_seconds must be at least 0.5")
         for name in (
             "cluster_threshold",
+            "min_cluster_silhouette",
             "duplicate_similarity",
             "duplicate_waveform_similarity",
             "event_threshold",
             "semantic_speech_threshold",
+            "extraction_consistency_threshold",
+            "extraction_consistency_margin",
         ):
             value = float(getattr(self, name))
             if not 0.0 <= value <= 1.0:
@@ -149,6 +176,10 @@ class _SpeechCandidate:
     display_name: str | None = None
     identity_score: float | None = None
     identity_ambiguous: bool = False
+    cluster_id: int | None = None
+    cluster_similarity: float | None = None
+    competitor_similarity: float | None = None
+    crosstalk_gated_seconds: float = 0.0
 
     @property
     def start(self) -> float:
@@ -310,6 +341,11 @@ class Decomposer:
                 self.models.speaker_model(cfg.diarization_embedding)[0],
                 num_speakers=cfg.num_speakers,
                 cluster_threshold=cfg.cluster_threshold,
+                speaker_count_mode=cfg.speaker_count_mode,
+                min_cluster_silhouette=cfg.min_cluster_silhouette,
+                min_cluster_weight_ratio=cfg.min_cluster_weight_ratio,
+                cluster_window_seconds=cfg.cluster_window_seconds,
+                max_speakers=cfg.max_speakers,
                 min_duration_on=cfg.min_duration_on,
                 min_duration_off=cfg.min_duration_off,
                 boundary_padding_seconds=cfg.diarization_boundary_padding_seconds,
@@ -512,6 +548,29 @@ class Decomposer:
             identity_ambiguous=(
                 first.identity_ambiguous or second.identity_ambiguous
             ),
+        cluster_id=first.cluster_id if first.cluster_id is not None else second.cluster_id,
+        cluster_similarity=max(
+            [
+                value
+                for value in (first.cluster_similarity, second.cluster_similarity)
+                if value is not None
+            ],
+            default=None,
+        ),
+        competitor_similarity=max(
+            [
+                value
+                for value in (
+                    first.competitor_similarity,
+                    second.competitor_similarity,
+                )
+                if value is not None
+            ],
+            default=None,
+        ),
+        crosstalk_gated_seconds=(
+            first.crosstalk_gated_seconds + second.crosstalk_gated_seconds
+        ),
         )
 
     def _duplicate_index(
@@ -520,6 +579,22 @@ class Decomposer:
         best_index = None
         best_score = self.config.duplicate_similarity
         for index, item in enumerate(existing):
+            if candidate.cluster_id is not None or item.cluster_id is not None:
+                if (
+                    candidate.cluster_id is not None
+                    and candidate.cluster_id == item.cluster_id
+                ):
+                    return index
+                score = float(
+                    np.dot(
+                        l2_normalize(candidate.embedding),
+                        l2_normalize(item.embedding),
+                    )
+                )
+                if score >= best_score:
+                    best_score = score
+                    best_index = index
+                continue
             left = candidate.audio[: min(len(candidate.audio), len(item.audio))]
             right = item.audio[: len(left)]
             wave_norm = float(np.linalg.norm(left) * np.linalg.norm(right))
@@ -561,6 +636,230 @@ class Decomposer:
                 :minimum
             ]
         return np.ascontiguousarray(reference, dtype=np.float32)
+
+    @staticmethod
+    def _solo_segments(
+        segments: Sequence[DiarizationSegment], speaker: int
+    ) -> list[DiarizationSegment]:
+        blockers = [
+            (segment.start, segment.end)
+            for segment in segments
+            if segment.speaker != speaker
+        ]
+        solo: list[DiarizationSegment] = []
+        for segment in segments:
+            if segment.speaker != speaker:
+                continue
+            pieces = [(segment.start, segment.end)]
+            for block_start, block_end in blockers:
+                next_pieces: list[tuple[float, float]] = []
+                for start, end in pieces:
+                    if block_end <= start or block_start >= end:
+                        next_pieces.append((start, end))
+                        continue
+                    if block_start > start:
+                        next_pieces.append((start, block_start))
+                    if block_end < end:
+                        next_pieces.append((block_end, end))
+                pieces = next_pieces
+            solo.extend(
+                DiarizationSegment(start, end, speaker)
+                for start, end in pieces
+                if end - start >= 0.25
+            )
+        return solo
+
+    def _diarization_prototypes(
+        self, mixture: np.ndarray, diarization: DiarizationResult
+    ) -> dict[int, np.ndarray]:
+        by_speaker = diarization.by_speaker()
+        segments = diarization.segments
+        prototypes: dict[int, np.ndarray] = {}
+        for speaker, rows in sorted(
+            by_speaker.items(),
+            key=lambda item: min(segment.start for segment in item[1]),
+        ):
+            solo = self._solo_segments(segments, speaker)
+            if sum(item.duration for item in solo) < 0.5:
+                continue
+            reference = self._build_reference(mixture, solo)
+            if reference is None or (rms_dbfs(reference) or -120.0) < -50.0:
+                continue
+            normalized = normalize_level(
+                reference,
+                target_rms_dbfs=self._engine_config.target_rms_dbfs,
+                peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
+            )
+            try:
+                prototypes[int(speaker)] = self._embedder.embed(
+                    normalized, self.sample_rate
+                )
+            except (BvrError, ValueError):
+                continue
+        return prototypes
+
+    @staticmethod
+    def _match_prototypes(
+        embedding: np.ndarray, prototypes: dict[int, np.ndarray]
+    ) -> tuple[int, PrototypeMatch, int | None] | None:
+        if not prototypes:
+            return None
+        cluster_ids = sorted(prototypes)
+        match = match_to_prototypes(
+            embedding, [prototypes[cluster_id] for cluster_id in cluster_ids]
+        )
+        if match is None:
+            return None
+        cluster_id = cluster_ids[match.index]
+        competitor_id = (
+            cluster_ids[match.competitor_index]
+            if match.competitor_index is not None
+            else None
+        )
+        return cluster_id, match, competitor_id
+
+    def _match_passes_consistency(self, similarity: float, margin: float | None) -> bool:
+        if not self.config.enforce_extraction_consistency:
+            return True
+        if similarity < self.config.extraction_consistency_threshold:
+            return False
+        return not (
+            margin is not None
+            and margin < self.config.extraction_consistency_margin
+        )
+
+    def _target_match(
+        self,
+        embedding: np.ndarray,
+        target: np.ndarray,
+        rivals: Sequence[np.ndarray],
+    ) -> tuple[float, float | None, float | None]:
+        vector = l2_normalize(embedding)
+        similarity = float(np.dot(vector, l2_normalize(target)))
+        if not rivals:
+            return similarity, None, None
+        normalized_rivals = [l2_normalize(item) for item in rivals]
+        rival_similarity = max(
+            float(np.dot(vector, rival)) for rival in normalized_rivals
+        )
+        return similarity, rival_similarity, similarity - rival_similarity
+
+    def _gate_candidate_regions(
+        self,
+        candidate: _SpeechCandidate,
+        target: np.ndarray,
+        rivals: Sequence[np.ndarray],
+    ) -> _SpeechCandidate | None:
+        cfg = self.config
+        if (
+            not cfg.enforce_extraction_consistency
+            or not cfg.enable_crosstalk_gating
+            or not candidate.clips
+        ):
+            return candidate
+        normalized_target = l2_normalize(target)
+        normalized_rivals = [l2_normalize(item) for item in rivals]
+        gating_config = replace(
+            self._engine_config,
+            embedding_hop_seconds=self._engine_config.embedding_window_seconds,
+        )
+        accepted: list[tuple[float, float, float]] = []
+        for start, end, speech_confidence in candidate.clips:
+            first = max(0, min(len(candidate.audio), round(start * self.sample_rate)))
+            last = max(first, min(len(candidate.audio), round(end * self.sample_rate)))
+            if last <= first:
+                continue
+            try:
+                windows = extract_windows(
+                    self._embedder,
+                    candidate.audio[first:last],
+                    gating_config,
+                )
+            except (BvrError, ValueError):
+                continue
+            for window in windows:
+                similarity = float(
+                    np.dot(window.embedding, normalized_target)
+                )
+                competitor = (
+                    max(
+                        float(np.dot(window.embedding, rival))
+                        for rival in normalized_rivals
+                    )
+                    if normalized_rivals
+                    else None
+                )
+                margin = (
+                    similarity - competitor if competitor is not None else None
+                )
+                if not self._match_passes_consistency(similarity, margin):
+                    continue
+                window_start = max(
+                    start, (first + window.start_sample) / self.sample_rate
+                )
+                window_end = min(
+                    end, (first + window.end_sample) / self.sample_rate
+                )
+                if window_end > window_start:
+                    accepted.append(
+                        (window_start, window_end, float(speech_confidence))
+                    )
+        if not accepted:
+            return None
+        intervals = merge_intervals(
+            [(start, end) for start, end, _ in accepted],
+            max_gap_seconds=0.05,
+        )
+        total_duration = sum(end - start for start, end in intervals)
+        if total_duration < cfg.min_speaker_track_seconds:
+            return None
+        gated_audio = _fade_regions(
+            candidate.audio,
+            self.sample_rate,
+            intervals,
+            fade_ms=cfg.fade_ms,
+        )
+        chunks = []
+        for start, end in intervals:
+            first = max(0, round(start * self.sample_rate))
+            last = min(len(gated_audio), round(end * self.sample_rate))
+            if last > first:
+                chunks.append(gated_audio[first:last])
+        if not chunks:
+            return None
+        active_audio = np.concatenate(chunks)
+        level = rms_dbfs(active_audio)
+        if level is None or level < cfg.min_track_rms_dbfs:
+            return None
+        combined = normalize_level(
+            active_audio,
+            target_rms_dbfs=self._engine_config.target_rms_dbfs,
+            peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
+        )
+        try:
+            embedding = self._embedder.embed(combined, self.sample_rate)
+        except (BvrError, ValueError):
+            return None
+        confidence = sum(
+            speech_conf * (end - start) for start, end, speech_conf in accepted
+        ) / max(1e-9, sum(end - start for start, end, _ in accepted))
+        return _SpeechCandidate(
+            audio=np.ascontiguousarray(gated_audio, dtype=np.float32),
+            clips=tuple((start, end, confidence) for start, end in intervals),
+            embedding=embedding,
+            confidence=float(confidence),
+            origins=candidate.origins,
+            speaker_id=candidate.speaker_id,
+            display_name=candidate.display_name,
+            identity_score=candidate.identity_score,
+            identity_ambiguous=candidate.identity_ambiguous,
+            cluster_id=candidate.cluster_id,
+            cluster_similarity=candidate.cluster_similarity,
+            competitor_similarity=candidate.competitor_similarity,
+            crosstalk_gated_seconds=max(
+                0.0, candidate.duration - total_duration
+            ),
+        )
 
     def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> None:
         if self._gallery is None:
@@ -613,13 +912,24 @@ class Decomposer:
             if self._diarizer is not None
             else None
         )
+        prototypes = (
+            self._diarization_prototypes(mixture_scaled, diarization)
+            if diarization is not None
+            else {}
+        )
+        diarization_cluster_ids = set(prototypes)
+        next_cluster_id = max(prototypes, default=-1) + 1
+        covered_clusters: set[int] = set()
+        mismatch_rejections = 0
+        crosstalk_rejections = 0
         desired = min(
             cfg.max_speakers,
             cfg.num_speakers if cfg.num_speakers > 0 else cfg.max_speakers,
         )
 
-        # Blind peeling extracts the dominant voice first. Subtracting the full
-        # VoxLock output exposes quieter or overlapping speakers for the next pass.
+        # Blind peeling proposes the dominant voice first. Before touching the
+        # residual, match it to an anonymous diarization prototype and gate
+        # inconsistent regions so extraction errors do not cascade.
         if self._extractor is not None and cfg.enable_blind_speaker_discovery:
             attempts = 0
             max_attempts = min(cfg.max_speakers + 2, 6)
@@ -634,19 +944,68 @@ class Decomposer:
                 candidate = self._analyze_candidate(proposed, "voxlock:blind_peel")
                 if candidate is None:
                     break
-                residual = residual - proposed
+                if prototypes:
+                    matched = self._match_prototypes(candidate.embedding, prototypes)
+                    if matched is not None:
+                        cluster_id, match, _ = matched
+                        candidate.cluster_id = cluster_id
+                        candidate.cluster_similarity = match.similarity
+                        candidate.competitor_similarity = match.competitor_similarity
+                        if self._match_passes_consistency(
+                            match.similarity, match.margin
+                        ):
+                            rivals = [
+                                vector
+                                for item_id, vector in prototypes.items()
+                                if item_id != cluster_id
+                            ]
+                            gated = self._gate_candidate_regions(
+                                candidate, prototypes[cluster_id], rivals
+                            )
+                            if gated is None:
+                                crosstalk_rejections += 1
+                                break
+                            candidate = gated
+                            covered_clusters.add(cluster_id)
+                        elif (
+                            match.similarity
+                            >= cfg.extraction_consistency_threshold
+                            and match.margin is not None
+                            and match.margin
+                            < cfg.extraction_consistency_margin
+                        ):
+                            mismatch_rejections += 1
+                            break
+                        else:
+                            candidate.cluster_id = None
+                            candidate.cluster_similarity = None
+                            candidate.competitor_similarity = None
+                residual = residual - candidate.audio
                 duplicate = self._duplicate_index(candidate, candidates)
                 if duplicate is None:
+                    if candidate.cluster_id is None:
+                        candidate.cluster_id = next_cluster_id
+                        prototypes[next_cluster_id] = candidate.embedding
+                        next_cluster_id += 1
                     candidates.append(candidate)
                 else:
-                    candidates[duplicate] = self._merge_candidates(
-                        candidates[duplicate], candidate
-                    )
+                    existing = candidates[duplicate]
+                    if candidate.cluster_id is None:
+                        candidate.cluster_id = existing.cluster_id
+                    merged = self._merge_candidates(existing, candidate)
+                    if (
+                        existing.cluster_id is not None
+                        and existing.cluster_id not in diarization_cluster_ids
+                        and existing.cluster_id in prototypes
+                    ):
+                        prototypes[existing.cluster_id] = merged.embedding
+                    candidates[duplicate] = merged
 
         # Diarization references are safe only when they come from a speaker's
         # solo intervals. Full-segment references from a continuous overlap are
         # contaminated by the dominant voice and would extract the same speaker
-        # twice. Apply these references to the residual after blind peeling.
+        # twice. Each extracted result must agree with its anonymous cluster
+        # prototype before it is subtracted from the residual.
         if (
             self._extractor is not None
             and diarization is not None
@@ -659,30 +1018,9 @@ class Decomposer:
             ):
                 if len(candidates) >= desired:
                     break
-                blockers = [
-                    (segment.start, segment.end)
-                    for segment in all_segments
-                    if segment.speaker != speaker
-                ]
-                solo: list[DiarizationSegment] = []
-                for segment in segments:
-                    pieces = [(segment.start, segment.end)]
-                    for block_start, block_end in blockers:
-                        next_pieces = []
-                        for start, end in pieces:
-                            if block_end <= start or block_start >= end:
-                                next_pieces.append((start, end))
-                            else:
-                                if block_start > start:
-                                    next_pieces.append((start, block_start))
-                                if block_end < end:
-                                    next_pieces.append((block_end, end))
-                        pieces = next_pieces
-                    solo.extend(
-                        DiarizationSegment(start, end, speaker)
-                        for start, end in pieces
-                        if end - start >= 0.25
-                    )
+                if speaker in covered_clusters:
+                    continue
+                solo = self._solo_segments(all_segments, speaker)
                 if sum(item.duration for item in solo) < 0.5:
                     continue
                 reference = self._build_reference(residual, solo)
@@ -694,14 +1032,48 @@ class Decomposer:
                 )
                 if candidate is None:
                     continue
-                residual = residual - proposed
+                target = prototypes.get(speaker)
+                if target is not None:
+                    rivals = [
+                        vector
+                        for item_id, vector in prototypes.items()
+                        if item_id != speaker
+                    ]
+                    similarity, competitor, margin = self._target_match(
+                        candidate.embedding, target, rivals
+                    )
+                    candidate.cluster_id = speaker
+                    candidate.cluster_similarity = similarity
+                    candidate.competitor_similarity = competitor
+                    if not self._match_passes_consistency(similarity, margin):
+                        mismatch_rejections += 1
+                        continue
+                    gated = self._gate_candidate_regions(
+                        candidate, target, rivals
+                    )
+                    if gated is None:
+                        crosstalk_rejections += 1
+                        continue
+                    candidate = gated
+                else:
+                    candidate.cluster_id = speaker
+                residual = residual - candidate.audio
+                covered_clusters.add(speaker)
                 duplicate = self._duplicate_index(candidate, candidates)
                 if duplicate is None:
                     candidates.append(candidate)
                 else:
-                    candidates[duplicate] = self._merge_candidates(
-                        candidates[duplicate], candidate
-                    )
+                    existing = candidates[duplicate]
+                    if existing.cluster_id is None:
+                        candidate.cluster_id = speaker
+                    merged = self._merge_candidates(existing, candidate)
+                    if (
+                        existing.cluster_id is not None
+                        and existing.cluster_id not in diarization_cluster_ids
+                        and existing.cluster_id in prototypes
+                    ):
+                        prototypes[existing.cluster_id] = merged.embedding
+                    candidates[duplicate] = merged
 
         # Without a separation backend, diarization can still produce non-overlap
         # region-slice tracks and remove those regions from the background.
@@ -721,6 +1093,19 @@ class Decomposer:
                 )
                 candidate = self._analyze_candidate(proposed, f"diarization:{speaker}")
                 if candidate is not None:
+                    candidate.cluster_id = speaker
+                    target = prototypes.get(speaker)
+                    if target is not None:
+                        rivals = [
+                            vector
+                            for item_id, vector in prototypes.items()
+                            if item_id != speaker
+                        ]
+                        similarity, competitor, _ = self._target_match(
+                            candidate.embedding, target, rivals
+                        )
+                        candidate.cluster_similarity = similarity
+                        candidate.competitor_similarity = competitor
                     candidates.append(candidate)
             union = merge_intervals(
                 [(segment.start, segment.end) for segment in diarization.segments]
@@ -729,6 +1114,13 @@ class Decomposer:
                 mixture_scaled, self.sample_rate, union, fade_ms=cfg.fade_ms
             )
             residual = mixture_scaled - speech_mask
+
+        if mismatch_rejections:
+            warnings.append(
+                f"extraction_cluster_mismatch:{mismatch_rejections}"
+            )
+        if crosstalk_rejections:
+            warnings.append(f"crosstalk_gate_rejections:{crosstalk_rejections}")
 
         self._assign_known_identities(candidates)
         ambiguous_identities = sum(
@@ -814,6 +1206,20 @@ class Decomposer:
                 for start, end, confidence in candidate.clips
             )
             notes = [f"origin={','.join(candidate.origins)}"]
+            if candidate.cluster_id is not None:
+                notes.append(f"speaker_cluster={candidate.cluster_id}")
+            if candidate.cluster_similarity is not None:
+                notes.append(
+                    f"cluster_similarity={candidate.cluster_similarity:.3f}"
+                )
+            if candidate.competitor_similarity is not None:
+                notes.append(
+                    f"competitor_similarity={candidate.competitor_similarity:.3f}"
+                )
+            if candidate.crosstalk_gated_seconds > 0.0:
+                notes.append(
+                    f"crosstalk_gated_seconds={candidate.crosstalk_gated_seconds:.3f}"
+                )
             if candidate.identity_ambiguous:
                 notes.append("identity withheld: top candidates are too close")
             if candidate.audio is not None:
@@ -1228,10 +1634,29 @@ class Decomposer:
                 "diarization_cluster_threshold": (
                     cfg.cluster_threshold if self._diarizer is not None else None
                 ),
+                "speaker_count_mode": (
+                    cfg.speaker_count_mode if self._diarizer is not None else None
+                ),
+                "min_cluster_silhouette": (
+                    cfg.min_cluster_silhouette
+                    if self._diarizer is not None
+                    else None
+                ),
                 "diarization_boundary_padding_seconds": (
                     cfg.diarization_boundary_padding_seconds
                     if self._diarizer is not None
                     else None
+                ),
+                "extraction_consistency_enabled": (
+                    cfg.enforce_extraction_consistency
+                ),
+                "crosstalk_gating_enabled": cfg.enable_crosstalk_gating,
+                "crosstalk_gated_seconds": round(
+                    sum(
+                        candidate.crosstalk_gated_seconds
+                        for candidate in candidates
+                    ),
+                    3,
                 ),
                 "voiceprint_model": cfg.voiceprint_model,
             },
