@@ -15,17 +15,20 @@ import numpy as np
 import soundfile as sf
 
 from . import __version__
-from .audio import load_audio
+from .audio import load_audio, normalize_level
 from .calibration import compute_calibration
 from .config import SPEAKER_MODELS, DenoiseMode, EngineConfig
 from .decomposer import Decomposer, DecompositionConfig
 from .engine import VoiceprintEngine
 from .errors import BvrError, EnrollmentError
 from .evaluation import (
+    apply_room_response,
     diarization_metrics,
+    discover_room_responses,
     evaluate_separation,
     evaluate_speaker_trials,
     librimix_manifest,
+    load_room_response,
     load_separation_manifest,
     load_trial_list,
     parse_rttm,
@@ -327,12 +330,50 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
         ),
         models_dir=args.models_dir,
     )
+    response_directory = getattr(args, "room_responses", None)
+    response_root = (
+        Path(response_directory).expanduser().resolve() if response_directory else None
+    )
+    room_responses = (
+        tuple(
+            load_room_response(path, sample_rate=engine.config.sample_rate)
+            for path in discover_room_responses(response_root)
+        )
+        if response_root is not None
+        else ()
+    )
+    response_index: dict[Path, int] = {}
+    if room_responses:
+        unique_files = sorted(
+            {
+                path.expanduser().resolve()
+                for trial in trials
+                for path in (trial.left, trial.right)
+            }
+        )
+        response_index = {
+            path: index % len(room_responses) for index, path in enumerate(unique_files)
+        }
     embedding_cache = {}
 
     def cached_embedding(path: Path) -> np.ndarray:
         resolved = path.expanduser().resolve()
         if resolved not in embedding_cache:
-            internal = engine._analyze_internal(resolved)
+            source: Any = resolved
+            if room_responses:
+                dry = load_audio(
+                    resolved, target_rate=engine.config.sample_rate
+                ).samples
+                wet = apply_room_response(dry, room_responses[response_index[resolved]])
+                source = (
+                    normalize_level(
+                        wet,
+                        target_rms_dbfs=engine.config.target_rms_dbfs,
+                        peak_ceiling_dbfs=engine.config.peak_ceiling_dbfs,
+                    ),
+                    engine.config.sample_rate,
+                )
+            internal = engine._analyze_internal(source)
             if (
                 internal.report.status is not AnalysisStatus.READY
                 or internal.embedding is None
@@ -351,6 +392,12 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
         p_target=args.p_target,
     )
     payload = report.to_dict()
+    if room_responses and response_root is not None:
+        payload["room_responses"] = {
+            "directory": str(response_root),
+            "count": len(room_responses),
+            "assignment": "sorted_unique_files_round_robin",
+        }
     _write_json(args.out, payload)
     if args.json:
         _emit(payload, json_mode=True)
@@ -366,6 +413,8 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
             f"minDCF(p={report.p_target:g})={report.min_dcf:.4f} "
             f"threshold={report.min_dcf_threshold:.4f}"
         )
+        if room_responses:
+            print(f"room-responses={len(room_responses)} (full BVR pipeline)")
     return 0
 
 
@@ -731,6 +780,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-full-context-embedding",
         action="store_true",
         help="禁用整段上下文嵌入，仅用逐段固定窗口评测",
+    )
+    speaker_eval.add_argument(
+        "--room-responses",
+        metavar="DIR",
+        help="对唯一语音按排序后循环施加目录内 RIR，评测完整 BVR 链路的混响鲁棒性",
     )
     speaker_eval.add_argument("--out", metavar="JSON")
     speaker_eval.add_argument("--json", action="store_true")

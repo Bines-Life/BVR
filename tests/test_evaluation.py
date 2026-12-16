@@ -4,13 +4,17 @@ import json
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from bvr.evaluation import (
     DiarizationTurn,
     SpeakerTrial,
+    apply_room_response,
     diarization_metrics,
+    discover_room_responses,
     evaluate_speaker_trials,
     librimix_manifest,
+    load_room_response,
     load_trial_list,
     min_dcf,
     mix_at_snr,
@@ -54,6 +58,63 @@ def test_mix_at_snr_hits_requested_ratio() -> None:
     measured = 10 * np.log10(np.mean(source**2) / np.mean(residual**2))
     assert measured == pytest.approx(6.0, abs=0.1)
     np.testing.assert_allclose(residual, scaled, atol=1e-5)
+
+
+def test_load_room_response_selects_channel_and_normalizes(tmp_path) -> None:
+    path = tmp_path / "stereo-rir.wav"
+    stereo = np.array([[1.0, 3.0], [-1.0, -3.0]], dtype=np.float32)
+    sf.write(path, stereo, 16000, subtype="FLOAT")
+
+    response = load_room_response(path, channel=1)
+
+    np.testing.assert_allclose(response, [1.0, -1.0], atol=1e-6)
+    assert response.dtype == np.float32
+    assert float(np.sqrt(np.mean(response**2))) == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="声道"):
+        load_room_response(path, channel=2)
+
+
+def test_apply_room_response_retains_full_reverberation_tail() -> None:
+    dry = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    response = np.array([1.0, 0.5], dtype=np.float32)
+
+    wet = apply_room_response(dry, response)
+
+    assert len(wet) == len(dry) + len(response) - 1
+    np.testing.assert_allclose(wet, [1.0, 0.5, 0.0, 0.0], atol=1e-6)
+    with pytest.raises(ValueError, match="能量为零"):
+        apply_room_response(dry, np.zeros_like(response))
+
+
+def test_discover_room_responses_is_sorted_and_validates_directory(tmp_path) -> None:
+    for name in ("b.WAV", "a.flac", "notes.txt"):
+        (tmp_path / name).write_bytes(b"placeholder")
+
+    assert [path.name for path in discover_room_responses(tmp_path)] == [
+        "a.flac",
+        "b.WAV",
+    ]
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="没有"):
+        discover_room_responses(empty)
+    with pytest.raises(ValueError, match="不存在"):
+        discover_room_responses(tmp_path / "missing")
+
+
+def test_speaker_evaluation_parser_accepts_room_responses() -> None:
+    from bvr.cli import build_parser
+
+    args = build_parser().parse_args(
+        [
+            "evaluate",
+            "speaker",
+            "trials.txt",
+            "--room-responses",
+            "rirs",
+        ]
+    )
+    assert args.room_responses == "rirs"
 
 
 def test_trial_loader_and_eer_min_dcf(tmp_path) -> None:

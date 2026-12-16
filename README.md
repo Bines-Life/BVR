@@ -107,10 +107,11 @@ uv pip install -e '.[eval]'
 bvr evaluate separation --librimix-root /data/LibriMix --subset test --mode min --limit 100
 bvr evaluate separation --manifest cases.jsonl --out separation.json
 bvr evaluate speaker trials.txt --root /data/VoxCeleb1 --p-target 0.01
+bvr evaluate speaker trials.txt --root /data/VoxCeleb1 --room-responses rirs/short
 bvr evaluate diarization --reference meeting.rttm --timeline project/timeline.json --collar 0.25
 ```
 
-评测口径、数据准备和当前已运行的小样本结果见 [docs/EVALUATION.md](docs/EVALUATION.md)。
+`evaluate speaker --room-responses` 会让唯一语音按排序后循环经过目录内房间响应，验证完整 BVR 链路的混响鲁棒性。评测口径、数据准备和当前已运行的公开数据子集结果见 [docs/EVALUATION.md](docs/EVALUATION.md)。
 
 ### 声纹识别
 

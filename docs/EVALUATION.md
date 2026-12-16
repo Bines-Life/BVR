@@ -55,7 +55,17 @@ bvr evaluate diarization \
 
 ## 4. 噪声和混响曲线
 
-用 `bvr.evaluation.mix_at_snr(target, interference, snr_db)` 生成指定 SNR 的测试混合。MUSAN 用于音乐/噪声/babble，RIRS_NOISES 用于 T60 扫描。建议至少在 SNR `-5, 0, 5, 10, 15 dB` 和多档混响下分别统计 SI-SDRi、EER 与轨道纯度。
+用 `bvr.evaluation.mix_at_snr(target, interference, snr_db)` 生成指定 SNR 的测试混合。MUSAN 用于音乐/噪声/babble，RIRS_NOISES 用于混响扫描。`bvr.evaluation.load_room_response` 读取单个声道并归一为单位 RMS，`apply_room_response` 做保留完整混响尾部的卷积。
+
+`evaluate speaker` 可用 `--room-responses DIR` 对排序后的唯一语音循环施加目录内 RIR，并继续经过 BVR 的人声门控、降噪和整段上下文策略，用于验证产品完整链路：
+
+```bash
+bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
+  --room-responses rirs/short --embedding-model eres2net_base \
+  --offline --models-dir /path/to/models --out reports/reverb-product.json
+```
+
+每档 RIR 单独运行；目录内支持 WAV、FLAC、OGG。报告附加响应数量和确定性分配方式。若要隔离嵌入模型本身的鲁棒性，下面的受控实验直接对归一化后的整段音频取向量，不经过 BVR 门控。
 
 ## 已执行的公开数据子集结果（2026-12-16）
 
@@ -170,7 +180,7 @@ WeSpeaker 英文 ResNet34-LM 虽然更适合英文声纹，但在 ES2004a 默认
 | 10 dB | 20.12 dB | +10.12 dB | 2.97 | 0.980 | 0 / 4 |
 | 15 dB | 23.14 dB | +8.13 dB | 3.29 | 0.990 | 0 / 4 |
 
-这是 1 位说话人和 4 条噪声的曲线验证，不是完整 MUSAN/多说话人统计；RIRS_NOISES 的 T60 混响曲线尚未运行。
+这是 1 位说话人和 4 条噪声的曲线验证，不是完整 MUSAN/多说话人统计；RIRS_NOISES 的模型级混响结果见下一节。
 
 对相同 20 条混合音，另比较混合音与对应干净语音的声纹余弦相似度。两种处理都通过了全部 20 条，4 条纯噪声则以 `no_speech` 全部拒绝：
 
@@ -183,6 +193,24 @@ WeSpeaker 英文 ResNet34-LM 虽然更适合英文声纹，但在 ES2004a 默认
 | 15 dB | 0.968 | **0.972** | 4 |
 
 这里验证的是同一说话人在加噪后的声纹保持，不是跨说话人 EER。另用 Spleeter 从公开 `audio_example.wav` 提取伴奏，再与 LibriSpeech 语音按 -5、0、5、10 dB 混合：两种方法均接受，整段上下文在四档 SNR 下与干净语音的余弦相似度都更高（例如 -5 dB 为 0.691 对 0.683，10 dB 为 0.889 对 0.866）。ESC-50 的狗叫声与语音在 -5 dB 混合时被拒绝，在 0–10 dB 时接受且整段上下文相似度更高（0.990–0.991 对 0.983–0.985）。这些是定向压力样例，不是完整噪声集成绩。
+
+### RIRS_NOISES 混响鲁棒性：EER 与 minDCF 并不同步
+
+从公开 SLR28/RIRS_NOISES（经 Hugging Face 镜像流式抽取）取得 40 条房间响应：模拟小、中、大房间各 12 条，加 AIR 真实会议室、办公室、报告厅与隔音亭 4 条。多声道 RIR 取第 0 声道，去直流并归一为单位 RMS。按响应包络从 -5 到 -25 dB 的衰减粗略估计 T60 后分成四档；该估计受响应截断和噪声底影响，只用于稳定分组，不是数据集给出的官方 T60。
+
+协议与上面的 Mini VoxCeleb1 一致：30 位说话人、300 个平衡 trial。将 300 条语音按排序后文件名与对应档位的响应循环配对，先取 16 kHz 干声，按 BVR 的 -20 dBFS 目标 RMS 与 -1 dBFS 峰值上限归一化，做完整卷积后对包含尾音的湿声再次归一化。下表直接对完整录音取单位向量并计算余弦分数，**关闭 VAD、语义门控、降噪和窗口回退**，目的是比较两个嵌入模型；不是完整 BVR 产品链路成绩。每格格式为 `EER / AUC / minDCF(p=0.01) / 相对干声平均余弦`。这里的干声行也在相同归一化流程下重新提取，因此 ERes2Net-Base 的干声 minDCF 为 0.380，与上文直接读取原始文件（0.353）或走完整产品门控（0.393）的口径不同。
+
+| 条件 | 粗估 T60 中位数（范围） | RIR 数 | ERes2Net-Base | WeSpeaker 英文 R34-LM |
+| --- | ---: | ---: | ---: | ---: |
+| 干声 | — | — | 4.67% / 0.9868 / 0.380 / 1.000 | 0.67% / 0.9997 / 0.040 / 1.000 |
+| 短混响 | 0.479 s（0.181–0.737） | 9 | 7.33% / 0.9804 / 0.473 / 0.947 | 0.67% / 0.9996 / 0.053 / 0.951 |
+| 中混响 | 1.434 s（1.194–1.598） | 6 | 10.00% / 0.9643 / 0.713 / 0.915 | 0.67% / 0.9992 / 0.120 / 0.915 |
+| 长混响 | 1.933 s（1.614–2.138） | 13 | 8.67% / 0.9616 / 0.560 / 0.896 | 2.00% / 0.9987 / 0.100 / 0.905 |
+| 超长混响 | 2.425 s（2.245–5.123） | 12 | 11.33% / 0.9552 / 0.500 / 0.876 | 2.00% / 0.9961 / 0.267 / 0.879 |
+
+两套模型的 AUC 均随混响总体下降，湿声与同人干声的平均余弦保持也逐档降低。英文 WeSpeaker 在四档混响下仍保持 0.67%–2.00% EER，明显强于 ERes2Net-Base 的 7.33%–11.33%，因此英文且已知混响较重的场景优先选择 WeSpeaker。ERes2Net-Base 的 EER 并不随粗估 T60 单调变化，且只有 30 位说话人、每档 150 个不同人 trial，不能据此微调模型排名或宣称完整 VoxCeleb 成绩。
+
+更值得注意的是严格低误报工作点。直接使用默认阈值且不经门控时，ERes2Net-Base（0.525）在干声到超长混响上的 TAR 为 97.3% → 93.3%，FAR 从 6.0% 升至最高 17.3%；WeSpeaker（0.42）的 TAR 为 98.7% → 86.0%，FAR 始终保持不高于 0.7%。按 `p_target=0.01` 最小化 minDCF 时，WeSpeaker 在湿声各档的最优阈值约为 0.421–0.468，而默认 0.42 主要损失召回；ERes2Net-Base 的最优阈值约为 0.660–0.714。两套模型的 minDCF 都明显受混响影响，因此生产部署应在目标房间重新校准阈值，不能把干声 EER 阈值直接外推到混响环境。以上 TAR/FAR 只是 150 个负 trial 的小样本工作点；完整门控链路的混响曲线仍应使用 `bvr evaluate speaker --room-responses` 在目标数据上运行。
 
 ### 真实非人声拒识回归
 
@@ -197,5 +225,5 @@ WeSpeaker 英文 ResNet34-LM 虽然更适合英文声纹，但在 ES2004a 默认
 1. Libri2Mix test-clean `min` 与 `max`，加 SparseLibriMix 重叠率曲线。
 2. Vox1-O（英文）与 CN-Celeb trial（中文）报告 EER/minDCF。
 3. AMI + VoxConverse（英文）、AISHELL-4 + AliMeeting（中文）报告 DER/JER。
-4. MUSAN SNR 曲线 + RIRS_NOISES T60 曲线，同时观察分离与声纹是否退化。
+4. 补全完整 BVR 门控链路的 MUSAN SNR 与 RIRS_NOISES 混响曲线，同时观察分离、轨道纯度与声纹是否退化。
 

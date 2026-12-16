@@ -18,9 +18,12 @@ from .errors import (
     ProfileNotFoundError,
 )
 from .evaluation import (
+    apply_room_response,
     diarization_metrics,
+    discover_room_responses,
     evaluate_separation,
     evaluate_speaker_trials,
+    load_room_response,
     mix_at_snr,
     permutation_metrics,
     si_sdr,
@@ -76,17 +79,20 @@ __all__ = [
     "VerificationResult",
     "VerificationStatus",
     "VoiceprintEngine",
+    "apply_room_response",
     "compute_calibration",
     "default_data_dir",
     "default_models_dir",
     "diarization_metrics",
+    "discover_room_responses",
     "ensure_models",
     "evaluate_separation",
     "evaluate_speaker_trials",
+    "load_room_response",
     "mix_at_snr",
     "model_status",
     "permutation_metrics",
     "si_sdr",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
