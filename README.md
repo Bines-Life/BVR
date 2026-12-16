@@ -22,7 +22,7 @@ project/
 
 ## 能做什么
 
-- 使用 pyannote 分段与 CAM++/ERes2Net-Base 聚类建立说话人日志，发现多个说话人。
+- 使用 pyannote 分段与 CAM++/ERes2Net-Base 聚类建立说话人日志，并默认向相邻空白扩展最多 0.25 秒说话人边界，减少词首词尾漏检；已有重叠和其他说话人的时间不会被覆盖。
 - 使用 VoxLock 做目标说话人提取；已知参考声音时直接按声纹提取，也支持从混合音频中连续提取并相减，从而拆开没有停顿的重叠说话人。
 - 使用 Spleeter 2-stem 分离全混音伴奏与残余歌声，并使用 AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
 - 使用 Silero VAD 找出可能包含人声的时间段。
@@ -75,6 +75,9 @@ bvr decompose input.wav --out project/ --gallery ~/.local/share/bvr/voices.sqlit
 bvr decompose meeting.wav --out project/ --num-speakers 4 \
   --diarization-embedding eres2net_base --cluster-threshold 0.85
 
+# 关闭日志边界扩展（默认 0.25 秒；也可传其他 0–1 秒值）
+bvr decompose meeting.wav --out project/ --diarization-boundary-padding 0
+
 # 关闭音乐分离或环境事件轨
 bvr decompose input.wav --out project/ --no-music --no-events
 
@@ -85,6 +88,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 轨道输出规则：
 
 - `speech.*.wav`：VoxLock 目标说话人提取轨；非重叠且未启用提取时会回退为原音区域切片。
+- 日志后处理只把说话人片段扩展到紧邻、未被原始片段占用的时间；两个说话人面向同一短空隙时都可能进入该空隙，因此保留重叠说话的可能性。可用 `--diarization-boundary-padding 0` 恢复 v0.5 的原始边界。
 - `background.wav`：始终保留去除已提取人声后的残差混合，避免未分类声音丢失。
 - `music.wav`：有音乐区域时，使用全混音 Spleeter 伴奏 stem 按音乐/歌声时间遮罩。
 - `music.vocals.wav`：有歌声区域时，使用去除说话人后的 Spleeter 人声 stem。

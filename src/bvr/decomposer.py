@@ -73,6 +73,7 @@ class DecompositionConfig:
     cluster_threshold: float = 0.5
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
+    diarization_boundary_padding_seconds: float = 0.25
     min_speaker_track_seconds: float = 0.6
     min_track_rms_dbfs: float = -40.0
     duplicate_similarity: float = 0.92
@@ -131,6 +132,10 @@ class DecompositionConfig:
             raise ValueError("Event window and hop must be positive")
         if self.reference_seconds < 3.0:
             raise ValueError("reference_seconds must be at least 3 seconds for VoxLock")
+        if not 0.0 <= self.diarization_boundary_padding_seconds <= 1.0:
+            raise ValueError(
+                "diarization_boundary_padding_seconds must be between 0 and 1"
+            )
 
 
 @dataclass
@@ -306,6 +311,7 @@ class Decomposer:
                 cluster_threshold=cfg.cluster_threshold,
                 min_duration_on=cfg.min_duration_on,
                 min_duration_off=cfg.min_duration_off,
+                boundary_padding_seconds=cfg.diarization_boundary_padding_seconds,
                 num_threads=cfg.num_threads,
                 provider=cfg.provider,
             )

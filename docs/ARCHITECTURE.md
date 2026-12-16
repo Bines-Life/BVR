@@ -7,7 +7,7 @@ BVR 的主目标是时间线多轨分解；声纹识别是负责说话人身份�
 ```text
 母带解码（保留原采样率/声道）
   -> 16 kHz 分析单声道
-  -> pyannote segmentation + CAM++/ERes2Net-Base 说话人日志
+  -> pyannote segmentation + CAM++/ERes2Net-Base 说话人日志 + 空白边界扩展
   -> VoxLock 目标说话人提取 + 残差连续剥离
   -> 声纹库身份映射
   -> AudioSet 时间窗背景分类（music/singing/animal/environment）

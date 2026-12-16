@@ -198,6 +198,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         num_speakers=args.num_speakers,
         max_speakers=args.max_speakers,
         cluster_threshold=args.cluster_threshold,
+        diarization_boundary_padding_seconds=args.diarization_boundary_padding,
         enable_diarization=not args.no_diarization,
         enable_target_extraction=not args.no_target_extraction,
         enable_blind_speaker_discovery=not args.no_blind_speakers,
@@ -512,6 +513,7 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         paths.speaker_model(args.embedding)[0],
         num_speakers=args.num_speakers,
         cluster_threshold=args.cluster_threshold,
+        boundary_padding_seconds=args.boundary_padding,
         num_threads=args.threads or 2,
     )
     audio = load_audio(args.audio).samples
@@ -750,6 +752,13 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--max-speakers", type=int, default=4)
     decompose.add_argument("--cluster-threshold", type=float, default=0.5)
     decompose.add_argument(
+        "--diarization-boundary-padding",
+        type=float,
+        default=0.25,
+        metavar="SECONDS",
+        help="向相邻空白扩展说话人边界的时长；0 关闭（默认 0.25 秒）",
+    )
+    decompose.add_argument(
         "--voiceprint-model",
         choices=SPEAKER_MODELS,
         default="eres2net_base",
@@ -780,6 +789,13 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument("--rttm", metavar="FILE")
     diarize.add_argument("--num-speakers", type=int, default=-1)
     diarize.add_argument("--cluster-threshold", type=float, default=0.5)
+    diarize.add_argument(
+        "--boundary-padding",
+        type=float,
+        default=0.25,
+        metavar="SECONDS",
+        help="向相邻空白扩展说话人边界的时长；0 关闭（默认 0.25 秒）",
+    )
     diarize.add_argument(
         "--embedding",
         choices=["campplus", "eres2net_base"],
