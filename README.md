@@ -97,6 +97,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 - `timeline.json` 会记录 `original_master`、`separated_stem`、`residual_mix`、`region_slice` 四种渲染方式。
 
 更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
+`timeline.json` 的 `models` 会忠实记录由日志参考触发的轨道实际使用的 CAM++ 或 ERes2Net-Base；`metadata` 同时保存日志开关、聚类模型、阈值、边界扩展秒数。关闭日志时对应日志字段为 `null`。
 
 ### 基准评测
 

@@ -12,6 +12,7 @@ from bvr.decomposer import (
     _fade_regions,
     _normalized_with_gain,
     _resample_to_master,
+    _SpeechCandidate,
 )
 
 
@@ -100,3 +101,23 @@ def test_known_identity_mapping_uses_selected_model_threshold() -> None:
 
     assert candidate.speaker_id == "alice"
     assert candidate.identity_score == 0.44
+
+
+def test_speech_track_models_report_actual_diarization_embedding() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig(diarization_embedding="eres2net_base")
+    candidate = _SpeechCandidate(
+        audio=np.ones(1600, dtype=np.float32) * 0.1,
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("diarization:0+voxlock",),
+    )
+
+    tracks = decomposer._speech_rendered_tracks([candidate], 1.0, 0.1)
+
+    assert tracks[0].models == (
+        "pyannote-segmentation-3.0",
+        "eres2net_base",
+        "voxlock",
+    )

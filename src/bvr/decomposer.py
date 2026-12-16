@@ -824,7 +824,10 @@ class Decomposer:
                     display_name=display_name,
                     identity_score=candidate.identity_score,
                     models=(
-                        ("pyannote-segmentation-3.0", "campplus")
+                        (
+                            "pyannote-segmentation-3.0",
+                            self.config.diarization_embedding,
+                        )
                         if any(
                             item.startswith("diarization:")
                             for item in candidate.origins
@@ -1099,6 +1102,7 @@ class Decomposer:
         *,
         source_name: str | None = None,
     ) -> TimelineProject:
+        cfg = self.config
         started = time.monotonic()
         output = Path(output_dir).expanduser()
         if output.exists() and any(output.iterdir()) and not self.config.overwrite:
@@ -1205,6 +1209,18 @@ class Decomposer:
                     track.kind is TrackKind.BACKGROUND for track in tracks
                 ),
                 "normalization_gain": round(gain, 8),
+                "diarization_enabled": self._diarizer is not None,
+                "diarization_embedding": (
+                    cfg.diarization_embedding if self._diarizer is not None else None
+                ),
+                "diarization_cluster_threshold": (
+                    cfg.cluster_threshold if self._diarizer is not None else None
+                ),
+                "diarization_boundary_padding_seconds": (
+                    cfg.diarization_boundary_padding_seconds
+                    if self._diarizer is not None
+                    else None
+                ),
             },
         )
         (output / "timeline.json").write_text(
