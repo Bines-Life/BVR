@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import soundfile as sf
 
 from . import __version__
 from .calibration import compute_calibration
@@ -19,6 +20,16 @@ from .config import DenoiseMode, EngineConfig
 from .decomposer import Decomposer, DecompositionConfig
 from .engine import VoiceprintEngine
 from .errors import BvrError, EnrollmentError
+from .evaluation import (
+    diarization_metrics,
+    evaluate_separation,
+    evaluate_speaker_trials,
+    librimix_manifest,
+    load_separation_manifest,
+    load_trial_list,
+    parse_rttm,
+    timeline_to_turns,
+)
 from .models import ensure_models, model_status
 from .timeline import TrackKind
 from .types import AnalysisStatus, RecognitionStatus, VerificationStatus
@@ -202,6 +213,143 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         print(f"  {track.track_id:22s} {track.kind.value:14s} {track.file}")
     for warning in project.warnings:
         print(f"提示: {warning}")
+    return 0
+
+
+def _write_json(path: str | None, payload: dict) -> None:
+    if path:
+        target = Path(path).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default)
+            + "\n",
+            encoding="utf-8",
+        )
+
+
+def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
+    if args.manifest:
+        cases = load_separation_manifest(args.manifest, limit=args.limit)
+    else:
+        cases = librimix_manifest(
+            args.librimix_root,
+            subset=args.subset,
+            mode=args.mode,
+            limit=args.limit,
+        )
+    reference_counts = {len(case.references) for case in cases}
+    max_references = max(reference_counts)
+    config = DecompositionConfig(
+        num_threads=args.threads or 2,
+        auto_download=not args.offline,
+        num_speakers=max_references if len(reference_counts) == 1 else -1,
+        max_speakers=max_references,
+        enable_diarization=False,
+        enable_target_extraction=True,
+        enable_blind_speaker_discovery=True,
+        enable_music_separation=False,
+        enable_event_tracks=False,
+    )
+    decomposer = Decomposer(config, models_dir=args.models_dir)
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="bvr-eval-") as directory:
+        root = Path(directory)
+
+        def extract(case):
+            output = root / case.case_id
+            project = decomposer.decompose(case.mixture, output)
+            return [
+                sf.read(output / track.file, dtype="float32", always_2d=True)[0].mean(
+                    axis=1
+                )
+                for track in project.tracks
+                if track.kind is TrackKind.SPEECH
+            ]
+
+        report = evaluate_separation(
+            cases,
+            extract,
+            compute_audio_metrics=not args.no_audio_metrics,
+        )
+    payload = report.to_dict()
+    _write_json(args.out, payload)
+    if args.json:
+        _emit(payload, json_mode=True)
+    else:
+        print(
+            f"cases={len(report.cases)} SI-SDR={report.mean_si_sdr:.2f} dB "
+            f"baseline={report.mean_baseline_si_sdr:.2f} dB "
+            f"SI-SDRi={report.mean_si_sdri:+.2f} dB"
+        )
+        if report.mean_pesq is not None:
+            print(f"PESQ={report.mean_pesq:.3f}")
+        if report.mean_stoi is not None:
+            print(f"STOI={report.mean_stoi:.3f}")
+    return 0
+
+
+def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
+    trials = load_trial_list(
+        args.trials,
+        dataset_root=args.root,
+        limit=args.limit,
+    )
+    engine = VoiceprintEngine(
+        EngineConfig(
+            auto_download=not args.offline,
+            num_threads=args.threads or 2,
+        ),
+        models_dir=args.models_dir,
+    )
+    report = evaluate_speaker_trials(
+        trials,
+        lambda left, right: engine.pair_similarity(left, right),
+        p_target=args.p_target,
+    )
+    payload = report.to_dict()
+    _write_json(args.out, payload)
+    if args.json:
+        _emit(payload, json_mode=True)
+    else:
+        print(
+            f"trials={report.pairs} positives={report.positives} negatives={report.negatives}"
+        )
+        print(
+            f"AUC={report.auc:.4f} EER={report.eer:.2%} "
+            f"EER-threshold={report.eer_threshold:.4f}"
+        )
+        print(
+            f"minDCF(p={report.p_target:g})={report.min_dcf:.4f} "
+            f"threshold={report.min_dcf_threshold:.4f}"
+        )
+    return 0
+
+
+def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
+    reference = parse_rttm(args.reference)
+    if args.hypothesis:
+        hypothesis = parse_rttm(args.hypothesis)
+    else:
+        timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8"))
+        hypothesis = timeline_to_turns(timeline)
+    metrics = diarization_metrics(
+        reference,
+        hypothesis,
+        step=args.step,
+        collar=args.collar,
+        ignore_overlap=args.ignore_overlap,
+    )
+    payload = metrics.to_dict()
+    _write_json(args.out, payload)
+    if args.json:
+        _emit(payload, json_mode=True)
+    else:
+        print(
+            f"DER={metrics.der:.2%} JER={metrics.jer:.2%} "
+            f"miss={metrics.miss_rate:.2%} FA={metrics.false_alarm_rate:.2%} "
+            f"confusion={metrics.confusion_rate:.2%}"
+        )
     return 0
 
 
@@ -421,6 +569,55 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--overwrite", action="store_true")
     decompose.add_argument("--json", action="store_true")
     decompose.set_defaults(func=_cmd_decompose)
+
+    evaluate = subparsers.add_parser(
+        "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
+    )
+    evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
+    separation = evaluate_sub.add_parser(
+        "separation", help="评估带干净参考轨的 Libri2Mix 风格分离清单"
+    )
+    source = separation.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", help="JSONL: id, mixture, references")
+    source.add_argument("--librimix-root", help="标准 LibriMix/SparseLibriMix 根目录")
+    separation.add_argument("--subset", default="test")
+    separation.add_argument("--mode", default="min")
+    separation.add_argument("--limit", type=int, default=None)
+    separation.add_argument("--no-audio-metrics", action="store_true")
+    separation.add_argument("--models-dir", metavar="DIR")
+    separation.add_argument("--offline", action="store_true")
+    separation.add_argument("--threads", type=int, default=None)
+    separation.add_argument("--out", metavar="JSON")
+    separation.add_argument("--json", action="store_true")
+    separation.set_defaults(func=_cmd_evaluate_separation)
+
+    speaker_eval = evaluate_sub.add_parser(
+        "speaker", help="用 VoxCeleb/CN-Celeb 风格 trial 列表计算 EER/minDCF"
+    )
+    speaker_eval.add_argument("trials", help="trial 列表：file1 file2 label")
+    speaker_eval.add_argument("--root", help="相对音频路径的数据集根目录")
+    speaker_eval.add_argument("--limit", type=int, default=None)
+    speaker_eval.add_argument("--p-target", type=float, default=0.01)
+    speaker_eval.add_argument("--models-dir", metavar="DIR")
+    speaker_eval.add_argument("--offline", action="store_true")
+    speaker_eval.add_argument("--threads", type=int, default=None)
+    speaker_eval.add_argument("--out", metavar="JSON")
+    speaker_eval.add_argument("--json", action="store_true")
+    speaker_eval.set_defaults(func=_cmd_evaluate_speaker)
+
+    diarization = evaluate_sub.add_parser(
+        "diarization", help="用 RTTM 或 timeline.json 计算 DER/JER"
+    )
+    diarization.add_argument("--reference", required=True, help="参考 RTTM")
+    hypothesis = diarization.add_mutually_exclusive_group(required=True)
+    hypothesis.add_argument("--hypothesis", help="系统 RTTM")
+    hypothesis.add_argument("--timeline", help="bvr decompose 生成的 timeline.json")
+    diarization.add_argument("--step", type=float, default=0.01)
+    diarization.add_argument("--collar", type=float, default=0.0)
+    diarization.add_argument("--ignore-overlap", action="store_true")
+    diarization.add_argument("--out", metavar="JSON")
+    diarization.add_argument("--json", action="store_true")
+    diarization.set_defaults(func=_cmd_evaluate_diarization)
 
     enroll = subparsers.add_parser("enroll", help="注册说话人声纹")
     enroll.add_argument("speaker")

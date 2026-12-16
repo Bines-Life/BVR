@@ -17,6 +17,14 @@ from .errors import (
     ProfileExistsError,
     ProfileNotFoundError,
 )
+from .evaluation import (
+    diarization_metrics,
+    evaluate_separation,
+    evaluate_speaker_trials,
+    mix_at_snr,
+    permutation_metrics,
+    si_sdr,
+)
 from .gallery import Gallery
 from .models import default_data_dir, default_models_dir, ensure_models, model_status
 from .timeline import RenderMode, TimelineClip, TimelineProject, Track, TrackKind
@@ -71,8 +79,14 @@ __all__ = [
     "compute_calibration",
     "default_data_dir",
     "default_models_dir",
+    "diarization_metrics",
     "ensure_models",
+    "evaluate_separation",
+    "evaluate_speaker_trials",
+    "mix_at_snr",
     "model_status",
+    "permutation_metrics",
+    "si_sdr",
 ]
 
 __version__ = "0.2.0"
