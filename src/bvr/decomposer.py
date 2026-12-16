@@ -78,6 +78,7 @@ class DecompositionConfig:
     duplicate_similarity: float = 0.92
     duplicate_waveform_similarity: float = 0.40
     reference_seconds: float = 5.0
+    use_full_context_embedding: bool = True
 
     enable_diarization: bool = True
     enable_target_extraction: bool = True
@@ -267,6 +268,7 @@ class Decomposer:
             enable_denoiser=False,
             enable_semantic_filter=cfg.enable_event_tracks,
             embedding_model=cfg.voiceprint_model,
+            use_full_context_embedding=cfg.use_full_context_embedding,
         )
         embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
             self.models.speaker_model(cfg.voiceprint_model)
@@ -345,14 +347,7 @@ class Decomposer:
 
     @property
     def _embedding_recipe_id(self) -> str:
-        cfg = self._engine_config
-        return (
-            f"{self._speaker_model_id}"
-            f":w{cfg.embedding_window_seconds:.3f}"
-            f":h{cfg.embedding_hop_seconds:.3f}"
-            f":rms{cfg.target_rms_dbfs:.1f}"
-            f":peak{cfg.peak_ceiling_dbfs:.1f}"
-        )
+        return f"{self._speaker_model_id}{self._engine_config.embedding_recipe_suffix}"
 
     def _speech_probability(self, audio: np.ndarray) -> float:
         if self._semantic is None:
@@ -369,7 +364,24 @@ class Decomposer:
             target_rms_dbfs=self._engine_config.target_rms_dbfs,
             peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
         )
-        for start, end in merge_intervals(intervals):
+        merged = merge_intervals(intervals)
+        covered_samples = sum(
+            max(
+                0,
+                min(len(audio), round(end * self.sample_rate))
+                - max(0, round(start * self.sample_rate)),
+            )
+            for start, end in merged
+        )
+        speech_ratio = covered_samples / len(audio) if len(audio) else 0.0
+        if (
+            self._engine_config.use_full_context_embedding
+            and len(audio)
+            <= round(self._engine_config.full_context_max_seconds * self.sample_rate)
+            and speech_ratio >= self._engine_config.min_full_context_speech_ratio
+        ):
+            return self._embedder.embed(normalized, self.sample_rate)
+        for start, end in merged:
             first = max(0, min(len(audio), round(start * self.sample_rate)))
             last = max(first, min(len(audio), round(end * self.sample_rate)))
             if last <= first:

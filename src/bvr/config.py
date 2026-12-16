@@ -50,6 +50,9 @@ class EngineConfig:
     embedding_hop_seconds: float = 1.0
     target_rms_dbfs: float = -20.0
     peak_ceiling_dbfs: float = -1.0
+    use_full_context_embedding: bool = True
+    full_context_max_seconds: float = 60.0
+    min_full_context_speech_ratio: float = 0.40
 
     # Recognition and enrollment.
     embedding_model: str = "eres2net_base"
@@ -88,6 +91,7 @@ class EngineConfig:
             "min_enrollment_consistency": self.min_enrollment_consistency,
             "warn_enrollment_consistency": self.warn_enrollment_consistency,
             "min_input_consistency": self.min_input_consistency,
+            "min_full_context_speech_ratio": self.min_full_context_speech_ratio,
             "max_clipping_ratio": self.max_clipping_ratio,
         }
         for name, value in unit_values.items():
@@ -117,9 +121,29 @@ class EngineConfig:
             raise ValueError("min_peak_dbfs must be below target_rms_dbfs")
         if self.target_rms_dbfs >= self.peak_ceiling_dbfs:
             raise ValueError("target_rms_dbfs must be below peak_ceiling_dbfs")
+        if not self.embedding_window_seconds <= self.full_context_max_seconds:
+            raise ValueError(
+                "full_context_max_seconds must be at least embedding_window_seconds"
+            )
         if self.top_k < 1:
             raise ValueError("top_k must be positive")
         if self.num_threads < 1:
             raise ValueError("num_threads must be positive")
         if not self.provider.strip():
             raise ValueError("provider must not be empty")
+
+    @property
+    def embedding_recipe_suffix(self) -> str:
+        """Fingerprint settings that change the embedding vector space."""
+        suffix = (
+            f":w{self.embedding_window_seconds:.3f}"
+            f":h{self.embedding_hop_seconds:.3f}"
+            f":rms{self.target_rms_dbfs:.1f}"
+            f":peak{self.peak_ceiling_dbfs:.1f}"
+        )
+        if self.use_full_context_embedding:
+            suffix += (
+                f":ctx{self.full_context_max_seconds:.1f}"
+                f":cr{self.min_full_context_speech_ratio:.2f}:agg2"
+            )
+        return suffix

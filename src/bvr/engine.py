@@ -201,14 +201,7 @@ class VoiceprintEngine:
     @property
     def embedding_recipe_id(self) -> str:
         """Fingerprint of model plus geometry/level settings that change embeddings."""
-        cfg = self.config
-        return (
-            f"{self._speaker_model_id}"
-            f":w{cfg.embedding_window_seconds:.3f}"
-            f":h{cfg.embedding_hop_seconds:.3f}"
-            f":rms{cfg.target_rms_dbfs:.1f}"
-            f":peak{cfg.peak_ceiling_dbfs:.1f}"
-        )
+        return f"{self._speaker_model_id}{self.config.embedding_recipe_suffix}"
 
     @property
     def gallery_path(self) -> Path:
@@ -220,6 +213,33 @@ class VoiceprintEngine:
                 speech_probability=1.0, interference_probability=0.0
             )
         return self._semantic.assess(samples, self.config.sample_rate)
+
+    def _can_use_full_context_embedding(
+        self,
+        *,
+        duration_seconds: float,
+        raw_region_count: int,
+        regions: Sequence[_RegionInternal],
+        speech_ratio: float,
+    ) -> bool:
+        """Return whether one natural recording-level embedding is safe to use.
+
+        VAD and semantic checks remain authoritative for eligibility. When every
+        detected region is accepted, enough of the recording is speech, and the
+        input is not too long, embedding the normalized recording once preserves
+        natural pauses and phonetic context. Otherwise we keep the gated window
+        embedding so isolated speech inside a long noisy recording cannot be
+        diluted by unrelated background audio.
+        """
+        cfg = self.config
+        return (
+            cfg.use_full_context_embedding
+            and raw_region_count > 0
+            and len(regions) == raw_region_count
+            and all(region.report.accepted for region in regions)
+            and duration_seconds <= cfg.full_context_max_seconds
+            and speech_ratio >= cfg.min_full_context_speech_ratio
+        )
 
     def _select_variant(
         self,
@@ -562,7 +582,22 @@ class VoiceprintEngine:
                             window.weight * region.report.quality_score
                             for window in region.windows
                         )
-                embedding = weighted_aggregate(embeddings, weights)
+                if self._can_use_full_context_embedding(
+                    duration_seconds=audio.duration_seconds,
+                    raw_region_count=len(raw_segments),
+                    regions=region_internals,
+                    speech_ratio=speech_ratio,
+                ):
+                    full_context_audio = normalize_level(
+                        audio.samples,
+                        target_rms_dbfs=cfg.target_rms_dbfs,
+                        peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
+                    )
+                    embedding = self._embedder.embed(
+                        full_context_audio, cfg.sample_rate
+                    )
+                else:
+                    embedding = weighted_aggregate(embeddings, weights)
                 total_quality_weight = sum(
                     region.report.quality_score
                     * max(0.0, region.report.end_seconds - region.report.start_seconds)
@@ -682,14 +717,27 @@ class VoiceprintEngine:
         if analyzed == 1 and total_seconds < 6.0:
             warnings.append("enroll_multiple_samples_for_better_robustness")
 
-        weights = [window.weight for window in all_windows]
-        prototype = weighted_aggregate(embeddings, weights)
+        if self.config.use_full_context_embedding:
+            sample_embeddings = [row["embedding"] for row in sample_rows]
+            sample_weights = [
+                max(1e-6, row["duration_seconds"] * row["quality_score"])
+                for row in sample_rows
+            ]
+            prototype = weighted_aggregate(sample_embeddings, sample_weights)
+        else:
+            weights = [window.weight for window in all_windows]
+            prototype = weighted_aggregate(embeddings, weights)
         quality_score = weighted_quality / total_seconds if total_seconds > 0 else 0.0
         profile_metadata = {
             **(metadata or {}),
             "consistency": round(consistency, 6),
             "embedding_window_seconds": self.config.embedding_window_seconds,
-            "enrollment_version": 1,
+            "embedding_aggregation": (
+                "full_context_v1"
+                if self.config.use_full_context_embedding
+                else "gated_windows_v1"
+            ),
+            "enrollment_version": 2 if self.config.use_full_context_embedding else 1,
         }
         replaced = self.gallery.upsert_profile(
             speaker_id,

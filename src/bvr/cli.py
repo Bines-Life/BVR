@@ -69,6 +69,9 @@ def _make_config(args: argparse.Namespace) -> EngineConfig:
         denoise_mode=DenoiseMode(getattr(args, "denoise", "auto")),
         enable_denoiser=not getattr(args, "no_denoiser", False),
         enable_semantic_filter=not getattr(args, "no_semantic", False),
+        use_full_context_embedding=not getattr(
+            args, "no_full_context_embedding", False
+        ),
         auto_download=not getattr(args, "offline", False),
         embedding_model=getattr(args, "embedding_model", "eres2net_base"),
         match_threshold=defaults.match_threshold
@@ -102,6 +105,11 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--no-semantic", action="store_true", help="关闭音乐/动物/环境音语义过滤"
+    )
+    parser.add_argument(
+        "--no-full-context-embedding",
+        action="store_true",
+        help="禁用整段上下文嵌入，回退到逐段固定窗口（兼容 v0.3.0 声纹库）",
     )
     parser.add_argument("--offline", action="store_true", help="禁止自动下载模型")
     parser.add_argument(
@@ -193,6 +201,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         enable_event_tracks=not args.no_events,
         voiceprint_model=args.voiceprint_model,
         diarization_embedding=args.diarization_embedding,
+        use_full_context_embedding=not args.no_full_context_embedding,
         overwrite=args.overwrite,
     )
     decomposer = Decomposer(
@@ -313,6 +322,7 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
             auto_download=not args.offline,
             num_threads=args.threads or 2,
             embedding_model=args.embedding_model,
+            use_full_context_embedding=not args.no_full_context_embedding,
         ),
         models_dir=args.models_dir,
     )
@@ -652,6 +662,11 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")
+    decompose.add_argument(
+        "--no-full-context-embedding",
+        action="store_true",
+        help="禁用整段上下文嵌入，以兼容 v0.3.0 声纹库",
+    )
     decompose.add_argument("--offline", action="store_true")
     decompose.add_argument("--threads", type=int, default=None)
     decompose.add_argument("--overwrite", action="store_true")
@@ -711,6 +726,11 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("--models-dir", metavar="DIR")
     speaker_eval.add_argument("--offline", action="store_true")
     speaker_eval.add_argument("--threads", type=int, default=None)
+    speaker_eval.add_argument(
+        "--no-full-context-embedding",
+        action="store_true",
+        help="禁用整段上下文嵌入，仅用逐段固定窗口评测",
+    )
     speaker_eval.add_argument("--out", metavar="JSON")
     speaker_eval.add_argument("--json", action="store_true")
     speaker_eval.set_defaults(func=_cmd_evaluate_speaker)
