@@ -1,21 +1,22 @@
 # BVR 架构
 
+BVR 的主目标是时间线多轨分解；声纹识别是负责说话人身份的子模块。
+
 ## 处理链路
 
 ```text
-音频文件 / bytes / 内存 PCM
-  -> 解码、混为单声道、重采样到 16 kHz
-  -> 基础质量检查（时长、电平、削波）
-  -> Silero VAD 人声候选区
-  -> AudioSet 语义门控（Speech / Music / Animal / Noise ...）
-  -> 原始证据检查
-  -> 条件 GTCRN 增强 -> 增强后 VAD 与语义复检
-  -> 2 秒固定窗口 CAM++ 嵌入
-  -> 质量加权聚合
-  -> SQLite 声纹库 / 识别 / 验证 / 校准
+母带解码（保留原采样率/声道）
+  -> 16 kHz 分析单声道
+  -> pyannote segmentation + CAM++ 说话人日志
+  -> VoxLock 目标说话人提取 + 残差连续剥离
+  -> 声纹库身份映射
+  -> AudioSet 时间窗背景分类（music/singing/animal/environment）
+  -> Spleeter 全混音伴奏 + 残差歌声
+  -> 轨道遮罩、对齐、重采样到母带
+  -> master.wav + tracks/*.wav + timeline.json
 ```
 
-BVR 不包含 ASR、语言模型或文字生成。
+原有 `bvr analyze/enroll/identify/verify` 链路继续作为说话人质量门控、声纹库和阈值校准子系统。BVR 不包含 ASR、语言模型或文字生成。
 
 ## 关键不变量
 

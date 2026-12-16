@@ -1,14 +1,34 @@
-# BVR — Bines Voiceprint Recognition
+# BVR — Bines Voiceprint Recognition & Multitrack Decomposition
 
-BVR 是一个独立的本地声纹识别模块，只回答“这段音频里有没有可用人声、是谁在说”，不做语音转文字。它把语音活动检测、语义杂音过滤、条件降噪、说话人嵌入、声纹库、开放集辨认和阈值校准放在同一条可测试的处理链路中。
+BVR 是一个本地音频多轨分解与声纹识别模块。对输入混合音频，它可以生成与原音频严格对齐的多轨项目，包括原始母带、每个说话人轨、背景残差、音乐/伴奏轨、歌声轨，以及动物和环境事件轨。声纹识别负责给说话人轨加上身份标签；它不做语音转文字。
+
+多轨项目的标准输出：
+
+```text
+project/
+├── master.wav                 # 解码后的原始主音频
+├── timeline.json              # 轨道、片段、标签、置信度和模型来源
+└── tracks/
+    ├── speech.speaker_01.wav  # 已对齐的独立说话人轨
+    ├── speech.speaker_02.wav
+    ├── background.wav         # 去除已提取人声后的背景混合
+    ├── music.wav              # Spleeter 伴奏轨（检测到音乐时）
+    ├── music.vocals.wav       # 检测到歌声时的残余人声轨
+    ├── animal.wav             # 动物声区域切片
+    └── environment.wav        # 环境/机械/警报等区域切片
+```
+
+所有派生轨都从 `t=0` 开始，并重采样到母带采样率、补齐或裁剪到母带总帧数，因此可以直接拖入视频剪辑器。`timeline.json` 中存在重叠片段是完全正常的：两个人同时说话时，两条语音轨在同一时间段都有内容。
 
 ## 能做什么
 
+- 使用 pyannote 分段 + CAM++ 聚类建立说话人日志，发现多个说话人。
+- 使用 VoxLock 做目标说话人提取；已知参考声音时直接按声纹提取，也支持从混合音频中连续提取并相减，从而拆开没有停顿的重叠说话人。
+- 使用 Spleeter 2-stem 分离全混音伴奏与残余歌声，并使用 AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
 - 使用 Silero VAD 找出可能包含人声的时间段。
-- 使用 AudioSet 音效模型识别 Speech、Music、Singing、Animal、环境噪声、警报等语义，用于拒绝纯音乐、动物叫声和环境声。
 - 只有在原始音频已经具有人声证据时，才按需调用 GTCRN 增强；降噪不会凭空“创造”一段人声来通过门控。
 - 使用预训练 CAM++ 模型提取 192 维说话人嵌入；按固定 2 秒窗口、1 秒步长提取并按质量加权，减少输入长度和背景音对嵌入的影响。
-- 支持多样本注册、嵌入一致性检查、SQLite 持久化声纹库、开放集辨认、1:1 验证和多片段匹配。
+- 支持多样本注册、嵌入一致性检查、SQLite 持久化声纹库、开放集辨认、1:1 验证、多片段匹配和已注册说话人命名。
 - 支持用带标签的同人/不同人配对计算 AUC、EER、目标 FAR 下的阈值。
 - 音频只在本机解码和推理。默认不保存原始音频，只保存向量和质量元数据。
 
@@ -33,12 +53,52 @@ bvr models download
 
 ## 命令行
 
+### 多轨分解
+
+```bash
+bvr decompose input.wav --out project/
+```
+
+常用选项：
+
+```bash
+# 已知说话人数
+bvr decompose input.wav --out project/ --num-speakers 2
+
+# 未知人数时的最大提取数（默认 4）
+bvr decompose meeting.wav --out project/ --max-speakers 4
+
+# 使用已注册声纹给说话人轨命名
+bvr decompose input.wav --out project/ --gallery ~/.local/share/bvr/voices.sqlite3
+
+# 关闭音乐分离或环境事件轨
+bvr decompose input.wav --out project/ --no-music --no-events
+
+# 允许覆盖已有的 BVR 输出文件
+bvr decompose input.wav --out project/ --overwrite --json
+```
+
+轨道输出规则：
+
+- `speech.*.wav`：VoxLock 目标说话人提取轨；非重叠且未启用提取时会回退为原音区域切片。
+- `background.wav`：始终保留去除已提取人声后的残差混合，避免未分类声音丢失。
+- `music.wav`：有音乐区域时，使用全混音 Spleeter 伴奏 stem 按音乐/歌声时间遮罩。
+- `music.vocals.wav`：有歌声区域时，使用去除说话人后的 Spleeter 人声 stem。
+- `animal.wav` / `environment.wav`：尚无通用源分离模型，所以是从背景残差中按置信时间段切片得到的估计轨，`render_mode=region_slice`，不会冒充已经完全分离的独立 stem。
+- `timeline.json` 会记录 `original_master`、`separated_stem`、`residual_mix`、`region_slice` 四种渲染方式。
+
+更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
+
+### 声纹识别
+
 查看或下载模型：
 
 ```bash
 bvr models status
 bvr models download
 ```
+
+`bvr models download` 默认下载多轨分解与声纹识别所需全部模型；只需要原有声纹功能时使用 `bvr models download --voiceprint-only`。
 
 检查一段音频是否包含可用人声、是否触发了降噪：
 
@@ -163,10 +223,12 @@ bvr profiles threshold alice 0.57
 
 ## 边界
 
-BVR 是声纹识别模块，不是完整的安全认证系统：
+BVR 是多轨音频分解与声纹模块，不是完整的安全认证系统：
 
 - 没有活体检测、防录音重放或完整的反合成语音模型。AudioSet 的 `Speech synthesizer` 只会作为提示记录，不能当作反欺骗结论。
-- 同一时刻多人重叠说话时，普通嵌入会混合；BVR 会用窗口一致性和片段匹配给出 `ambiguous` / `multiple_speakers`，但完整说话人日志需要额外的说话人分离模型。
+- 重叠说话人通过 VoxLock 连续提取并相减；`--max-speakers` 控制最大轨数。极端重叠、相似声线或混响较重时可能拆分不足或产生额外低能量轨。
+- 音乐伴奏与歌声由 Spleeter 分离；动物、环境噪声之间没有通用盲源分离模型，因此这些轨是背景残差上的高置信时间段切片，重叠事件仍保留在 `background.wav`。
+- 说话与演唱在部分混合音中可能相互接近；此时以置信度、`speech.*` 与 `music.vocals` 的实际波形和人工复核为准。
 - 清唱、极端低于信噪比边界的音乐混音和 VAD 完全漏掉的人声会被保守拒绝；这优先保证不把非人声污染写入声纹库。
 - 阈值和语义过滤不替代实际部署评测。生产使用前应在目标设备和真实人群上校准。
 

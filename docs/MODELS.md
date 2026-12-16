@@ -8,6 +8,9 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `silero_vad.onnx` | 神经语音活动检测 | [Silero VAD](https://github.com/snakers4/silero-vad)，经 [sherpa-onnx asr-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) 发布 | MIT |
 | `gtcrn_simple.onnx` | 条件语音增强 | [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | MIT |
 | `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
+| `diarization/pyannote_segmentation_3_0.onnx` | 说话人日志分段 | [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)，经 [sherpa-onnx speaker-segmentation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) 发布 | MIT |
+| `voxlock/enroll.onnx`、`voxlock/chunk_int8.onnx` | 目标说话人提取与重叠人声剥离 | [VoxLock](https://github.com/arbazsiddiqui/voxlock)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | Apache-2.0 |
+| `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
 
 ## 固定校验值
 
@@ -19,6 +22,14 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `audio_tagger/model.int8.onnx` | 27,038,066 | `69304b8a1b96bbe6b7d16c24079f0732c65faf3568a14cb82a8238c709afe76c` |
 | `audio_tagger/class_labels_indices.csv` | 14,675 | `cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429` |
 | 音频标签压缩包（下载后解包并删除） | 111,034,072 | `07e2fafcdcbc461f2816188d9b0bbafced12584030cf67d5652e549ef256a2c6` |
+| `diarization/pyannote_segmentation_3_0.onnx` | 5,992,913 | `220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079` |
+| `voxlock/enroll.onnx` | 12,476,014 | `5d06048c156bb8cd422d29848e6d38fb26a7b39f6f7fd92eccf2a6ed1ce003c6` |
+| `voxlock/chunk_int8.onnx` | 66,608,910 | `df61a9d0062b0adbcf1182302b1eb8b815f15ac47ea4923e8e164c1aff64121d` |
+| `spleeter/vocals.int8.onnx` | 26,238,864 | `6e9721864c0c1a6d86eaae92de71637b2daeb3df769c9c536053b46be8dd10aa` |
+| `spleeter/accompaniment.int8.onnx` | 26,238,869 | `53a96a0d1520b45b8f3cc53262e3725defb686fc3a17490932f050721f4583f1` |
+| pyannote 分段模型压缩包（下载后解包并删除） | 6,958,444 | `24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488` |
+| VoxLock int8 压缩包（下载后解包并删除） | 72,508,647 | `bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b` |
+| Spleeter int8 压缩包（下载后解包并删除） | 48,623,481 | `c5dc8edfa08cc9a6d82670fcca15cfe671e446385e1a28c9da8c1816d238ea17` |
 
 如果上游替换了同名 release 文件，固定 SHA 校验会失败，而不会静默加载变化后的权重。此时需要显式审查新文件、更新清单和模型 ID，并使用新声纹库重新注册。
 
