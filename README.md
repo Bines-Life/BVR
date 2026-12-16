@@ -27,7 +27,7 @@ project/
 - 使用 Spleeter 2-stem 分离全混音伴奏与残余歌声，并使用 AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
 - 使用 Silero VAD 找出可能包含人声的时间段。
 - 只有在原始音频已经具有人声证据时，才按需调用 GTCRN 增强；降噪不会凭空“创造”一段人声来通过门控。
-- 默认使用 ERes2Net-Base（200k，Apache-2.0）提取说话人嵌入，也保留 CAM++ 快速模式；门控通过后优先使用整段自然上下文嵌入，不满足单说话人安全条件时回退到 2 秒窗口聚合。
+- 默认使用 ERes2Net-Base（200k，Apache-2.0）处理中文及混合语种声纹，另提供 CAM++ 快速模式和 WeSpeaker 英文 ResNet34-LM；门控通过后优先使用整段自然上下文嵌入，不满足单说话人安全条件时回退到 2 秒窗口聚合。
 - 支持多样本注册、嵌入一致性检查、SQLite 持久化声纹库、开放集辨认、1:1 验证、多片段匹配和已注册说话人命名。
 - 支持用带标签的同人/不同人配对计算 AUC、EER、目标 FAR 下的阈值。
 - 音频只在本机解码和推理。默认不保存原始音频，只保存向量和质量元数据。
@@ -142,6 +142,14 @@ bvr enroll alice samples/alice_01.wav samples/alice_02.wav samples/alice_03.wav 
 bvr identify question.wav --top-k 5
 ```
 
+英文声纹场景可显式选择在 VoxCeleb 上训练的 WeSpeaker ResNet34-LM；模型与阈值会随 `--embedding-model` 切换，声纹库不能跨模型复用：
+
+```bash
+bvr enroll alice english_01.wav english_02.wav \
+  --embedding-model wespeaker_en_r34_lm
+bvr identify english_question.wav --embedding-model wespeaker_en_r34_lm
+```
+
 验证是否属于某个已注册说话人：
 
 ```bash
@@ -204,7 +212,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 4. 原始片段已有足够 Speech、干扰低于 `high_interference_threshold` 时，直接使用原始人声提取嵌入。这一步很重要，较强的增强有时会改变说话人特征，因此不应无条件降噪。
 5. 原始 Speech 足够但干扰较高时，尝试 GTCRN；增强后还需要再次通过 Speech 和残余干扰检查，否则回到原始片段或拒绝。
 6. 有效片段先做响度和峰值归一化，并保留 2 秒固定窗口向量，用于质量检查、说话人一致性和逐区域匹配。
-7. 如果一次输入的所有 VAD 区域都通过门控、有效人声占比不低于 40%、时长不超过 60 秒，并且窗口一致性检查通过，再对归一化后的完整录音提取一次 ERes2Net-Base 或 CAM++ 上下文向量。否则继续使用门控后的窗口聚合，避免长音乐/噪声或远距离非人声片段稀释声纹。注册时按样本有效时长和质量聚合这些样本向量。
+7. 如果一次输入的所有 VAD 区域都通过门控、有效人声占比不低于 40%、时长不超过 60 秒，并且窗口一致性检查通过，再对归一化后的完整录音提取一次当前嵌入模型的上下文向量。否则继续使用门控后的窗口聚合，避免长音乐/噪声或远距离非人声片段稀释声纹。注册时按样本有效时长和质量聚合这些样本向量。
 
 `bvr analyze` 的结果会显示每个区域的原始 Speech 概率、最终 Speech 概率、原始/残余干扰概率、是否启用降噪和拒绝原因。
 
@@ -218,7 +226,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 
 ## 默认阈值与校准
 
-默认 `match_threshold=0.525`、`match_margin=0.05` 是 ERes2Net-Base 的起点；选择 `--embedding-model campplus` 时 `0.50` 是更合适的起点。两者都必须按真实麦克风、语言、距离和噪声环境校准。
+`match_threshold` 会按模型选择起点：ERes2Net-Base 为 `0.525`，CAM++ 为 `0.50`，WeSpeaker 英文 ResNet34-LM 为 `0.42`；`match_margin=0.05`。显式传入 `--threshold` 或 `EngineConfig(match_threshold=...)` 会覆盖预设。所有阈值都必须按真实麦克风、语言、距离和噪声环境重新校准。
 
 如果已有旧版 CAM++ 声纹库，可继续使用：
 

@@ -6,6 +6,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | --- | --- | --- | --- |
 | `campplus_zh-cn_16k.onnx` | 192 维说话人嵌入 | [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
 | `eres2net_base_200k_zh-cn_16k.onnx` | 默认说话人嵌入/可选高质量日志嵌入 | [3D-Speaker ERes2Net-Base 200k](https://github.com/modelscope/3D-Speaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
+| `wespeaker_en_voxceleb_resnet34_LM.onnx` | 英文说话人嵌入与英文声纹验证 | [WeSpeaker](https://github.com/wenet-e2e/wespeaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
 | `silero_vad.onnx` | 神经语音活动检测 | [Silero VAD](https://github.com/snakers4/silero-vad)，经 [sherpa-onnx asr-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) 发布 | MIT |
 | `gtcrn_simple.onnx` | 条件语音增强 | [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | MIT |
 | `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
@@ -19,6 +20,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | --- | ---: | --- |
 | `campplus_zh-cn_16k.onnx` | 28,281,139 | `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25` |
 | `eres2net_base_200k_zh-cn_16k.onnx` | 39,593,766 | `78d4730ad5a6dc1ed86914e2d76c796c6bfc6852f558dd1cbb9b16abd3c3f672` |
+| `wespeaker_en_voxceleb_resnet34_LM.onnx` | 26,530,589 | `ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b` |
 | `silero_vad.onnx` | 643,854 | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` |
 | `gtcrn_simple.onnx` | 535,638 | `e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534` |
 | `audio_tagger/model.int8.onnx` | 27,038,066 | `69304b8a1b96bbe6b7d16c24079f0732c65faf3568a14cb82a8238c709afe76c` |
@@ -36,4 +38,14 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 如果上游替换了同名 release 文件，固定 SHA 校验会失败，而不会静默加载变化后的权重。此时需要显式审查新文件、更新清单和模型 ID，并使用新声纹库重新注册。
 
 AudioSet 标签输出是公开数据集的类别概率，不等同于声纹身份结论。它负责排除音乐、动物、警报和环境声等非人声素材，并通过 Speech 标签辅助判断是否值得继续做人声特征处理。
+
+## 声纹模型选择
+
+| `--embedding-model` | 推荐场景 | 默认阈值 | 说明 |
+| --- | --- | ---: | --- |
+| `eres2net_base` | 默认、中文、中英混合 | 0.525 | 综合表现与速度均衡 |
+| `wespeaker_en_r34_lm` | 英文语音消息、英文会议、VoxCeleb 风格素材 | 0.42 | VoxCeleb 训练；Mini VoxCeleb1 300 trial 的 EER 为 0.67% |
+| `campplus` | 快速模式、兼容旧 CAM++ 声纹库 | 0.50 | 体积小、推理快；复杂噪声下精度低于默认模型 |
+
+模型不是自动语言检测器：调用方需按已知语言选择，或在目标数据上实测后固定配置。不同模型及嵌入配方使用不同 SQLite gallery 指纹，切换模型时应使用对应声纹库重新注册。WeSpeaker 英文模型目前只用于声纹验证、辨认和已注册说话人映射，不用于日志聚类；日志聚类继续使用 CAM++ 或 ERes2Net-Base。
 
