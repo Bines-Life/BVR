@@ -533,6 +533,12 @@ def diarization_metrics(
     collar: float = 0.0,
     ignore_overlap: bool = False,
 ) -> DiarizationMetrics:
+    """Score frame centers; ``collar`` is the excluded radius around each boundary.
+
+    JER averages over reference speakers active on scored frames. With no scored
+    reference speaker, JER is 1 for scored system speech and 0 otherwise.
+    Speaker counts describe the inputs before exclusions.
+    """
     if step <= 0 or collar < 0:
         raise ValueError("step 必须为正数，collar 不能为负")
     max_end = max(
@@ -543,111 +549,73 @@ def diarization_metrics(
     frame_count = math.ceil(max_end / step)
     centers = (np.arange(frame_count, dtype=np.float64) + 0.5) * step
 
-    def active_sets(turns: Sequence[DiarizationTurn]) -> list[frozenset[str]]:
-        result = []
-        for center in centers:
-            result.append(
-                frozenset(
-                    turn.speaker for turn in turns if turn.start <= center < turn.end
-                )
+    def times(turns: Sequence[DiarizationTurn]) -> np.ndarray:
+        endpoints = [(turn.start, turn.end) for turn in turns]
+        return np.asarray(endpoints, dtype=np.float64).reshape(-1, 2)
+
+    ref_times = times(reference)
+    ref_bounds = centers.searchsorted(ref_times)
+    hyp_bounds = centers.searchsorted(times(hypothesis))
+    collar_times = ref_times.ravel() if collar > 0 else np.empty(0)
+    collar_starts = centers.searchsorted(collar_times - collar)
+    collar_ends = centers.searchsorted(collar_times + collar, side="right")
+    edges = np.unique(
+        np.concatenate(
+            (
+                [0, frame_count],
+                ref_bounds.ravel(),
+                hyp_bounds.ravel(),
+                collar_starts,
+                collar_ends,
             )
-        return result
+        )
+    )
+    weights = np.diff(edges)
 
-    ref_active = active_sets(reference)
-    hyp_active = active_sets(hypothesis)
-    valid = np.ones(frame_count, dtype=bool)
-    if collar > 0:
-        for turn in reference:
-            for boundary in (turn.start, turn.end):
-                valid &= ~(
-                    (centers >= boundary - collar) & (centers <= boundary + collar)
-                )
+    def activity(turns: Sequence[DiarizationTurn], bounds: np.ndarray) -> np.ndarray:
+        speakers = sorted({turn.speaker for turn in turns})
+        indices = {speaker: index for index, speaker in enumerate(speakers)}
+        active = np.zeros((len(speakers), weights.size), dtype=bool)
+        for turn, (start, end) in zip(turns, edges.searchsorted(bounds)):
+            active[indices[turn.speaker], start:end] = True
+        return active
+
+    ref_active = activity(reference, ref_bounds)
+    hyp_active = activity(hypothesis, hyp_bounds)
+    ref_count = ref_active.sum(axis=0)
+    hyp_count = hyp_active.sum(axis=0)
+    collar_ranges = zip(
+        edges.searchsorted(collar_starts), edges.searchsorted(collar_ends)
+    )
+    for start, end in collar_ranges:
+        weights[start:end] = 0
     if ignore_overlap:
-        valid &= np.asarray([len(item) <= 1 for item in ref_active], dtype=bool)
+        weights[ref_count > 1] = 0
 
-    ref_speakers = sorted({turn.speaker for turn in reference})
-    hyp_speakers = sorted({turn.speaker for turn in hypothesis})
-    overlap = np.zeros((len(ref_speakers), len(hyp_speakers)), dtype=np.float64)
-    ref_index = {name: index for index, name in enumerate(ref_speakers)}
-    hyp_index = {name: index for index, name in enumerate(hyp_speakers)}
-    for frame, is_valid in enumerate(valid):
-        if not is_valid:
-            continue
-        for ref_speaker in ref_active[frame]:
-            for hyp_speaker in hyp_active[frame]:
-                overlap[ref_index[ref_speaker], hyp_index[hyp_speaker]] += 1.0
-    hyp_to_ref: dict[str, str] = {}
-    if overlap.size:
-        row_indices, col_indices = linear_sum_assignment(-overlap)
-        for row, col in zip(row_indices, col_indices):
-            if overlap[row, col] > 0:
-                hyp_to_ref[hyp_speakers[col]] = ref_speakers[row]
-
-    reference_units = 0
-    error_units = 0
-    missed_units = 0
-    false_alarm_units = 0
-    confusion_units = 0
-    for frame, is_valid in enumerate(valid):
-        if not is_valid:
-            continue
-        refs = ref_active[frame]
-        hyps = hyp_active[frame]
-        reference_units += len(refs)
-        mapped = {hyp_to_ref[item] for item in hyps if item in hyp_to_ref}
-        matched = len(refs & mapped)
-        if not refs:
-            errors = len(hyps)
-            false_alarm_units += errors
-        elif not hyps:
-            errors = len(refs)
-            missed_units += errors
-        else:
-            extra_ref = max(0, len(refs) - len(hyps))
-            extra_hyp = max(0, len(hyps) - len(refs))
-            both = min(len(refs), len(hyps))
-            matched_in_both = min(matched, both)
-            confusion = both - matched_in_both
-            missed_units += extra_ref
-            false_alarm_units += extra_hyp
-            confusion_units += confusion
-            errors = extra_ref + extra_hyp + confusion
-        error_units += errors
-
-    denominator = max(1, reference_units)
-    der = error_units / denominator
+    ref_weighted = ref_active * weights
+    overlap = ref_weighted @ hyp_active.T
+    ref_durations = ref_weighted.sum(axis=1)
+    hyp_durations = hyp_active @ weights
+    rows, cols = linear_sum_assignment(overlap, maximize=True)
+    matched_units = overlap[rows, cols].sum()
+    missed_units = np.maximum(ref_count - hyp_count, 0) @ weights
+    false_alarm_units = np.maximum(hyp_count - ref_count, 0) @ weights
+    confusion_units = np.minimum(ref_count, hyp_count) @ weights - matched_units
+    denominator = max(1, int(ref_durations.sum()))
+    der = (missed_units + false_alarm_units + confusion_units) / denominator
     miss_rate = missed_units / denominator
     false_alarm_rate = false_alarm_units / denominator
     confusion_rate = confusion_units / denominator
 
-    # JER uses the best one-to-one speaker mapping under Jaccard overlap.
-    jaccard = np.zeros((len(ref_speakers), len(hyp_speakers)), dtype=np.float64)
-    for ri, ref_speaker in enumerate(ref_speakers):
-        ref_mask = (
-            np.asarray([ref_speaker in item for item in ref_active], dtype=bool) & valid
-        )
-        for hi, hyp_speaker in enumerate(hyp_speakers):
-            hyp_mask = (
-                np.asarray([hyp_speaker in item for item in hyp_active], dtype=bool)
-                & valid
-            )
-            union = int(np.sum(ref_mask | hyp_mask))
-            if union:
-                jaccard[ri, hi] = float(np.sum(ref_mask & hyp_mask) / union)
-    if jaccard.size:
-        row_indices, col_indices = linear_sum_assignment(-jaccard)
+    scored_refs = ref_durations > 0
+    if scored_refs.any():
+        intersection = overlap[scored_refs]
+        union = ref_durations[scored_refs, None] + hyp_durations - intersection
+        jaccard = intersection / union
+        rows, cols = linear_sum_assignment(jaccard, maximize=True)
+        jer = 1.0 - jaccard[rows, cols].sum() / np.count_nonzero(scored_refs)
     else:
-        row_indices = col_indices = np.asarray([], dtype=int)
-    speaker_denominator = max(len(ref_speakers), len(hyp_speakers))
-    if speaker_denominator == 0:
-        jer = 0.0
-    else:
-        best_sum = (
-            sum(jaccard[row, col] for row, col in zip(row_indices, col_indices))
-            if jaccard.size
-            else 0.0
-        )
-        jer = 1.0 - best_sum / speaker_denominator
+        jer = float(hyp_durations.any())
 
     return DiarizationMetrics(
         der=float(der),
@@ -655,8 +623,8 @@ def diarization_metrics(
         miss_rate=float(miss_rate),
         false_alarm_rate=float(false_alarm_rate),
         confusion_rate=float(confusion_rate),
-        reference_speaker_count=len(ref_speakers),
-        hypothesis_speaker_count=len(hyp_speakers),
+        reference_speaker_count=ref_active.shape[0],
+        hypothesis_speaker_count=hyp_active.shape[0],
         collar=float(collar),
         step=float(step),
     )
