@@ -1,0 +1,122 @@
+"""Validated engine configuration."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+
+
+class DenoiseMode(str, Enum):
+    """When to run the speech enhancer before extracting embeddings."""
+
+    OFF = "off"
+    AUTO = "auto"
+    ALWAYS = "always"
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    """Runtime settings for speech gating, embeddings, and matching.
+
+    The defaults are intentionally conservative. Deployments should calibrate
+    ``match_threshold`` on their own microphones and enrolled population.
+    """
+
+    sample_rate: int = 16000
+
+    # Voice activity detection.
+    vad_threshold: float = 0.5
+    min_silence_ms: int = 350
+    min_speech_ms: int = 250
+    max_speech_seconds: float = 10.0
+
+    # Overall eligibility.
+    min_audio_seconds: float = 0.25
+    max_audio_seconds: float = 1800.0
+    min_speech_seconds: float = 0.8
+    min_enrollment_seconds: float = 3.0
+
+    # Semantic speech/noise gating from AudioSet tagging.
+    enable_semantic_filter: bool = True
+    speech_probability_threshold: float = 0.35
+    min_raw_speech_evidence: float = 0.15
+    high_interference_threshold: float = 0.75
+    residual_interference_threshold: float = 0.40
+
+    # Speech enhancement and embedding windows.
+    enable_denoiser: bool = True
+    denoise_mode: DenoiseMode = DenoiseMode.AUTO
+    embedding_window_seconds: float = 2.0
+    embedding_hop_seconds: float = 1.0
+    target_rms_dbfs: float = -20.0
+    peak_ceiling_dbfs: float = -1.0
+
+    # Recognition and enrollment.
+    match_threshold: float = 0.50
+    match_margin: float = 0.05
+    min_enrollment_consistency: float = 0.20
+    warn_enrollment_consistency: float = 0.40
+    reject_inconsistent_input: bool = True
+    min_input_consistency: float = 0.05
+    top_k: int = 5
+
+    # Audio sanity limits.
+    min_peak_dbfs: float = -55.0
+    max_clipping_ratio: float = 0.02
+
+    # ONNX runtime.
+    num_threads: int = 2
+    provider: str = "cpu"
+    auto_download: bool = True
+
+    def __post_init__(self) -> None:
+        if self.sample_rate != 16000:
+            raise ValueError("BVR models require sample_rate=16000")
+        if isinstance(self.denoise_mode, str):
+            object.__setattr__(self, "denoise_mode", DenoiseMode(self.denoise_mode))
+        unit_values = {
+            "vad_threshold": self.vad_threshold,
+            "speech_probability_threshold": self.speech_probability_threshold,
+            "min_raw_speech_evidence": self.min_raw_speech_evidence,
+            "high_interference_threshold": self.high_interference_threshold,
+            "residual_interference_threshold": self.residual_interference_threshold,
+            "match_threshold": self.match_threshold,
+            "match_margin": self.match_margin,
+            "min_enrollment_consistency": self.min_enrollment_consistency,
+            "warn_enrollment_consistency": self.warn_enrollment_consistency,
+            "min_input_consistency": self.min_input_consistency,
+            "max_clipping_ratio": self.max_clipping_ratio,
+        }
+        for name, value in unit_values.items():
+            if not 0.0 <= float(value) <= 1.0:
+                raise ValueError(f"{name} must be between 0 and 1")
+        if self.min_speech_ms <= 0 or self.min_silence_ms < 0:
+            raise ValueError("VAD durations must be positive")
+        if not 0.5 <= self.max_speech_seconds <= 60.0:
+            raise ValueError("max_speech_seconds must be between 0.5 and 60")
+        if self.min_audio_seconds <= 0 or self.min_speech_seconds <= 0:
+            raise ValueError("Minimum audio durations must be positive")
+        if self.max_audio_seconds <= self.min_audio_seconds:
+            raise ValueError("max_audio_seconds must exceed min_audio_seconds")
+        if self.min_speech_seconds > self.max_speech_seconds:
+            raise ValueError("min_speech_seconds cannot exceed max_speech_seconds")
+        if self.min_enrollment_seconds < self.min_speech_seconds:
+            raise ValueError(
+                "min_enrollment_seconds cannot be below min_speech_seconds"
+            )
+        if self.embedding_window_seconds < 1.0:
+            raise ValueError("embedding_window_seconds must be at least 1 second")
+        if not 0 < self.embedding_hop_seconds <= self.embedding_window_seconds:
+            raise ValueError(
+                "embedding_hop_seconds must be positive and no larger than the window"
+            )
+        if self.min_peak_dbfs >= self.target_rms_dbfs:
+            raise ValueError("min_peak_dbfs must be below target_rms_dbfs")
+        if self.target_rms_dbfs >= self.peak_ceiling_dbfs:
+            raise ValueError("target_rms_dbfs must be below peak_ceiling_dbfs")
+        if self.top_k < 1:
+            raise ValueError("top_k must be positive")
+        if self.num_threads < 1:
+            raise ValueError("num_threads must be positive")
+        if not self.provider.strip():
+            raise ValueError("provider must not be empty")

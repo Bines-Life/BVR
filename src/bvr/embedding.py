@@ -1,0 +1,150 @@
+"""CAM++ embeddings and fixed-length window aggregation."""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import sherpa_onnx
+
+from .audio import normalize_level
+from .config import EngineConfig
+from .errors import ModelError
+
+
+def l2_normalize(vector: np.ndarray) -> np.ndarray:
+    array = np.asarray(vector, dtype=np.float32)
+    norm = float(np.linalg.norm(array))
+    if not np.isfinite(norm) or norm <= 1e-12:
+        raise ValueError("无法归一化零向量或非有限向量")
+    return np.ascontiguousarray(array / norm, dtype=np.float32)
+
+
+def weighted_aggregate(
+    embeddings: list[np.ndarray], weights: list[float]
+) -> np.ndarray:
+    if not embeddings or len(embeddings) != len(weights):
+        raise ValueError("嵌入与权重不能为空且长度必须一致")
+    total = 0.0
+    accumulated = np.zeros_like(embeddings[0], dtype=np.float64)
+    for embedding, weight in zip(embeddings, weights):
+        value = float(weight)
+        if value <= 0.0 or not np.isfinite(value):
+            continue
+        accumulated += l2_normalize(embedding).astype(np.float64) * value
+        total += value
+    if total <= 0.0:
+        raise ValueError("没有正权重可用于聚合")
+    return l2_normalize(accumulated.astype(np.float32))
+
+
+def mean_pairwise_cosine(embeddings: list[np.ndarray]) -> float:
+    if len(embeddings) < 2:
+        return 1.0
+    normalized = [l2_normalize(item) for item in embeddings]
+    if len(normalized) > 24:
+        indices = np.linspace(0, len(normalized) - 1, 24, dtype=int)
+        normalized = [normalized[int(index)] for index in indices]
+    similarities = [
+        float(np.dot(normalized[i], normalized[j]))
+        for i in range(len(normalized))
+        for j in range(i + 1, len(normalized))
+    ]
+    return float(np.mean(similarities))
+
+
+@dataclass(frozen=True)
+class EmbeddingWindow:
+    start_sample: int
+    end_sample: int
+    padded_end_sample: int
+    embedding: np.ndarray
+    weight: float
+
+
+class CamPlusEmbedder:
+    """sherpa-onnx CAM++ speaker embedding extractor (192 dimensions)."""
+
+    model_id = "3dspeaker-campplus-zh-cn-16k-common-v1"
+
+    def __init__(self, model_path: Path | str, config: EngineConfig):
+        self.model_path = Path(model_path)
+        if not self.model_path.is_file():
+            raise ModelError(f"CAM++ 模型不存在：{self.model_path}")
+        extractor_config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(self.model_path),
+            num_threads=config.num_threads,
+            debug=False,
+            provider=config.provider,
+        )
+        if not extractor_config.validate():
+            raise ModelError("CAM++ 模型配置无效")
+        self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(extractor_config)
+        self.dim = int(self._extractor.dim)
+        if self.dim <= 0:
+            raise ModelError("CAM++ 返回了无效嵌入维度")
+        self._lock = threading.RLock()
+
+    def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        if sample_rate != 16000:
+            raise ValueError(f"CAM++ 需要 16000 Hz，收到 {sample_rate} Hz")
+        audio = np.ascontiguousarray(samples, dtype=np.float32)
+        if len(audio) == 0:
+            raise ValueError("不能从空音频提取嵌入")
+        with self._lock:
+            stream = self._extractor.create_stream()
+            stream.accept_waveform(float(sample_rate), audio.tolist())
+            stream.input_finished()
+            if not self._extractor.is_ready(stream):
+                raise ModelError("CAM++ 输入不足或模型未就绪")
+            vector = np.asarray(self._extractor.compute(stream), dtype=np.float32)
+        if vector.shape != (self.dim,):
+            raise ModelError(f"CAM++ 输出维度异常：{vector.shape}")
+        return l2_normalize(vector)
+
+
+def extract_windows(
+    embedder: CamPlusEmbedder,
+    samples: np.ndarray,
+    config: EngineConfig,
+) -> list[EmbeddingWindow]:
+    """Embed fixed-length windows to keep CAM++ input geometry stable."""
+    audio = normalize_level(
+        samples,
+        target_rms_dbfs=config.target_rms_dbfs,
+        peak_ceiling_dbfs=config.peak_ceiling_dbfs,
+    )
+    if len(audio) == 0:
+        return []
+    window = round(config.embedding_window_seconds * config.sample_rate)
+    hop = round(config.embedding_hop_seconds * config.sample_rate)
+    if len(audio) <= window:
+        starts = [0]
+    else:
+        starts = list(range(0, len(audio) - window + 1, hop))
+        if not starts:
+            starts = [0]
+        last = len(audio) - window
+        if starts[-1] != last:
+            starts.append(last)
+    windows: list[EmbeddingWindow] = []
+    for start in starts:
+        actual_end = min(len(audio), start + window)
+        chunk = audio[start:actual_end]
+        padded_end = start + window
+        if len(chunk) < window:
+            chunk = np.pad(chunk, (0, window - len(chunk)))
+        vector = embedder.embed(chunk, config.sample_rate)
+        weight = max(0.05, float(actual_end - start) / float(window))
+        windows.append(
+            EmbeddingWindow(
+                start_sample=start,
+                end_sample=actual_end,
+                padded_end_sample=padded_end,
+                embedding=vector,
+                weight=weight,
+            )
+        )
+    return windows
