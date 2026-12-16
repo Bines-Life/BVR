@@ -70,6 +70,7 @@ def _make_config(args: argparse.Namespace) -> EngineConfig:
         enable_denoiser=not getattr(args, "no_denoiser", False),
         enable_semantic_filter=not getattr(args, "no_semantic", False),
         auto_download=not getattr(args, "offline", False),
+        embedding_model=getattr(args, "embedding_model", "eres2net_base"),
         match_threshold=defaults.match_threshold
         if threshold is None
         else float(threshold),
@@ -104,6 +105,12 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--offline", action="store_true", help="禁止自动下载模型")
     parser.add_argument(
+        "--embedding-model",
+        choices=["campplus", "eres2net_base"],
+        default="eres2net_base",
+        help="声纹嵌入模型（默认 ERes2Net-Base）",
+    )
+    parser.add_argument(
         "--threads", type=int, default=None, help="ONNX Runtime CPU 线程数"
     )
 
@@ -134,6 +141,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
         include_diarization=not args.voiceprint_only,
         include_target_extraction=not args.voiceprint_only,
         include_music_separation=not args.voiceprint_only,
+        include_eres2net=True,
         download=True,
     )
     rows = model_status(args.models_dir)
@@ -177,11 +185,14 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         auto_download=not args.offline,
         num_speakers=args.num_speakers,
         max_speakers=args.max_speakers,
+        cluster_threshold=args.cluster_threshold,
         enable_diarization=not args.no_diarization,
         enable_target_extraction=not args.no_target_extraction,
         enable_blind_speaker_discovery=not args.no_blind_speakers,
         enable_music_separation=not args.no_music,
         enable_event_tracks=not args.no_events,
+        voiceprint_model=args.voiceprint_model,
+        diarization_embedding=args.diarization_embedding,
         overwrite=args.overwrite,
     )
     decomposer = Decomposer(
@@ -301,6 +312,7 @@ def _cmd_evaluate_speaker(args: argparse.Namespace) -> int:
         EngineConfig(
             auto_download=not args.offline,
             num_threads=args.threads or 2,
+            embedding_model=args.embedding_model,
         ),
         models_dir=args.models_dir,
     )
@@ -379,12 +391,13 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         include_denoiser=False,
         include_semantic=False,
         include_diarization=True,
+        include_eres2net=args.embedding == "eres2net_base",
         download=not args.offline,
     )
     assert paths.pyannote_segmentation is not None
     diarizer = SherpaDiarizer(
         paths.pyannote_segmentation,
-        paths.campplus,
+        paths.speaker_model(args.embedding)[0],
         num_speakers=args.num_speakers,
         cluster_threshold=args.cluster_threshold,
         num_threads=args.threads or 2,
@@ -623,6 +636,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
     decompose.add_argument("--max-speakers", type=int, default=4)
+    decompose.add_argument("--cluster-threshold", type=float, default=0.5)
+    decompose.add_argument(
+        "--voiceprint-model",
+        choices=["campplus", "eres2net_base"],
+        default="eres2net_base",
+    )
+    decompose.add_argument(
+        "--diarization-embedding",
+        choices=["campplus", "eres2net_base"],
+        default="campplus",
+    )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
     decompose.add_argument("--no-blind-speakers", action="store_true")
@@ -639,6 +663,12 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument("--rttm", metavar="FILE")
     diarize.add_argument("--num-speakers", type=int, default=-1)
     diarize.add_argument("--cluster-threshold", type=float, default=0.5)
+    diarize.add_argument(
+        "--embedding",
+        choices=["campplus", "eres2net_base"],
+        default="campplus",
+        help="日志聚类使用的说话人嵌入模型",
+    )
     diarize.add_argument("--models-dir", metavar="DIR")
     diarize.add_argument("--offline", action="store_true")
     diarize.add_argument("--threads", type=int, default=None)
@@ -673,6 +703,11 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("--root", help="相对音频路径的数据集根目录")
     speaker_eval.add_argument("--limit", type=int, default=None)
     speaker_eval.add_argument("--p-target", type=float, default=0.01)
+    speaker_eval.add_argument(
+        "--embedding-model",
+        choices=["campplus", "eres2net_base"],
+        default="eres2net_base",
+    )
     speaker_eval.add_argument("--models-dir", metavar="DIR")
     speaker_eval.add_argument("--offline", action="store_true")
     speaker_eval.add_argument("--threads", type=int, default=None)

@@ -12,6 +12,7 @@ import sherpa_onnx
 from .audio import normalize_level
 from .config import EngineConfig
 from .errors import ModelError
+from .models import SPEAKER_MODEL_IDS
 
 
 def l2_normalize(vector: np.ndarray) -> np.ndarray:
@@ -65,12 +66,17 @@ class EmbeddingWindow:
 
 
 class CamPlusEmbedder:
-    """sherpa-onnx CAM++ speaker embedding extractor (192 dimensions)."""
+    """sherpa-onnx speaker embedding extractor (CAM++ or ERes2Net family)."""
 
-    model_id = "3dspeaker-campplus-zh-cn-16k-common-v1"
-
-    def __init__(self, model_path: Path | str, config: EngineConfig):
+    def __init__(
+        self,
+        model_path: Path | str,
+        config: EngineConfig,
+        *,
+        model_id: str | None = None,
+    ):
         self.model_path = Path(model_path)
+        self.model_id = model_id or SPEAKER_MODEL_IDS["campplus"]
         if not self.model_path.is_file():
             raise ModelError(f"CAM++ 模型不存在：{self.model_path}")
         extractor_config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(

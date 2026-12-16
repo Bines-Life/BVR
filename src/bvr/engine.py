@@ -122,7 +122,7 @@ def _region_quality(
 
 
 class VoiceprintEngine:
-    """Voice activity gating, noise filtering, CAM++ embeddings, and matching.
+    """Voice activity gating, noise filtering, speaker embeddings, and matching.
 
     The engine never performs speech-to-text. Raw audio is decoded in memory and
     is not stored in the gallery; only embeddings and quality metadata persist.
@@ -150,6 +150,7 @@ class VoiceprintEngine:
             self._models_dir,
             include_denoiser=include_denoiser,
             include_semantic=include_semantic,
+            include_eres2net=self.config.embedding_model == "eres2net_base",
             download=self.config.auto_download,
         )
         self._segmenter = SileroSegmenter(self.model_paths.silero_vad, self.config)
@@ -169,7 +170,14 @@ class VoiceprintEngine:
             if include_denoiser and self.model_paths.gtcrn is not None
             else None
         )
-        self._embedder = CamPlusEmbedder(self.model_paths.campplus, self.config)
+        embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
+            self.model_paths.speaker_model(self.config.embedding_model)
+        )
+        self._embedder = CamPlusEmbedder(
+            embedder_path,
+            self.config,
+            model_id=self._speaker_model_id,
+        )
         self._gallery_path = (
             Path(gallery_path).expanduser()
             if gallery_path is not None
@@ -185,7 +193,7 @@ class VoiceprintEngine:
                 self._gallery = Gallery(
                     self._gallery_path,
                     model_id=self.embedding_recipe_id,
-                    model_sha256=self.model_paths.speaker_model_sha256,
+                    model_sha256=self._speaker_model_sha256,
                     embedding_dim=self._embedder.dim,
                 )
             return self._gallery
@@ -195,7 +203,7 @@ class VoiceprintEngine:
         """Fingerprint of model plus geometry/level settings that change embeddings."""
         cfg = self.config
         return (
-            f"{self.model_paths.speaker_model_id}"
+            f"{self._speaker_model_id}"
             f":w{cfg.embedding_window_seconds:.3f}"
             f":h{cfg.embedding_hop_seconds:.3f}"
             f":rms{cfg.target_rms_dbfs:.1f}"

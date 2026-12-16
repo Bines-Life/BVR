@@ -40,7 +40,7 @@ from .embedding import (
 )
 from .errors import BvrError, GalleryError, ModelError, ModelMismatchError
 from .gallery import Gallery
-from .models import CAMPPUS_MODEL, ModelPaths, ensure_models
+from .models import ModelPaths, ensure_models
 from .semantic import SemanticAssessor
 from .separation import (
     DiarizationSegment,
@@ -68,6 +68,8 @@ class DecompositionConfig:
 
     num_speakers: int = -1
     max_speakers: int = 4
+    voiceprint_model: str = "eres2net_base"
+    diarization_embedding: str = "campplus"
     cluster_threshold: float = 0.5
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
@@ -100,6 +102,11 @@ class DecompositionConfig:
             raise ValueError("max_speakers must be positive")
         if self.num_speakers != -1 and not 1 <= self.num_speakers <= self.max_speakers:
             raise ValueError("num_speakers must be -1 or between 1 and max_speakers")
+        allowed_models = {"campplus", "eres2net_base"}
+        if self.voiceprint_model not in allowed_models:
+            raise ValueError("voiceprint_model 必须是 campplus 或 eres2net_base")
+        if self.diarization_embedding not in allowed_models:
+            raise ValueError("diarization_embedding 必须是 campplus 或 eres2net_base")
         for name in (
             "cluster_threshold",
             "duplicate_similarity",
@@ -244,6 +251,13 @@ class Decomposer:
             include_diarization=cfg.enable_diarization,
             include_target_extraction=cfg.enable_target_extraction,
             include_music_separation=cfg.enable_music_separation,
+            include_eres2net=(
+                cfg.voiceprint_model == "eres2net_base"
+                or (
+                    cfg.enable_diarization
+                    and cfg.diarization_embedding == "eres2net_base"
+                )
+            ),
             download=cfg.auto_download,
         )
         self._engine_config = EngineConfig(
@@ -252,8 +266,16 @@ class Decomposer:
             auto_download=False,
             enable_denoiser=False,
             enable_semantic_filter=cfg.enable_event_tracks,
+            embedding_model=cfg.voiceprint_model,
         )
-        self._embedder = CamPlusEmbedder(self.models.campplus, self._engine_config)
+        embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
+            self.models.speaker_model(cfg.voiceprint_model)
+        )
+        self._embedder = CamPlusEmbedder(
+            embedder_path,
+            self._engine_config,
+            model_id=self._speaker_model_id,
+        )
         self._segmenter = SileroSegmenter(self.models.silero_vad, self._engine_config)
         self._semantic = (
             SemanticAssessor(
@@ -269,7 +291,7 @@ class Decomposer:
         self._diarizer = (
             SherpaDiarizer(
                 self.models.pyannote_segmentation,
-                self.models.campplus,
+                self.models.speaker_model(cfg.diarization_embedding)[0],
                 num_speakers=cfg.num_speakers,
                 cluster_threshold=cfg.cluster_threshold,
                 min_duration_on=cfg.min_duration_on,
@@ -313,7 +335,7 @@ class Decomposer:
                     self._gallery = Gallery(
                         path,
                         model_id=self._embedding_recipe_id,
-                        model_sha256=CAMPPUS_MODEL.sha256,
+                        model_sha256=self._speaker_model_sha256,
                         embedding_dim=self._embedder.dim,
                     )
                 except (GalleryError, ModelMismatchError, ValueError) as exc:
@@ -325,7 +347,7 @@ class Decomposer:
     def _embedding_recipe_id(self) -> str:
         cfg = self._engine_config
         return (
-            "3dspeaker-campplus-zh-cn-16k-common-v1"
+            f"{self._speaker_model_id}"
             f":w{cfg.embedding_window_seconds:.3f}"
             f":h{cfg.embedding_hop_seconds:.3f}"
             f":rms{cfg.target_rms_dbfs:.1f}"

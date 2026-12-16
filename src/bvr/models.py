@@ -48,6 +48,24 @@ CAMPPUS_MODEL = ModelAsset(
     license="Apache-2.0",
 )
 
+ERES2NET_BASE_MODEL = ModelAsset(
+    key="eres2net_base",
+    filename="eres2net_base_200k_zh-cn_16k.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speaker-recongition-models/"
+        "3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common.onnx"
+    ),
+    sha256="78d4730ad5a6dc1ed86914e2d76c796c6bfc6852f558dd1cbb9b16abd3c3f672",
+    size=39_593_766,
+    license="Apache-2.0",
+)
+
+SPEAKER_MODEL_IDS = {
+    "campplus": "3dspeaker-campplus-zh-cn-16k-common-v1",
+    "eres2net_base": "3dspeaker-eres2net-base-200k-zh-cn-16k-v1",
+}
+
 SILERO_VAD_MODEL = ModelAsset(
     key="silero_vad",
     filename="silero_vad.onnx",
@@ -196,6 +214,7 @@ SPLEETER_ARCHIVE = ArchiveAsset(
 
 MODEL_ASSETS = (
     CAMPPUS_MODEL,
+    ERES2NET_BASE_MODEL,
     SILERO_VAD_MODEL,
     GTCRN_MODEL,
     AUDIO_TAGGER_MODEL,
@@ -220,6 +239,7 @@ class ModelPaths:
     voxlock_chunk: Path | None = None
     spleeter_vocals: Path | None = None
     spleeter_accompaniment: Path | None = None
+    eres2net_base: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:
@@ -228,6 +248,19 @@ class ModelPaths:
     @property
     def speaker_model_sha256(self) -> str:
         return CAMPPUS_MODEL.sha256
+
+    def speaker_model(self, name: str) -> tuple[Path, str, str]:
+        if name == "campplus":
+            return self.campplus, SPEAKER_MODEL_IDS[name], CAMPPUS_MODEL.sha256
+        if name == "eres2net_base":
+            if self.eres2net_base is None:
+                raise ModelUnavailableError("ERes2Net-Base 模型未启用或未安装")
+            return (
+                self.eres2net_base,
+                SPEAKER_MODEL_IDS[name],
+                ERES2NET_BASE_MODEL.sha256,
+            )
+        raise ValueError(f"未知说话人模型：{name}")
 
 
 def default_models_dir() -> Path:
@@ -428,6 +461,7 @@ def ensure_models(
     include_diarization: bool = False,
     include_target_extraction: bool = False,
     include_music_separation: bool = False,
+    include_eres2net: bool = False,
     download: bool = True,
 ) -> ModelPaths:
     """Verify local models and optionally download missing pinned assets."""
@@ -438,6 +472,8 @@ def ensure_models(
     )
     root.mkdir(parents=True, exist_ok=True)
     required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
+    if include_eres2net:
+        required.append(ERES2NET_BASE_MODEL)
     if include_denoiser:
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
@@ -507,6 +543,9 @@ def ensure_models(
         else None,
         spleeter_accompaniment=(root / SPLEETER_ACCOMPANIMENT_MODEL.filename)
         if include_music_separation
+        else None,
+        eres2net_base=(root / ERES2NET_BASE_MODEL.filename)
+        if include_eres2net
         else None,
     )
 

@@ -52,7 +52,8 @@ class EngineConfig:
     peak_ceiling_dbfs: float = -1.0
 
     # Recognition and enrollment.
-    match_threshold: float = 0.50
+    embedding_model: str = "eres2net_base"
+    match_threshold: float = 0.525
     match_margin: float = 0.05
     min_enrollment_consistency: float = 0.20
     warn_enrollment_consistency: float = 0.40
@@ -74,6 +75,8 @@ class EngineConfig:
             raise ValueError("BVR models require sample_rate=16000")
         if isinstance(self.denoise_mode, str):
             object.__setattr__(self, "denoise_mode", DenoiseMode(self.denoise_mode))
+        if self.embedding_model not in {"campplus", "eres2net_base"}:
+            raise ValueError("embedding_model 必须是 campplus 或 eres2net_base")
         unit_values = {
             "vad_threshold": self.vad_threshold,
             "speech_probability_threshold": self.speech_probability_threshold,
