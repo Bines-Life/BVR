@@ -74,6 +74,18 @@ def test_trial_loader_and_eer_min_dcf(tmp_path) -> None:
     assert dcf == 0
 
 
+def test_trial_loader_accepts_label_first_case_format(tmp_path) -> None:
+    trial_file = tmp_path / "case.txt"
+    trial_file.write_text(
+        "1 enroll.wav test.wav\n0 enroll.wav other.wav\n", encoding="utf-8"
+    )
+    trials = load_trial_list(trial_file, dataset_root=tmp_path)
+    assert trials[0].same is True
+    assert trials[0].left.name == "enroll.wav"
+    assert trials[0].right.name == "test.wav"
+    assert trials[1].same is False
+
+
 def test_rttm_timeline_and_der_jer(tmp_path) -> None:
     rttm = tmp_path / "reference.rttm"
     rttm.write_text(
