@@ -46,7 +46,7 @@ PROJECT_DIR/
 2. pyannote segmentation ONNX + CAM++（快速）或 ERes2Net-Base（远场高精度）建立说话人日志。聚类完成后默认将每段边界向相邻、未被任何原始日志片段占用的时间最多扩展 0.25 秒，再合并同一说话人的重叠或相接片段；原始重叠保留，两个说话人可同时进入同一短空隙。
 3. 对每个日志聚类生成 3–5 秒参考片段，交给 VoxLock 提取该说话人。
 4. 从混音中减去已经验证的目标说话人波形成分；若残差仍检测到人声，则 VoxLock 自动选取残差中的主要说话人并继续提取，直到达到 `max_speakers`、残差能量过低或不再检测到人声。
-5. 用已注册声纹库匹配说话人向量；匹配成功的轨道使用真实姓名，其他轨道保持 `speaker_01`、`speaker_02`。
+5. 用已注册声纹库匹配说话人向量；最高分超过阈值且领先第二名至少 `match_margin` 时，轨道使用已注册身份与真实姓名。最高分不足或前两名过于接近时保持 `speaker_01`、`speaker_02`，不猜测姓名。
 6. 剩余背景用 2 秒窗口/1 秒步长的 AudioSet 标签分类成 music、singing、animal、environment 和 unknown 时间段。
 7. Spleeter 分别从全混音和说话人提取后的残差中取得音乐伴奏与残余歌声，用时间窗遮罩输出音乐轨。
 8. 渲染母带、所有轨道和 `timeline.json`。
@@ -67,6 +67,7 @@ PROJECT_DIR/
 - `possible_unresolved_speech_in_background` 表示提取后残差里仍有语音证据；可增大 `max_speakers` 或使用已知声纹参考。
 - `--num-speakers N` 会约束日志聚类数；`--max-speakers N` 只限制最大提取轨数，不会强迫每次创建 N 条语音轨。
 - `--diarization-boundary-padding SECONDS` 控制日志边界扩展，默认 `0.25`，可设为 `0` 关闭。扩展主要降低切掉词首词尾造成的漏检，也会少量增加空白误报；若下游使用逐帧标签，应通过 `--diarization-boundary-padding 0` 保持旧边界。
+- `ambiguous_speaker_identities:N` 表示有 N 条语音轨的最高入库候选虽过阈值，但领先第二候选不足 `match_margin`。这些轨道保留 `speech.speaker_NN`，`identity_score` 为空，并在轨道 `notes` 中记录 `identity withheld: top candidates are too close`；可通过增大声纹差异、补充注册样本或重新校准阈值解决。
 - `music_separation_failed:*` 表示音乐模型运行失败，系统会保留背景残差并记录告警。
 - 当前是批处理设计；长时间音频会全部载入内存。
 - `music.vocals` 与 `speech.*` 在说话、说唱、清唱边界附近可能互相接近，结果应结合置信度复听。

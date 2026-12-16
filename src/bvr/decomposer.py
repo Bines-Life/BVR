@@ -148,6 +148,7 @@ class _SpeechCandidate:
     speaker_id: str | None = None
     display_name: str | None = None
     identity_score: float | None = None
+    identity_ambiguous: bool = False
 
     @property
     def start(self) -> float:
@@ -508,6 +509,9 @@ class Decomposer:
             speaker_id=first.speaker_id or second.speaker_id,
             display_name=first.display_name or second.display_name,
             identity_score=max(identity_scores) if identity_scores else None,
+            identity_ambiguous=(
+                first.identity_ambiguous or second.identity_ambiguous
+            ),
         )
 
     def _duplicate_index(
@@ -562,7 +566,7 @@ class Decomposer:
         if self._gallery is None:
             return
         for candidate in candidates:
-            rows = self._gallery.search(candidate.embedding, top_k=1)
+            rows = self._gallery.search(candidate.embedding, top_k=2)
             if not rows:
                 continue
             top = rows[0]
@@ -571,10 +575,16 @@ class Decomposer:
                 if top["threshold"] is not None
                 else self._engine_config.match_threshold
             )
-            if top["score"] >= threshold:
-                candidate.speaker_id = top["speaker_id"]
-                candidate.display_name = top["display_name"]
-                candidate.identity_score = float(top["score"])
+            if top["score"] < threshold:
+                continue
+            if len(rows) >= 2:
+                margin = float(top["score"] - rows[1]["score"])
+                if margin < self._engine_config.match_margin:
+                    candidate.identity_ambiguous = True
+                    continue
+            candidate.speaker_id = top["speaker_id"]
+            candidate.display_name = top["display_name"]
+            candidate.identity_score = float(top["score"])
 
     def _deduplicate_known(
         self, candidates: list[_SpeechCandidate]
@@ -721,6 +731,11 @@ class Decomposer:
             residual = mixture_scaled - speech_mask
 
         self._assign_known_identities(candidates)
+        ambiguous_identities = sum(
+            candidate.identity_ambiguous for candidate in candidates
+        )
+        if ambiguous_identities:
+            warnings.append(f"ambiguous_speaker_identities:{ambiguous_identities}")
         candidates = self._deduplicate_known(candidates)
         candidates.sort(key=lambda item: item.start)
         return candidates, residual, warnings
@@ -799,6 +814,8 @@ class Decomposer:
                 for start, end, confidence in candidate.clips
             )
             notes = [f"origin={','.join(candidate.origins)}"]
+            if candidate.identity_ambiguous:
+                notes.append("identity withheld: top candidates are too close")
             if candidate.audio is not None:
                 notes.append(
                     "target-speaker isolated"

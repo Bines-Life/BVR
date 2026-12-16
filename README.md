@@ -98,6 +98,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
 `timeline.json` 的 `models` 会忠实记录由日志参考触发的轨道实际使用的 CAM++ 或 ERes2Net-Base；`metadata` 同时保存日志开关、聚类模型、阈值、边界扩展秒数。关闭日志时对应日志字段为 `null`。
+声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。
 
 ### 基准评测
 

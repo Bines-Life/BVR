@@ -103,6 +103,41 @@ def test_known_identity_mapping_uses_selected_model_threshold() -> None:
     assert candidate.identity_score == 0.44
 
 
+def test_known_identity_mapping_withholds_close_candidates() -> None:
+    engine = object.__new__(Decomposer)
+    engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    engine._gallery = SimpleNamespace(
+        search=lambda embedding, top_k=2: [
+            {
+                "score": 0.58,
+                "threshold": None,
+                "speaker_id": "alice",
+                "display_name": "Alice",
+            },
+            {
+                "score": 0.55,
+                "threshold": None,
+                "speaker_id": "bob",
+                "display_name": "Bob",
+            },
+        ]
+    )
+    candidate = _SpeechCandidate(
+        audio=np.ones(1600, dtype=np.float32) * 0.1,
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("voxlock:blind_peel",),
+    )
+
+    engine._assign_known_identities([candidate])
+
+    assert candidate.speaker_id is None
+    assert candidate.display_name is None
+    assert candidate.identity_score is None
+    assert candidate.identity_ambiguous is True
+
+
 def test_speech_track_models_report_actual_diarization_embedding() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(diarization_embedding="eres2net_base")
@@ -121,3 +156,22 @@ def test_speech_track_models_report_actual_diarization_embedding() -> None:
         "eres2net_base",
         "voxlock",
     )
+
+
+def test_ambiguous_identity_is_visible_in_track_notes() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig()
+    candidate = _SpeechCandidate(
+        audio=np.ones(1600, dtype=np.float32) * 0.1,
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("voxlock:blind_peel",),
+        identity_ambiguous=True,
+    )
+
+    tracks = decomposer._speech_rendered_tracks([candidate], 1.0, 0.1)
+
+    assert tracks[0].speaker_id is None
+    assert tracks[0].identity_score is None
+    assert "identity withheld: top candidates are too close" in tracks[0].notes
