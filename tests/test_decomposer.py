@@ -507,7 +507,7 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
 
     engine._analyze_candidate = analyze
 
-    residual, candidates, _, covered, fallbacks = (
+    residual, candidates, _, covered, fallbacks, echo_collapse = (
         engine._separate_initial_speakers(
             mixture,
             prototypes={},
@@ -521,7 +521,105 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
     assert all(item.origins == ("sepformer:sepformer_3mix",) for item in candidates)
     assert covered == set()
     assert fallbacks == 0
+    assert echo_collapse is False
     assert float(np.max(np.abs(residual))) < 1e-5
+
+
+def test_sepformer_merges_delayed_echo_masks_when_count_is_unknown() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        max_speakers=8,
+        enable_blind_speaker_separation=True,
+    )
+    engine.sample_rate = 16000
+    engine._engine_config = EngineConfig(auto_download=False)
+    engine._gallery = None
+    engine._gallery_warning = ""
+    engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
+
+    direct = np.sin(np.linspace(0.0, 113.0, 16000)).astype(np.float32)
+    delay = 1600
+    echo = np.zeros_like(direct)
+    echo[delay:] = 0.6 * direct[:-delay]
+    mixture = direct + echo
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=lambda samples: (direct, echo, np.zeros_like(direct)),
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, 1.0, 0.9),),
+            embedding=np.array([1.0, 0.0], dtype=np.float32),
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_candidate = analyze
+
+    residual, candidates, _, _, _, echo_collapse = (
+        engine._separate_initial_speakers(
+            mixture,
+            prototypes={},
+            diarization_cluster_ids=set(),
+            estimated_target=2,
+            next_cluster_id=0,
+        )
+    )
+
+    assert echo_collapse is True
+    assert len(candidates) == 1
+    assert float(np.max(np.abs(residual))) < 1e-4
+
+
+def test_sepformer_keeps_similar_speakers_without_delayed_echo() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        max_speakers=8,
+        enable_blind_speaker_separation=True,
+    )
+    engine.sample_rate = 16000
+    engine._engine_config = EngineConfig(auto_download=False)
+    engine._gallery = None
+    engine._gallery_warning = ""
+    engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
+    first = np.tile(np.array([1.0, 1.0, -1.0, -1.0], dtype=np.float32), 400)
+    second = np.tile(np.array([1.0, -1.0, 1.0, -1.0], dtype=np.float32), 400)
+    mixture = first + second
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=lambda samples: (first, second, np.zeros_like(first)),
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        embedding = (
+            np.array([1.0, 0.0], dtype=np.float32)
+            if float(np.dot(audio, first)) >= float(np.dot(audio, second))
+            else np.array([0.85, 0.5268], dtype=np.float32)
+        )
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, 0.1, 0.9),),
+            embedding=embedding,
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_candidate = analyze
+
+    _, candidates, _, _, _, echo_collapse = (
+        engine._separate_initial_speakers(
+            mixture,
+            prototypes={},
+            diarization_cluster_ids=set(),
+            estimated_target=2,
+            next_cluster_id=0,
+        )
+    )
+
+    assert echo_collapse is False
+    assert len(candidates) == 2
 
 
 def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
@@ -646,6 +744,7 @@ def test_sepformer_fourth_speaker_gates_trailing_voxlock_by_residual_energy(
         3,
         set(),
         0,
+        False,
     )
     engine._recover_speakers_with_sepformer = lambda *args: (
         base_audio.copy() * residual_scale,
