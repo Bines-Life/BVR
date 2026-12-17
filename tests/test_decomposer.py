@@ -846,6 +846,30 @@ def test_windowed_separation_retry_prefers_richer_candidate_set() -> None:
     assert Decomposer._select_richest_windowed_result([]) == ([], 0.0)
 
 
+@pytest.mark.parametrize(
+    "count,silhouette,max_speakers,expected",
+    [
+        (6, 0.23, 8, True),
+        (5, 0.44, 8, True),
+        (7, 0.46, 8, False),
+        (8, 0.38, 8, False),
+        (4, 0.62, 8, False),
+    ],
+)
+def test_short_window_retry_is_limited_to_weak_low_count_results(
+    count: int,
+    silhouette: float,
+    max_speakers: int,
+    expected: bool,
+) -> None:
+    assert (
+        Decomposer._should_retry_short_windows(
+            count, silhouette, max_speakers
+        )
+        is expected
+    )
+
+
 @pytest.mark.parametrize("residual_scale", [0.0, 1.0])
 def test_sepformer_fourth_speaker_gates_trailing_voxlock_by_residual_energy(
     residual_scale: float,

@@ -1831,6 +1831,17 @@ class Decomposer:
             key=lambda item: (len(item[0]), item[1]),
         )
 
+    @staticmethod
+    def _should_retry_short_windows(
+        candidate_count: int,
+        silhouette: float,
+        max_speakers: int,
+    ) -> bool:
+        return (
+            silhouette < 0.5
+            and candidate_count < min(max_speakers, 7)
+        )
+
     def _store_blind_candidate(
         self,
         candidate: _SpeechCandidate,
@@ -2100,9 +2111,10 @@ class Decomposer:
                     windowed_candidates, windowed_silhouette = (
                         self._separate_speakers_in_windows(mixture_scaled)
                     )
-                    if (
-                        len(windowed_candidates) <= 3
-                        and windowed_silhouette < 0.5
+                    if self._should_retry_short_windows(
+                        len(windowed_candidates),
+                        windowed_silhouette,
+                        self.config.max_speakers,
                     ):
                         variants = [
                             (windowed_candidates, windowed_silhouette)
