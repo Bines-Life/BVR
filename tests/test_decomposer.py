@@ -877,6 +877,21 @@ def test_short_window_retry_is_limited_to_weak_low_count_results(
     )
 
 
+@pytest.mark.parametrize(
+    "counts,expected",
+    [
+        ([3, 4, 5, 5], True),
+        ([3, 4, 5, 6], False),
+        ([8], False),
+        ([], False),
+    ],
+)
+def test_dense_overlap_window_only_runs_when_all_scales_remain_small(
+    counts: list[int], expected: bool
+) -> None:
+    assert Decomposer._should_try_dense_overlap_window(counts) is expected
+
+
 @pytest.mark.parametrize("residual_scale", [0.0, 1.0])
 def test_sepformer_fourth_speaker_gates_trailing_voxlock_by_residual_energy(
     residual_scale: float,

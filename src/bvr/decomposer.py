@@ -77,6 +77,9 @@ _WINDOWED_MIN_STEM_RMS_RATIO = 0.01
 _WINDOWED_MIN_CLUSTER_SCORE = 0.5
 _WINDOWED_WEIGHT_POWER = 32.0
 _WINDOWED_RECALL_WEIGHT = 0.8
+_WINDOWED_DENSE_WINDOW_SECONDS = 4.0
+_WINDOWED_DENSE_HOP_SECONDS = 1.0
+_WINDOWED_DENSE_MAX_CANDIDATES = 5
 
 
 @dataclass(frozen=True)
@@ -1855,6 +1858,14 @@ class Decomposer:
             and candidate_count < min(max_speakers, 7)
         )
 
+    @staticmethod
+    def _should_try_dense_overlap_window(
+        candidate_counts: Sequence[int],
+    ) -> bool:
+        return bool(candidate_counts) and max(candidate_counts) <= (
+            _WINDOWED_DENSE_MAX_CANDIDATES
+        )
+
     def _store_blind_candidate(
         self,
         candidate: _SpeechCandidate,
@@ -2148,6 +2159,22 @@ class Decomposer:
                             if short_candidates:
                                 variants.append(
                                     (short_candidates, short_silhouette)
+                                )
+                        if self._should_try_dense_overlap_window(
+                            [len(item[0]) for item in variants]
+                        ):
+                            dense_candidates, dense_silhouette = (
+                                self._separate_speakers_in_windows(
+                                    mixture_scaled,
+                                    window_seconds=(
+                                        _WINDOWED_DENSE_WINDOW_SECONDS
+                                    ),
+                                    hop_seconds=_WINDOWED_DENSE_HOP_SECONDS,
+                                )
+                            )
+                            if dense_candidates:
+                                variants.append(
+                                    (dense_candidates, dense_silhouette)
                                 )
                         windowed_candidates, windowed_silhouette = (
                             self._select_windowed_result(
