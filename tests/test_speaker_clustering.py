@@ -4,6 +4,7 @@ from itertools import permutations
 
 import numpy as np
 import pytest
+from scipy.cluster.vq import ClusterError
 
 import bvr.speaker_clustering as clustering_module
 from bvr.speaker_clustering import (
@@ -113,6 +114,64 @@ def test_spectral_eigengap_mode_keeps_single_speaker_together() -> None:
     assert len(set(result.labels)) == 1
 
 
+def test_spectral_mode_keeps_local_neighbourhood_for_32_embeddings() -> None:
+    rng = np.random.default_rng(42)
+    first = np.array([1.0, 0.0] + [0.0] * 62)
+    second = np.array([0.8, 0.6] + [0.0] * 62)
+    embeddings = np.vstack(
+        [
+            first + rng.normal(scale=0.01, size=(16, 64)),
+            second + rng.normal(scale=0.01, size=(16, 64)),
+        ]
+    ).astype(np.float32)
+    embeddings /= np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+    spectral = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=5,
+        count_mode="spectral",
+        min_eigengap=0.01,
+    )
+    silhouette = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=5,
+        count_mode="silhouette",
+    )
+
+    assert silhouette.num_speakers == 2
+    assert silhouette.silhouette > 0.9
+    assert spectral.num_speakers == 2
+    assert spectral.method.startswith("spectral-eigengap")
+
+
+def test_spectral_mode_falls_back_to_silhouette_without_gap_evidence(
+    monkeypatch,
+) -> None:
+    embeddings, _ = _synthetic_clusters(2)
+    original = clustering_module._spectral_embedding
+
+    def flat_spectrum(matrix, max_speakers, *, neighbors=30):
+        eigenvalues, eigenvectors = original(
+            matrix, max_speakers, neighbors=neighbors
+        )
+        weak = np.linspace(0.001, 0.0001, len(eigenvalues) - 1)
+        return 1.0 - np.concatenate(([0.0], np.cumsum(weak))), eigenvectors
+
+    monkeypatch.setattr(
+        clustering_module, "_spectral_embedding", flat_spectrum
+    )
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=5,
+        count_mode="spectral",
+        min_eigengap=0.02,
+    )
+
+    assert result.num_speakers == 2
+    assert result.method == "complete-linkage+silhouette"
+
+
 def test_spectral_candidates_filter_low_gaps_relative_to_strongest(
     monkeypatch,
 ) -> None:
@@ -147,6 +206,24 @@ def test_spectral_candidates_filter_low_gaps_relative_to_strongest(
     assert 4 in result.candidate_speaker_counts
     assert 2 not in result.candidate_speaker_counts
     assert _partition_accuracy(truth, result.labels) > 0.97
+
+
+def test_spectral_partition_retries_after_empty_kmeans_cluster(
+    monkeypatch,
+) -> None:
+    def fail_kmeans(*args, **kwargs):
+        raise ClusterError("empty cluster")
+
+    monkeypatch.setattr(clustering_module, "kmeans2", fail_kmeans)
+
+    result = clustering_module._spectral_partition(
+        np.eye(4, 3, dtype=np.float64),
+        2,
+        np.zeros((4, 4), dtype=np.float64),
+        np.ones(4, dtype=np.float64),
+    )
+
+    assert result is None
 
 
 def test_known_speaker_count_bypasses_estimation_and_is_bounded() -> None:

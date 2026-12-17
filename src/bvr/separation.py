@@ -42,7 +42,8 @@ class SherpaDiarizer:
         boundary_padding_seconds: float = 0.25,
         speaker_count_mode: str = "adaptive",
         min_speaker_eigengap: float = 0.01,
-        min_cluster_weight_ratio: float = 0.01,
+        min_cluster_weight_ratio: float = 0.03,
+        min_solo_evidence_seconds: float = 1.0,
         max_speakers: int = 8,
         num_threads: int = 2,
         provider: str = "cpu",
@@ -60,6 +61,10 @@ class SherpaDiarizer:
         if not 0.0 <= min_cluster_weight_ratio < 0.5:
             raise ValueError(
                 "min_cluster_weight_ratio must be between 0 and 0.5"
+            )
+        if not 0.0 <= min_solo_evidence_seconds <= 10.0:
+            raise ValueError(
+                "min_solo_evidence_seconds must be between 0 and 10"
             )
         if not 0.0 <= boundary_padding_seconds <= 1.0:
             raise ValueError("boundary_padding_seconds must be between 0 and 1")
@@ -81,6 +86,7 @@ class SherpaDiarizer:
                 max_speakers=max_speakers,
                 min_speaker_eigengap=min_speaker_eigengap,
                 min_cluster_weight_ratio=min_cluster_weight_ratio,
+                min_solo_evidence_seconds=min_solo_evidence_seconds,
                 min_duration_on=min_duration_on,
                 min_duration_off=min_duration_off,
                 boundary_padding_seconds=boundary_padding_seconds,

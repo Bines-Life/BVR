@@ -18,7 +18,6 @@ from .diarization_types import (
     DiarizationSegment,
     pad_diarization_segments,
 )
-from .embedding import l2_normalize
 from .errors import ModelError
 from .speaker_clustering import cluster_speaker_embeddings
 
@@ -29,6 +28,9 @@ class _ChunkSlot:
     slot: int
     spans: tuple[tuple[int, int], ...]
     active_samples: int
+    solo_spans: tuple[tuple[int, int], ...] = ()
+    solo_samples: int = 0
+    overlap_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,13 +85,16 @@ class AdaptivePyannoteDiarizer:
     """Cluster per-chunk speaker-slot embeddings and estimate speaker count.
 
     The local segmentation and slot construction mirror Sherpa's pyannote
-    pipeline, including overlap exclusion and the 20% active-speech filter.
-    The difference is that speaker count and final clustering are chosen by the
-    anonymous silhouette model instead of one fixed cosine threshold.
+    pipeline. Clean solo spans are preferred for voiceprint extraction; a
+    local slot that only occurs during overlap still contributes a lower-weight
+    overlap embedding instead of being discarded. Speaker count and final
+    clustering are chosen by the anonymous silhouette model instead of one
+    fixed cosine threshold.
     """
 
     window_shift_ratio = 0.1
-    min_active_ratio = 0.2
+    overlap_embedding_weight = 0.20
+    min_solo_evidence_seconds = 1.0
 
     def __init__(
         self,
@@ -98,7 +103,8 @@ class AdaptivePyannoteDiarizer:
         *,
         max_speakers: int = 8,
         min_speaker_eigengap: float = 0.01,
-        min_cluster_weight_ratio: float = 0.01,
+        min_cluster_weight_ratio: float = 0.03,
+        min_solo_evidence_seconds: float = 1.0,
         min_duration_on: float = 0.3,
         min_duration_off: float = 0.5,
         boundary_padding_seconds: float = 0.25,
@@ -118,6 +124,8 @@ class AdaptivePyannoteDiarizer:
             raise ValueError("min_speaker_eigengap must be between 0 and 1")
         if not 0.0 <= min_cluster_weight_ratio < 0.5:
             raise ValueError("min_cluster_weight_ratio must be between 0 and 0.5")
+        if not 0.0 <= min_solo_evidence_seconds <= 10.0:
+            raise ValueError("min_solo_evidence_seconds must be between 0 and 10")
         if min_duration_on <= 0 or min_duration_off < 0:
             raise ValueError("Diarization durations must be valid")
         if not 0.0 <= boundary_padding_seconds <= 1.0:
@@ -128,6 +136,7 @@ class AdaptivePyannoteDiarizer:
         self.max_speakers = int(max_speakers)
         self.min_speaker_eigengap = float(min_speaker_eigengap)
         self.min_cluster_weight_ratio = float(min_cluster_weight_ratio)
+        self.min_solo_evidence_seconds = float(min_solo_evidence_seconds)
         self.min_duration_on = float(min_duration_on)
         self.min_duration_off = float(min_duration_off)
         self.boundary_padding_seconds = float(boundary_padding_seconds)
@@ -178,8 +187,8 @@ class AdaptivePyannoteDiarizer:
         self.window_shift = max(
             1, int(self.window_shift_ratio * self.window_size)
         )
-        self.min_active_samples = max(
-            1, int(self.min_active_ratio * self.window_size)
+        self.min_solo_evidence_samples = round(
+            self.min_solo_evidence_seconds * self.sample_rate
         )
         self.powerset_mapping = self._build_powerset_mapping()
         self.embedding_dim = int(self._embedder.dim)
@@ -257,65 +266,88 @@ class AdaptivePyannoteDiarizer:
         assert raw_labels is not None
         return raw_labels
 
+    @staticmethod
+    def _active_spans(
+        active: np.ndarray,
+        *,
+        offset: int,
+        window_size: int,
+        sample_count: int,
+    ) -> tuple[tuple[int, int], ...]:
+        frame_count = len(active)
+        if frame_count == 0:
+            return ()
+        spans: list[tuple[int, int]] = []
+        is_active = False
+        start_frame = 0
+        for frame_index, value in enumerate(active.tolist()):
+            if value and not is_active:
+                is_active = True
+                start_frame = frame_index
+            elif not value and is_active:
+                is_active = False
+                start_sample = max(
+                    0,
+                    int(start_frame / frame_count * window_size) + offset,
+                )
+                end_sample = min(
+                    sample_count,
+                    int(frame_index / frame_count * window_size) + offset,
+                )
+                if end_sample > start_sample:
+                    spans.append((start_sample, end_sample))
+        if is_active:
+            start_sample = max(
+                0,
+                int(start_frame / frame_count * window_size) + offset,
+            )
+            end_sample = min(sample_count, window_size + offset)
+            if end_sample > start_sample:
+                spans.append((start_sample, end_sample))
+        return tuple(spans)
+
     def _build_slots(
-        self, excluded_labels: np.ndarray, sample_count: int
+        self, raw_labels: np.ndarray, sample_count: int
     ) -> list[_ChunkSlot]:
         slots: list[_ChunkSlot] = []
-        for chunk_index, labels in enumerate(excluded_labels):
+        for chunk_index, labels in enumerate(raw_labels):
             frame_count = labels.shape[0]
             if frame_count == 0:
                 continue
             offset = chunk_index * self.window_shift
+            active_counts = labels.sum(axis=1)
             for slot in range(self.local_speaker_slots):
                 active = labels[:, slot]
                 if int(np.sum(active)) < 10:
                     continue
-                spans: list[tuple[int, int]] = []
-                is_active = False
-                start_frame = 0
-                for frame_index, value in enumerate(active.tolist()):
-                    if value and not is_active:
-                        is_active = True
-                        start_frame = frame_index
-                    elif not value and is_active:
-                        is_active = False
-                        start_sample = (
-                            int(start_frame / frame_count * self.window_size)
-                            + offset
-                        )
-                        end_sample = (
-                            int(frame_index / frame_count * self.window_size)
-                            + offset
-                        )
-                        if end_sample > start_sample:
-                            spans.append((start_sample, end_sample))
-                if is_active:
-                    start_sample = (
-                        int(start_frame / frame_count * self.window_size) + offset
-                    )
-                    end_sample = (
-                        int(
-                            (frame_count - 1)
-                            / frame_count
-                            * self.window_size
-                        )
-                        + offset
-                    )
-                    if end_sample > start_sample:
-                        spans.append((start_sample, end_sample))
-                active_samples = sum(
-                    max(0, min(end, sample_count) - start)
-                    for start, end in spans
+                spans = self._active_spans(
+                    active,
+                    offset=offset,
+                    window_size=self.window_size,
+                    sample_count=sample_count,
                 )
-                if spans:
-                    slots.append(
-                        _ChunkSlot(
-                            chunk=chunk_index,
-                            slot=slot,
-                            spans=tuple(spans),
-                            active_samples=active_samples,
-                        )
+                if not spans:
+                    continue
+                solo_active = active & (active_counts == 1)
+                solo_spans = self._active_spans(
+                    solo_active,
+                    offset=offset,
+                    window_size=self.window_size,
+                    sample_count=sample_count,
+                )
+                active_samples = sum(end - start for start, end in spans)
+                solo_samples = sum(end - start for start, end in solo_spans)
+                slots.append(
+                    _ChunkSlot(
+                        chunk=chunk_index,
+                        slot=slot,
+                        spans=spans,
+                        active_samples=active_samples,
+                        solo_spans=solo_spans,
+                        solo_samples=solo_samples,
+                        overlap_only=solo_samples == 0,
                     )
+                )
         return slots
 
     def _embed_slots(
@@ -325,7 +357,8 @@ class AdaptivePyannoteDiarizer:
         sample_count = len(audio)
         for slot in slots:
             stream = self._embedder.create_stream()
-            for start, end in slot.spans:
+            evidence_spans = slot.solo_spans if slot.solo_spans else slot.spans
+            for start, end in evidence_spans:
                 clipped_end = min(end, sample_count)
                 if clipped_end <= start:
                     continue
@@ -335,55 +368,70 @@ class AdaptivePyannoteDiarizer:
             if not self._embedder.is_ready(stream):
                 continue
             vector = np.asarray(self._embedder.compute(stream), dtype=np.float32)
+            norm = (
+                float(np.linalg.norm(vector.astype(np.float64)))
+                if vector.ndim == 1
+                else float("nan")
+            )
             if (
                 vector.shape != (self.embedding_dim,)
                 or not np.all(np.isfinite(vector))
+                or not np.isfinite(norm)
+                or norm <= 1e-12
+                # Reject numerically saturated model outputs rather than
+                # letting an all-max float32 vector distort the clustering.
+                or norm > 1e6
             ):
                 continue
             embedded.append(_EmbeddedSlot(slot=slot, embedding=vector))
         return embedded
 
-    @staticmethod
-    def _assignment_silhouettes(
-        normalized: np.ndarray,
-        assignments: np.ndarray,
-        centroids: np.ndarray,
-    ) -> np.ndarray:
-        count = len(centroids)
-        if count <= 1:
-            return np.full(len(normalized), -2.0, dtype=np.float64)
-        distances = np.clip(1.0 - normalized @ centroids.T, 0.0, 2.0)
-        values = np.zeros(len(normalized), dtype=np.float64)
-        for index, cluster in enumerate(assignments.tolist()):
-            own = float(distances[index, cluster])
-            others = [
-                float(distances[index, other])
-                for other in range(count)
-                if other != cluster
-            ]
-            nearest = min(others)
-            denominator = max(own, nearest)
-            values[index] = (
-                (nearest - own) / denominator if denominator > 1e-12 else 0.0
-            )
-        return values
-
     def _cluster_slots(
         self, embedded: list[_EmbeddedSlot]
     ):
-        vectors = np.stack([item.embedding for item in embedded]).astype(
-            np.float32, copy=False
+        min_solo_samples = getattr(
+            self,
+            "min_solo_evidence_samples",
+            round(self.min_solo_evidence_seconds * self.sample_rate),
         )
-        active = np.asarray(
-            [item.slot.active_samples for item in embedded],
-            dtype=np.float64,
-        )
-        cluster_indices = np.flatnonzero(active >= self.min_active_samples)
-        if len(cluster_indices) < 2:
-            cluster_indices = np.arange(len(vectors))
+        selected_indices: list[int] = []
+        weights: list[float] = []
+        for index, item in enumerate(embedded):
+            slot = item.slot
+            if slot.overlap_only:
+                selected_indices.append(index)
+                weights.append(
+                    max(1, slot.active_samples) * self.overlap_embedding_weight
+                )
+                continue
+            solo_samples = max(1, slot.solo_samples or slot.active_samples)
+            if solo_samples >= min_solo_samples:
+                selected_indices.append(index)
+                weights.append(float(solo_samples))
+        if not selected_indices:
+            # Very short recordings still need a one-speaker fallback. Prefer the
+            # longest solo evidence instead of dropping every slot.
+            best = max(
+                range(len(embedded)),
+                key=lambda index: max(
+                    1,
+                    embedded[index].slot.solo_samples
+                    or embedded[index].slot.active_samples,
+                ),
+            )
+            slot = embedded[best].slot
+            selected_indices.append(best)
+            weights.append(
+                max(1, slot.solo_samples or slot.active_samples)
+                * (self.overlap_embedding_weight if slot.overlap_only else 1.0)
+            )
+
+        vectors = np.stack(
+            [embedded[index].embedding for index in selected_indices]
+        ).astype(np.float32, copy=False)
         clustered = cluster_speaker_embeddings(
-            vectors[cluster_indices],
-            weights=active[cluster_indices],
+            vectors,
+            weights=np.asarray(weights, dtype=np.float64),
             max_speakers=self.max_speakers,
             min_silhouette=0.05,
             count_mode="spectral",
@@ -391,21 +439,14 @@ class AdaptivePyannoteDiarizer:
             min_cluster_weight_ratio=self.min_cluster_weight_ratio,
             complexity_penalty=0.75,
         )
-        normalized = np.stack([l2_normalize(vector) for vector in vectors])
-        centroids = np.stack(clustered.centroids)
-        assignments = np.argmax(normalized @ centroids.T, axis=1).astype(
-            np.int64
-        )
-        assignments[cluster_indices] = np.asarray(
-            clustered.labels, dtype=np.int64
-        )
-        silhouettes = self._assignment_silhouettes(
-            normalized, assignments, centroids
-        )
-        silhouettes[cluster_indices] = np.asarray(
+        assignments = np.full(len(embedded), -1, dtype=np.int64)
+        silhouettes = np.full(len(embedded), -2.0, dtype=np.float64)
+        selected = np.asarray(selected_indices, dtype=np.int64)
+        assignments[selected] = np.asarray(clustered.labels, dtype=np.int64)
+        silhouettes[selected] = np.asarray(
             clustered.point_silhouettes, dtype=np.float64
         )
-        return clustered, assignments, silhouettes, len(cluster_indices)
+        return clustered, assignments, silhouettes, len(selected_indices)
 
     def _finalize_raw_labels(
         self,
@@ -578,9 +619,7 @@ class AdaptivePyannoteDiarizer:
             raw_labels = self._run_segmentation(audio)
             if raw_labels.size == 0:
                 return DiarizationResult(segments=(), num_speakers=0)
-            excluded = raw_labels.copy()
-            excluded[excluded.sum(axis=2) >= 2] = 0
-            slots = self._build_slots(excluded, len(audio))
+            slots = self._build_slots(raw_labels, len(audio))
             embedded = self._embed_slots(audio, slots)
             if not embedded:
                 cluster_by_slot = {
@@ -619,9 +658,17 @@ class AdaptivePyannoteDiarizer:
             clustered, assignments, silhouettes, kept_count = self._cluster_slots(
                 embedded
             )
+            selected_positions = np.flatnonzero(assignments >= 0)
+            selected_embedded = [
+                embedded[int(position)] for position in selected_positions
+            ]
+            selected_assignments = assignments[selected_positions]
+            selected_silhouettes = silhouettes[selected_positions]
             cluster_by_slot = {
                 (item.slot.chunk, item.slot.slot): int(cluster)
-                for item, cluster in zip(embedded, assignments.tolist())
+                for item, cluster in zip(
+                    selected_embedded, selected_assignments.tolist()
+                )
             }
             final_labels = self._finalize_raw_labels(
                 raw_labels,
@@ -630,7 +677,10 @@ class AdaptivePyannoteDiarizer:
                 len(audio),
             )
             segments, order = self._segments_from_labels(
-                final_labels, embedded, assignments, silhouettes
+                final_labels,
+                selected_embedded,
+                selected_assignments,
+                selected_silhouettes,
             )
             padding = pad_diarization_segments(
                 segments,
@@ -646,7 +696,12 @@ class AdaptivePyannoteDiarizer:
                     "chunk_slots": len(slots),
                     "valid_embeddings": len(embedded),
                     "kept_embeddings": kept_count,
-                    "min_active_ratio": self.min_active_ratio,
+                    "solo_embeddings": sum(
+                        not item.slot.overlap_only for item in selected_embedded
+                    ),
+                    "overlap_only_embeddings": sum(
+                        item.slot.overlap_only for item in selected_embedded
+                    ),
                     "num_speakers": len(order),
                 }
             )

@@ -54,6 +54,16 @@ def test_weighted_aggregate_normalizes_and_ignores_zero_weights() -> None:
     assert result[0] > result[1]
 
 
+def test_l2_normalize_does_not_overflow_large_finite_float32_vectors() -> None:
+    vector = np.full(128, 1.0e38, dtype=np.float32)
+
+    result = l2_normalize(vector)
+
+    assert np.all(np.isfinite(result))
+    assert float(np.linalg.norm(result.astype(np.float64))) == pytest.approx(1.0)
+    assert np.allclose(result, 1.0 / np.sqrt(128.0))
+
+
 def test_consistency_detects_two_different_clusters() -> None:
     a = l2_normalize(np.array([1.0, 0.0], dtype=np.float32))
     b = l2_normalize(np.array([0.0, 1.0], dtype=np.float32))

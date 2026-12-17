@@ -63,7 +63,7 @@ from .timeline import (
     TrackKind,
     merge_intervals,
 )
-from .vad import SileroSegmenter
+from .vad import SileroSegmenter, SpeechSegment
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,8 @@ class DecompositionConfig:
     cluster_threshold: float = 0.5
     speaker_count_mode: str = "adaptive"
     min_speaker_eigengap: float = 0.01
-    min_cluster_weight_ratio: float = 0.01
+    min_cluster_weight_ratio: float = 0.03
+    min_solo_evidence_seconds: float = 1.0
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
     diarization_boundary_padding_seconds: float = 0.25
@@ -136,6 +137,10 @@ class DecompositionConfig:
         if not 0.0 <= self.min_cluster_weight_ratio < 0.5:
             raise ValueError(
                 "min_cluster_weight_ratio must be between 0 and 0.5"
+            )
+        if not 0.0 <= self.min_solo_evidence_seconds <= 10.0:
+            raise ValueError(
+                "min_solo_evidence_seconds must be between 0 and 10"
             )
         for name in (
             "cluster_threshold",
@@ -341,6 +346,7 @@ class Decomposer:
                 speaker_count_mode=cfg.speaker_count_mode,
                 min_speaker_eigengap=cfg.min_speaker_eigengap,
                 min_cluster_weight_ratio=cfg.min_cluster_weight_ratio,
+                min_solo_evidence_seconds=cfg.min_solo_evidence_seconds,
                 max_speakers=cfg.max_speakers,
                 min_duration_on=cfg.min_duration_on,
                 min_duration_off=cfg.min_duration_off,
@@ -870,6 +876,91 @@ class Decomposer:
             ),
         )
 
+    def _align_blind_candidate(
+        self,
+        candidate: _SpeechCandidate,
+        prototypes: dict[int, np.ndarray],
+    ) -> tuple[_SpeechCandidate, int | None, bool | None]:
+        """Match and gate a blind candidate against anonymous prototypes.
+
+        Returns the possibly gated candidate, its matched cluster, and whether
+        a confident match was gated successfully (``None`` means no confident
+        cluster match, ``False`` means gating fell back conservatively).
+        """
+        if not prototypes:
+            return candidate, None, None
+        matched = self._match_prototypes(candidate.embedding, prototypes)
+        if matched is None:
+            return candidate, None, None
+        cluster_id, match, _ = matched
+        candidate.cluster_id = cluster_id
+        candidate.cluster_similarity = match.similarity
+        candidate.competitor_similarity = match.competitor_similarity
+        if not self._whole_track_matches(match.similarity):
+            candidate.cluster_id = None
+            candidate.cluster_similarity = None
+            candidate.competitor_similarity = None
+            return candidate, None, None
+        rivals = [
+            vector
+            for item_id, vector in prototypes.items()
+            if item_id != cluster_id
+        ]
+        gated = self._gate_candidate_regions(
+            candidate, prototypes[cluster_id], rivals
+        )
+        minimum_kept = max(
+            self.config.min_speaker_track_seconds,
+            0.55 * candidate.duration,
+        )
+        if gated is not None and gated.duration >= minimum_kept:
+            return gated, cluster_id, True
+        return candidate, cluster_id, False
+
+    def _store_blind_candidate(
+        self,
+        candidate: _SpeechCandidate,
+        candidates: list[_SpeechCandidate],
+        prototypes: dict[int, np.ndarray],
+        diarization_cluster_ids: set[int],
+        next_cluster_id: int,
+    ) -> int:
+        """Merge or append a peeled candidate and update anonymous prototypes."""
+        duplicate = self._duplicate_index(candidate, candidates)
+        if duplicate is None:
+            if candidate.cluster_id is None:
+                candidate.cluster_id = next_cluster_id
+                prototypes[next_cluster_id] = candidate.embedding
+                next_cluster_id += 1
+            candidates.append(candidate)
+            return next_cluster_id
+        existing = candidates[duplicate]
+        if candidate.cluster_id is None:
+            candidate.cluster_id = existing.cluster_id
+        merged = self._merge_candidates(existing, candidate)
+        if (
+            existing.cluster_id is not None
+            and existing.cluster_id not in diarization_cluster_ids
+            and existing.cluster_id in prototypes
+        ):
+            prototypes[existing.cluster_id] = merged.embedding
+        candidates[duplicate] = merged
+        return next_cluster_id
+
+    def _residual_anchor_score(
+        self,
+        normalized_residual: np.ndarray,
+        segment: SpeechSegment,
+    ) -> float:
+        start_sample = segment.start_sample
+        end_sample = segment.end_sample
+        excerpt = normalized_residual[start_sample:end_sample]
+        duration = (end_sample - start_sample) / self.sample_rate
+        return float(
+            np.sqrt(np.mean(np.square(excerpt, dtype=np.float64)))
+            * min(3.0, duration)
+        )
+
     def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> None:
         if self._gallery is None:
             return
@@ -919,22 +1010,24 @@ class Decomposer:
             key=lambda item: (item.duration, item.confidence),
             reverse=True,
         )
-        if self.config.num_speakers > 0:
-            return ranked[: self.config.num_speakers]
-        if estimated_target >= 2:
-            return ranked[: min(estimated_target, self.config.max_speakers)]
         if not ranked:
             return []
+        if self.config.num_speakers > 0:
+            return ranked[: self.config.num_speakers]
+        limit = min(len(ranked), self.config.max_speakers)
+        expected = min(max(estimated_target, 1), limit)
+        selected = list(ranked[:expected])
         strongest = ranked[0]
         minimum_extra = max(
             self.config.min_speaker_track_seconds,
             0.30 * strongest.duration,
         )
-        selected = [strongest]
         selected.extend(
-            item for item in ranked[1:] if item.duration >= minimum_extra
+            item
+            for item in ranked[expected:limit]
+            if item.duration >= minimum_extra
         )
-        return selected[: self.config.max_speakers]
+        return selected[:limit]
 
     def _extract_speech_tracks(
         self, mixture_scaled: np.ndarray
@@ -967,14 +1060,17 @@ class Decomposer:
             if cfg.num_speakers > 0
             else (estimated_target if estimated_target > 0 else cfg.max_speakers),
         )
-        pool_limit = min(cfg.max_speakers + 2, max(target_count + 2, target_count))
+        # Diarization supplies the baseline speaker count, but blind peeling is
+        # also allowed to surface independent speakers that were missing from
+        # the non-overlap diarization evidence.
+        pool_limit = cfg.max_speakers + 2
 
         # Blind peeling proposes the dominant voice first. Before touching the
         # residual, match it to an anonymous diarization prototype and gate
         # inconsistent regions so extraction errors do not cascade.
         if self._extractor is not None and cfg.enable_blind_speaker_discovery:
             attempts = 0
-            max_attempts = min(cfg.max_speakers + 2, 6)
+            max_attempts = min(cfg.max_speakers + 2, 10)
             while attempts < max_attempts and len(candidates) < pool_limit:
                 attempts += 1
                 residual_level = rms_dbfs(residual)
@@ -986,55 +1082,96 @@ class Decomposer:
                 candidate = self._analyze_candidate(proposed, "voxlock:blind_peel")
                 if candidate is None:
                     break
-                if prototypes:
-                    matched = self._match_prototypes(candidate.embedding, prototypes)
-                    if matched is not None:
-                        cluster_id, match, _ = matched
-                        candidate.cluster_id = cluster_id
-                        candidate.cluster_similarity = match.similarity
-                        candidate.competitor_similarity = match.competitor_similarity
-                        if self._whole_track_matches(match.similarity):
-                            rivals = [
-                                vector
-                                for item_id, vector in prototypes.items()
-                                if item_id != cluster_id
-                            ]
-                            gated = self._gate_candidate_regions(
-                                candidate, prototypes[cluster_id], rivals
-                            )
-                            minimum_kept = max(
-                                cfg.min_speaker_track_seconds,
-                                0.55 * candidate.duration,
-                            )
-                            if gated is not None and gated.duration >= minimum_kept:
-                                candidate = gated
-                                covered_clusters.add(cluster_id)
-                            else:
-                                crosstalk_fallbacks += 1
-                        else:
-                            candidate.cluster_id = None
-                            candidate.cluster_similarity = None
-                            candidate.competitor_similarity = None
-                residual = residual - proposed
-                duplicate = self._duplicate_index(candidate, candidates)
-                if duplicate is None:
-                    if candidate.cluster_id is None:
-                        candidate.cluster_id = next_cluster_id
-                        prototypes[next_cluster_id] = candidate.embedding
-                        next_cluster_id += 1
-                    candidates.append(candidate)
-                else:
-                    existing = candidates[duplicate]
-                    if candidate.cluster_id is None:
-                        candidate.cluster_id = existing.cluster_id
-                    merged = self._merge_candidates(existing, candidate)
-                    if (
-                        existing.cluster_id is not None
-                        and existing.cluster_id not in diarization_cluster_ids
-                        and existing.cluster_id in prototypes
-                    ):
-                        prototypes[existing.cluster_id] = merged.embedding
-                    candidates[duplicate] = merged
+                candidate, matched_cluster, gated_ok = self._align_blind_candidate(
+                    candidate, prototypes
+                )
+                if gated_ok is True and matched_cluster is not None:
+                    covered_clusters.add(matched_cluster)
+                elif gated_ok is False:
+                    crosstalk_fallbacks += 1
+                # Only remove speech accepted into this candidate. Subtracting
+                # the raw VoxLock proposal here would also erase regions that
+                # gating identified as other speakers' leakage and prevent
+                # the next blind pass from discovering them.
+                residual = residual - candidate.audio
+                next_cluster_id = self._store_blind_candidate(
+                    candidate,
+                    candidates,
+                    prototypes,
+                    diarization_cluster_ids,
+                    next_cluster_id,
+                )
+
+            # Automatic VoxLock enrollment only picks a loud window near the
+            # beginning of its input. Once the dominant voices are removed,
+            # later or quieter participants can still be present in the
+            # residual even though auto-enrollment no longer produces a valid
+            # candidate. Re-seed extraction from residual VAD anchors across
+            # the entire timeline instead of stopping immediately.
+            tried_anchors: set[int] = set()
+            while attempts < max_attempts and len(candidates) < pool_limit:
+                normalized_residual = normalize_level(
+                    residual,
+                    target_rms_dbfs=self._engine_config.target_rms_dbfs,
+                    peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
+                )
+                vad_segments = self._segmenter.segments(
+                    normalized_residual, self.sample_rate
+                )
+                options = [
+                    segment
+                    for segment in vad_segments
+                    if segment.end_sample > segment.start_sample
+                    and segment.start_sample not in tried_anchors
+                ]
+                if not options:
+                    break
+
+                scored_options = [
+                    (
+                        self._residual_anchor_score(
+                            normalized_residual, segment
+                        ),
+                        segment,
+                    )
+                    for segment in options
+                ]
+                anchor = max(scored_options, key=lambda item: item[0])[1]
+                tried_anchors.add(anchor.start_sample)
+                attempts += 1
+                reference = self._build_reference(
+                    residual,
+                    [
+                        DiarizationSegment(
+                            start=anchor.start_sample / self.sample_rate,
+                            end=anchor.end_sample / self.sample_rate,
+                            speaker=0,
+                        )
+                    ],
+                )
+                if reference is None:
+                    continue
+                proposed = self._extractor.extract(residual, reference=reference)
+                candidate = self._analyze_candidate(
+                    proposed, "voxlock:residual_anchor"
+                )
+                if candidate is None:
+                    continue
+                candidate, matched_cluster, gated_ok = self._align_blind_candidate(
+                    candidate, prototypes
+                )
+                if gated_ok is True and matched_cluster is not None:
+                    covered_clusters.add(matched_cluster)
+                elif gated_ok is False:
+                    crosstalk_fallbacks += 1
+                residual = residual - candidate.audio
+                next_cluster_id = self._store_blind_candidate(
+                    candidate,
+                    candidates,
+                    prototypes,
+                    diarization_cluster_ids,
+                    next_cluster_id,
+                )
 
         # Diarization references are safe only when they come from a speaker's
         # solo intervals. Full-segment references from a continuous overlap are
@@ -1096,7 +1233,7 @@ class Decomposer:
                         crosstalk_fallbacks += 1
                 else:
                     candidate.cluster_id = speaker
-                residual = residual - proposed
+                residual = residual - candidate.audio
                 covered_clusters.add(speaker)
                 duplicate = self._duplicate_index(candidate, candidates)
                 if duplicate is None:

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
-from scipy.cluster.vq import kmeans2
+from scipy.cluster.vq import ClusterError, kmeans2
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.linalg import eigsh
 from scipy.spatial.distance import squareform
@@ -232,7 +232,15 @@ def _spectral_embedding(
     neighbors: int = 30,
 ) -> tuple[np.ndarray, np.ndarray]:
     sample_count = len(matrix)
-    neighbor_count = min(neighbors, max(2, sample_count - 1))
+    # With only 32--50 slot embeddings a fixed 30-neighbour graph is almost
+    # complete and can erase every spectral gap except K=1. Scale the
+    # neighbourhood with the sample count while keeping enough neighbours to
+    # connect each legitimate speaker cluster.
+    neighbor_count = min(
+        neighbors,
+        max(8, sample_count // 6),
+        sample_count - 1,
+    )
     normalized = matrix.astype(np.float64, copy=False)
     neighbor_indices = np.empty(
         (sample_count, neighbor_count), dtype=np.int64
@@ -284,7 +292,10 @@ def _spectral_embedding(
         normalized_affinity,
         k=rank,
         which="LA",
-        tol=1e-4,
+        # Local graphs can have exactly repeated unit eigenvalues (one per
+        # disconnected speaker cluster). A loose Lanczos tolerance can stop
+        # before all multiplicities are resolved and drop a real speaker.
+        tol=1e-10,
         maxiter=max(1000, sample_count * 5),
     )
     order = np.argsort(-eigenvalues)
@@ -312,7 +323,7 @@ def _spectral_partition(
                 seed=seed,
                 missing="raise",
             )
-        except ValueError:
+        except (ClusterError, ValueError):
             raw_labels = None
         if raw_labels is None:
             continue
@@ -352,9 +363,11 @@ def cluster_speaker_embeddings(
     In ``spectral`` mode, a local-scaling k-nearest-neighbor affinity graph
     estimates the count from the largest normalized-Laplacian eigengap. AHC
     and spectral k-means partitions are then compared at that count using
-    weighted silhouette, keeping whichever partition is cleaner. When
-    ``num_speakers`` is positive, model selection is skipped and that count
-    is forced.
+    weighted silhouette, keeping whichever partition is cleaner. When the
+    graph supplies no usable multi-speaker gap, representative evaluation
+    falls back to duration-weighted silhouette selection instead of forcing
+    one speaker. When ``num_speakers`` is positive, model selection is skipped
+    and that count is forced.
     """
     if max_speakers < 1:
         raise ValueError("max_speakers must be positive")
@@ -486,26 +499,6 @@ def cluster_speaker_embeddings(
                 ),
                 reverse=True,
             )[:max_eigengap_candidates]
-            if top_index == 0 or not eligible:
-                partition = _partition(
-                    matrix, distance, weight_vector, tree, 1
-                )
-                assert partition is not None
-                labels, centroids, score, components = partition
-                return SpeakerClusteringResult(
-                    labels=tuple(int(item) for item in labels),
-                    centroids=centroids,
-                    num_speakers=1,
-                    silhouette=score,
-                    selection_score=score,
-                    point_silhouettes=tuple(float(item) for item in components),
-                    candidate_scores=((1, score),),
-                    estimated=True,
-                    method="spectral-eigengap",
-                    eigengap=top_gap,
-                    candidate_speaker_counts=(),
-                )
-
             best_choice: tuple[
                 float,
                 int,
@@ -515,7 +508,9 @@ def cluster_speaker_embeddings(
                 float,
                 tuple[tuple[str, float], ...],
             ] | None = None
-            for gap_value, candidate_count in eligible:
+            for gap_value, candidate_count in (
+                eligible if top_index != 0 else ()
+            ):
                 alternatives: dict[
                     str, tuple[np.ndarray, float, np.ndarray]
                 ] = {}

@@ -22,8 +22,8 @@ project/
 
 ## 能做什么
 
-- 默认使用无参考 `adaptive` 聚类与 ERes2Net-Base 槽位嵌入：按 pyannote 的 10 秒窗口/1 秒步长排除重叠后，把每个本地说话人槽位的干净语音拼接提取声纹；过滤语音占比低于 20% 的槽位后，用局部缩放 kNN 图的谱特征值间隔取前 3 个候选人数（要求间隔不低于绝对门槛 0.01 且不低于最大间隔的 15%），再在 AHC 与谱聚类划分之间按轮廓质量择优。短音频或嵌入不足时回退到加权轮廓选择，`--num-speakers` 可直接给定人数，`--speaker-count-mode threshold` 保留旧的固定阈值模式。
-- 使用独白日志生成匿名声纹簇原型，再与 VoxLock 候选校验：只对整轨相似度过低的定向提取记不一致；盲剥离保留完整输出用于连续残差剥离，按估计人数和轨道长度去除弱碎片，并用保守的区块门控修剪最终轨道的低一致性串音。
+- 默认使用无参考 `adaptive` 聚类与 ERes2Net-Base 槽位嵌入：按 pyannote 的 10 秒窗口/1 秒步长提取本地槽位，优先用独白区间拼接声纹；有独白的槽位至少积累 1 秒有效证据才参与质心与人数选择，较短槽位不再单独制造碎片簇，极短录音仍回退到最长槽位并输出单人。只在重叠中出现的槽位使用重叠声纹，按重叠时长乘 0.20 加权；最小簇权重默认为 3%。局部缩放 kNN 图的邻居数随样本量缩放（默认最多 30、至少 8、约为槽位数的 1/6），谱特征值间隔取前 3 个候选人数（要求间隔不低于绝对门槛 0.01 且不低于最大间隔的 15%），再在 AHC 与谱聚类划分之间按轮廓质量择优；缺少合格谱间隔时回退到加权轮廓选择。`--num-speakers` 可直接给定人数，`--speaker-count-mode threshold` 保留旧的固定阈值模式。
+- 使用独白日志生成匿名声纹簇原型，再与 VoxLock 候选校验：只对整轨相似度过低的定向提取记不一致；盲剥离从残差扣除最终接受的候选音频，使门控剔除的串音区仍可供后续说话人发现。自动 enroll 不再产生候选时，会在当前残差的整条时间线上按 VAD 能量选取未尝试锚点继续定向提取，覆盖 `voxlock:residual_anchor`。同时以估计人数作为保留基线，并保留达到最长轨 30% 的额外强独立候选；再用保守的区块门控修剪最终轨道的低一致性串音。该策略优先提升重叠召回和分轨质量，重复候选筛选仍是后续优化项。
 - 使用 pyannote 分段与 CAM++/ERes2Net-Base 聚类建立说话人日志，并默认向相邻空白扩展最多 0.25 秒说话人边界，减少词首词尾漏检；已有重叠和其他说话人的时间不会被覆盖。声纹库只负责给已分出的匿名轨附加姓名，不参与核心拆分。
 - 使用 VoxLock 做目标说话人提取；已知参考声音时直接按声纹提取，也支持从混合音频中连续提取并相减，从而拆开没有停顿的重叠说话人。
 - 使用 Spleeter 2-stem 分离全混音伴奏与残余歌声，并使用 AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
@@ -94,9 +94,9 @@ bvr decompose input.wav --out project/ --overwrite --json
 轨道输出规则：
 
 - `speech.*.wav`：VoxLock 目标说话人提取轨；非重叠且未启用提取时会回退为原音区域切片。
-- 默认 `adaptive` 模式按 `max_speakers=8` 运行：谱间隔先筛出最多 3 个候选人数，AHC 与谱聚类分别在各候选下生成划分，再按原嵌入空间的时长加权轮廓系数选择最终簇与人数。盲剥离沿用完整 VoxLock 输出扣除残差以保持连续剥离；区块门控仅在目标相似度过 `extraction_consistency_threshold` 且与竞争原型间隔过 `extraction_consistency_margin` 的片段上保留音频，如果会剔除超过 45% 的候选或没有任何片段达标，则保守回退为不修剪并记录 fallback。
+- 默认 `adaptive` 模式按 `max_speakers=8` 运行：谱间隔先筛出最多 3 个候选人数，AHC 与谱聚类分别在各候选下生成划分，再按原嵌入空间的时长加权轮廓系数选择最终簇与人数；没有合格谱间隔时由加权轮廓选择人数。盲剥离最多运行 `min(max_speakers + 2, 10)` 次，估计人数作为保留基线，额外盲剥离候选达到最长轨 30% 时仍可保留，最终不超过 `max_speakers`。盲剥离从残差仅扣除最终接受的候选音频，保留串音门控剔除的其他声源供后续提取；区块门控仅在目标相似度过 `extraction_consistency_threshold` 且与竞争原型间隔过 `extraction_consistency_margin` 的片段上保留音频，如果会剔除超过 45% 的候选或没有任何片段达标，则保守回退为不修剪并记录 fallback。
 - 日志后处理只把说话人片段扩展到紧邻、未被原始片段占用的时间；两个说话人面向同一短空隙时都可能进入该空隙，因此保留重叠说话的可能性。可用 `--diarization-boundary-padding 0` 恢复 v0.5 的原始边界。
-- `bvr diarize meeting.wav --json` 在 `adaptive` 模式输出 `clustering` 诊断：`num_speakers`、被选划分的 `silhouette`、`eigengap`、`candidate_speaker_counts`、`method`（`spectral-eigengap+ahc` 或 `spectral-eigengap+spectral`）、AHC/谱划分的 `alternative_scores`、有效槽位嵌入数、满足 20% 活跃度的嵌入数，以及输入区块/槽位数量。每个片段的 `confidence` 是所属划分的点轮廓系数（`-1` 到 `1`；`-2` 表示单簇或嵌入不可用），不是身份概率。`threshold` 模式保留 Sherpa 原生的 silhouette 均值。
+- `bvr diarize meeting.wav --json` 在 `adaptive` 模式输出 `clustering` 诊断：`num_speakers`、被选划分的 `silhouette`、`eigengap`、`candidate_speaker_counts`、`method`（`spectral-eigengap+ahc`、`spectral-eigengap+spectral`，缺间隔证据时为 AHC 轮廓法）、AHC/谱划分的 `alternative_scores`、有效槽位嵌入数、`solo_embeddings`、`overlap_only_embeddings`，以及输入区块/槽位数量。每个片段的 `confidence` 是所属划分的点轮廓系数（`-1` 到 `1`；`-2` 表示单簇或嵌入不可用），不是身份概率。`threshold` 模式保留 Sherpa 原生的 silhouette 均值。
 - 语音轨 `notes` 会记录去重后的 `speaker_cluster`、可用的 `cluster_similarity`/`competitor_similarity`，以及区块修剪的 `crosstalk_gated_seconds`。定向提取与原型的整体相似度过低时记录 `extraction_cluster_mismatch:N`；区块门控不足以安全修剪时记录 `crosstalk_gate_fallbacks:N`。
 - `background.wav`：始终保留去除已提取人声后的残差混合，避免未分类声音丢失。
 - `music.wav`：有音乐区域时，使用全混音 Spleeter 伴奏 stem 按音乐/歌声时间遮罩。
