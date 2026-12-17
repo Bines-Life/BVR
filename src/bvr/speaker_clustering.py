@@ -23,6 +23,7 @@ from .embedding import l2_normalize
 SPEAKER_COUNT_MODES = ("adaptive", "threshold")
 CLUSTERING_COUNT_MODES = ("silhouette", "spectral")
 _CONSTRAINED_AGGLOMERATIVE_MAX_SAMPLES = 300
+_SPECTRAL_LOWER_COUNT_OVERRIDE_MARGIN = 0.12
 
 
 @dataclass(frozen=True)
@@ -501,18 +502,17 @@ def cluster_speaker_embeddings(
                 ),
                 reverse=True,
             )[:max_eigengap_candidates]
-            best_choice: tuple[
+            eligible_counts = {count for _, count in eligible}
+
+            def evaluate_count(
+                candidate_count: int,
+            ) -> tuple[
+                np.ndarray,
                 float,
-                int,
+                np.ndarray,
                 str,
-                np.ndarray,
-                np.ndarray,
-                float,
                 tuple[tuple[str, float], ...],
-            ] | None = None
-            for gap_value, candidate_count in (
-                eligible if top_index != 0 else ()
-            ):
+            ] | None:
                 alternatives: dict[
                     str, tuple[np.ndarray, float, np.ndarray]
                 ] = {}
@@ -558,7 +558,7 @@ def cluster_speaker_embeddings(
                             spectral_components,
                         )
                 if not alternatives:
-                    continue
+                    return None
                 alternatives_list = sorted(
                     alternatives.items(), key=lambda item: item[1][1]
                 )
@@ -574,6 +574,36 @@ def cluster_speaker_embeddings(
                     (name, float(values[1]))
                     for name, values in alternatives_list
                 )
+                return (
+                    partition_labels,
+                    float(partition_score),
+                    partition_components,
+                    method_name,
+                    alternative_scores,
+                )
+
+            best_choice: tuple[
+                float,
+                int,
+                str,
+                np.ndarray,
+                np.ndarray,
+                float,
+                tuple[tuple[str, float], ...],
+            ] | None = None
+            for gap_value, candidate_count in (
+                eligible if top_index != 0 else ()
+            ):
+                evaluated = evaluate_count(candidate_count)
+                if evaluated is None:
+                    continue
+                (
+                    partition_labels,
+                    partition_score,
+                    partition_components,
+                    method_name,
+                    alternative_scores,
+                ) = evaluated
                 if best_choice is None or partition_score > best_choice[0] + 1e-9:
                     best_choice = (
                         partition_score,
@@ -594,6 +624,56 @@ def cluster_speaker_embeddings(
                     selected_gap,
                     best_alternatives,
                 ) = best_choice
+                candidate_counts = set(eligible_counts)
+                if best_score >= min_silhouette and best_count > 2:
+                    # Local-scaling spectral gaps can over-split one dense,
+                    # acoustically drifting speaker cluster while skipping a
+                    # compact lower-count split. Compare only skipped counts
+                    # and require a substantial silhouette advantage so strong
+                    # multi-speaker gap evidence remains authoritative.
+                    override = None
+                    for candidate_count in range(2, best_count):
+                        if candidate_count in eligible_counts:
+                            continue
+                        evaluated = evaluate_count(candidate_count)
+                        if evaluated is None:
+                            continue
+                        (
+                            partition_labels,
+                            partition_score,
+                            partition_components,
+                            method_name,
+                            alternative_scores,
+                        ) = evaluated
+                        if (
+                            partition_score
+                            < best_score
+                            + _SPECTRAL_LOWER_COUNT_OVERRIDE_MARGIN
+                            - 1e-9
+                        ):
+                            continue
+                        if override is None or partition_score > override[0] + 1e-9:
+                            override = (
+                                partition_score,
+                                candidate_count,
+                                method_name,
+                                partition_labels,
+                                partition_components,
+                                float(gaps[candidate_count - 1]),
+                                alternative_scores,
+                            )
+                    if override is not None:
+                        (
+                            best_score,
+                            best_count,
+                            best_name,
+                            best_labels,
+                            best_components,
+                            selected_gap,
+                            best_alternatives,
+                        ) = override
+                        best_name = f"{best_name}-lower-count-override"
+                        candidate_counts.add(best_count)
                 if best_score < min_silhouette:
                     labels = np.zeros(sample_count, dtype=np.int64)
                     centroids = _centroids(
@@ -617,7 +697,7 @@ def cluster_speaker_embeddings(
                         eigengap=selected_gap,
                         alternative_scores=best_alternatives,
                         candidate_speaker_counts=tuple(
-                            sorted(count for _, count in eligible)
+                            sorted(candidate_counts)
                         ),
                     )
                 labels = _remap_labels(best_labels)
@@ -639,7 +719,7 @@ def cluster_speaker_embeddings(
                     eigengap=selected_gap,
                     alternative_scores=best_alternatives,
                     candidate_speaker_counts=tuple(
-                        sorted(count for _, count in eligible)
+                        sorted(candidate_counts)
                     ),
                 )
 

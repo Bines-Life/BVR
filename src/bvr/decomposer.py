@@ -88,6 +88,7 @@ _WINDOWED_MIN_REPLACEMENT_SILHOUETTE = 0.10
 _WINDOWED_DENSE_WINDOW_SECONDS = 4.0
 _WINDOWED_DENSE_HOP_SECONDS = 1.0
 _WINDOWED_DENSE_MAX_CANDIDATES = 5
+_LONG_TWO_SPEAKER_DIARIZATION_MIN_SECONDS = 24.0
 _MUSIC_FIRST_VOCAL_WINDOW_SECONDS = 0.10
 _MUSIC_FIRST_VOCAL_HOP_SECONDS = 0.05
 _MUSIC_FIRST_VOCAL_MIN_DBFS = -42.0
@@ -1474,6 +1475,8 @@ class Decomposer:
             num_speakers=diarization.num_speakers,
             cluster_centroids=diarization.cluster_centroids,
             clustering=diarization.clustering,
+            reliable_segments=diarization.reliable_segments,
+            raw_segments=diarization.raw_segments,
         )
 
     @staticmethod
@@ -3181,16 +3184,6 @@ class Decomposer:
             else None
         )
         diarization = self._extraction_diarization(diarization)
-        prototypes = (
-            self._diarization_prototypes(mixture_scaled, diarization)
-            if diarization is not None
-            else {}
-        )
-        diarization_cluster_ids = set(prototypes)
-        next_cluster_id = max(prototypes, default=-1) + 1
-        covered_clusters: set[int] = set()
-        mismatch_rejections = 0
-        crosstalk_fallbacks = 0
         estimated_target = (
             int(diarization.num_speakers) if diarization is not None else 0
         )
@@ -3200,15 +3193,50 @@ class Decomposer:
             if cfg.num_speakers > 0
             else (estimated_target if estimated_target > 0 else cfg.max_speakers),
         )
+        long_unknown_two_speaker = (
+            diarization is not None
+            and self._extractor is not None
+            and cfg.num_speakers == -1
+            and not cfg.continuous_sepformer_stems
+            and estimated_target == 2
+            and target_count == 2
+            and len(mixture_scaled)
+            >= round(_LONG_TWO_SPEAKER_DIARIZATION_MIN_SECONDS * self.sample_rate)
+        )
+        reference_diarization = diarization
+        if long_unknown_two_speaker and diarization is not None:
+            raw_speakers = {
+                segment.speaker for segment in diarization.raw_segments
+            }
+            if len(raw_speakers) >= target_count:
+                reference_diarization = replace(
+                    diarization,
+                    segments=diarization.raw_segments,
+                )
+        prototypes = (
+            self._diarization_prototypes(
+                mixture_scaled, reference_diarization
+            )
+            if reference_diarization is not None
+            else {}
+        )
+        diarization_cluster_ids = set(prototypes)
+        next_cluster_id = max(prototypes, default=-1) + 1
+        covered_clusters: set[int] = set()
+        mismatch_rejections = 0
+        crosstalk_fallbacks = 0
+        prefer_diarization_extraction = (
+            long_unknown_two_speaker and len(prototypes) >= target_count
+        )
         # Diarization supplies the baseline speaker count, but blind peeling is
         # also allowed to surface independent speakers that were missing from
         # the non-overlap diarization evidence.
         pool_limit = cfg.max_speakers + 2
 
-        allow_voxlock_residual = True
+        allow_voxlock_residual = not prefer_diarization_extraction
         frontend_candidates: list[_SpeechCandidate] = []
         blind_separator = getattr(self, "_blind_separator", None)
-        if blind_separator is not None:
+        if blind_separator is not None and not prefer_diarization_extraction:
             try:
                 (
                     residual,
@@ -3516,11 +3544,12 @@ class Decomposer:
             self._extractor is not None
             and diarization is not None
             and len(candidates) < target_count
-            and allow_voxlock_residual
+            and (allow_voxlock_residual or prefer_diarization_extraction)
         ):
-            all_segments = list(diarization.segments)
+            assert reference_diarization is not None
+            all_segments = list(reference_diarization.segments)
             for speaker, segments in sorted(
-                diarization.by_speaker().items(),
+                reference_diarization.by_speaker().items(),
                 key=lambda item: min(seg.start for seg in item[1]),
             ):
                 if len(candidates) >= target_count:

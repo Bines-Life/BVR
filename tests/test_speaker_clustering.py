@@ -237,6 +237,46 @@ def test_spectral_candidates_filter_low_gaps_relative_to_strongest(
     assert _partition_accuracy(truth, result.labels) > 0.97
 
 
+def test_spectral_mode_overrides_over_split_with_stronger_lower_count(
+    monkeypatch,
+) -> None:
+    embeddings, truth = _synthetic_clusters(4)
+    original = clustering_module._spectral_embedding
+
+    def over_split_spectrum(matrix, max_speakers, *, neighbors=30):
+        _, eigenvectors = original(
+            matrix, max_speakers, neighbors=neighbors
+        )
+        gaps = np.array(
+            [0.001, 0.001, 0.001, 0.001, 0.001, 0.200, 0.001, 0.150],
+            dtype=np.float64,
+        )[:max_speakers]
+        eigenvalues = np.concatenate(([1.0], 1.0 - np.cumsum(gaps)))
+        return eigenvalues, eigenvectors
+
+    monkeypatch.setattr(
+        clustering_module, "_spectral_embedding", over_split_spectrum
+    )
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=8,
+        count_mode="spectral",
+        min_eigengap=0.01,
+        min_cluster_weight_ratio=0.03,
+        max_eigengap_candidates=2,
+    )
+
+    assert result.num_speakers == 4
+    assert result.method == (
+        "spectral-eigengap+ahc-lower-count-override"
+    )
+    assert result.silhouette > 0.7
+    assert result.eigengap == pytest.approx(0.001)
+    assert result.candidate_speaker_counts == (4, 6, 8)
+    assert _partition_accuracy(truth, result.labels) > 0.97
+
+
 def test_spectral_partition_retries_after_empty_kmeans_cluster(
     monkeypatch,
 ) -> None:

@@ -152,6 +152,23 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 
 这段真实视频中的两位说话人只有交替发话，speech clips 之间没有时间交集（实际相邻片段也留有间隔），因此它证明的是音乐背景下交替说话的话轮分组、演唱隔离和背景残差闭环，**不能证明同时重叠说话人的分离成功**。同时重叠的验收仍需使用第 1、2 节及下方 LibriSpeech 重叠集按 0/20/50/100% 重叠率分层测试。
 
+### 真实中文长音频的未知人数恢复与日志定向路由（2026-12-17）
+
+对用户提供的 72.169 秒、48 kHz 单声道 AAC 录音运行默认未知人数 `bvr decompose --offline`。修复前，局部缩放谱间隔把 75 个可靠槽位簇分成 7 人（`silhouette=0.5748`），而同一批槽位的完整链接 AHC 在 K=2 时达到 `0.7711`；随后默认 SepFormer 长音频路由输出 4 条串音明显的轨。现在，当谱候选选出大于 2 人时，会补评被谱间隔筛选跳过的更少人数；只有簇权重平衡、加权轮廓至少领先 0.12 且达到 `min_silhouette` 才允许覆盖。该录音最终由 `spectral-eigengap+ahc-lower-count-override` 选择 K=2，`silhouette=0.771148`，`candidate_speaker_counts=[2, 4, 6, 7]`。缓存中的 AMI、NOTSOFAR、ICSI 样例预测人数均未被改变；最接近阈值的 `MTG_32185` 保持 K=6，与 K=2 的轮廓差为 0.0947，未触发 0.12 门槛。
+
+该录音还采用长音频未知两人路由：至少 24 秒、未知人数、非连续 SepFormer 模式、日志估计 2 人且形成两个原型时，用未做边界 padding 的 `raw_segments` 建立原型并直接调用 VoxLock，跳过 SepFormer、窗口分离和盲剥离。最终 `models` 只有 `pyannote-segmentation-3.0`、`eres2net_base` 和 `voxlock`；短音频、显式人数与 `--continuous-sepformer-stems` 保持原路由。
+
+| 项目 | 最终结果 |
+| --- | --- |
+| 语音轨 | 2 条，`diarization:0+voxlock`、`diarization:1+voxlock` |
+| `speech.speaker_01` | 6.056 秒活动，首个 clip 从 166 ms 开始，恢复起始短回复 |
+| `speech.speaker_02` | 47.691 秒活动，保留主要话轮与片尾平台提示语音 |
+| 真实日志重叠区 | clip 重叠 46.662–47.458 秒；46.4–47.8 秒窗内两轨波形相关 0.029，最小二乘投影系数 0.95 / 0.93，解释该窗混合能量 99.82% |
+| 重建闭环 | `Σ speech + background` 相对 RMS 误差 **0.383%**，相关系数 0.999994，误差 RMS -73.14 dBFS |
+| 背景残差 | RMS **-42.01 dBFS**，仍记录 `possible_unresolved_speech_in_background` |
+
+该录音没有干净参考分轨，因此不能给出 SI-SDRi 或串音 dB 真值；上述波形相关、混合投影与重建误差只验证两条定向轨具备不同波形并参与混合重建，不能证明绝对无串音。背景语音告警也表明常规 VoxLock 路径对重叠段与弱短语音仍有残余分离误差，需要后续以带参考的重叠数据继续验证。
+
 ### Libri2Mix 16k test-clean `min`：50 / 3000 条
 
 从公开 3000 条 test-clean `min` 混合中按排序后文件名等间隔抽取 50 条，关闭音乐/环境轨，只评估 VoxLock 说话人提取。
