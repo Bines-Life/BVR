@@ -652,6 +652,59 @@ def test_sepformer_keeps_similar_speakers_without_delayed_echo() -> None:
     assert len(candidates) == 2
 
 
+def test_sepformer_does_not_expand_single_speaker_estimate_without_strong_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        max_speakers=8,
+        enable_blind_speaker_separation=True,
+    )
+    engine.sample_rate = 16000
+    engine._engine_config = EngineConfig(auto_download=False)
+    engine._gallery = None
+    engine._gallery_warning = ""
+    engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
+    rng = np.random.default_rng(20261217)
+    stems = tuple(
+        rng.normal(size=16000).astype(np.float32) for _ in range(3)
+    )
+    mixture = stems[0] + stems[1] + stems[2]
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=lambda samples: stems,
+    )
+    monkeypatch.setattr(
+        Decomposer,
+        "_lagged_waveform_correlation",
+        classmethod(lambda cls, first, second, sample_rate: 0.0),
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, 1.0, 0.9),),
+            embedding=np.array([1.0, 0.0], dtype=np.float32),
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_candidate = analyze
+
+    _, candidates, _, _, _, echo_collapse = (
+        engine._separate_initial_speakers(
+            mixture,
+            prototypes={},
+            diarization_cluster_ids=set(),
+            estimated_target=1,
+            next_cluster_id=0,
+        )
+    )
+
+    assert echo_collapse is False
+    assert len(candidates) == 1
+
+
 def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(continuous_sepformer_stems=True)
@@ -826,6 +879,16 @@ def test_windowed_sepformer_clusters_and_stitches_across_chunks() -> None:
             },
             True,
         ),
+        (
+            {
+                "full_count": 3,
+                "windowed_count": 4,
+                "diarization_count": 1,
+                "residual_ratio": 0.2,
+                "windowed_silhouette": 0.0,
+            },
+            False,
+        ),
     ],
 )
 def test_windowed_separation_selection_policy(
@@ -862,6 +925,15 @@ def test_windowed_multiscale_selection_balances_recall_and_silhouette() -> None:
     assert len(clear) == 1
     assert clear_silhouette == 0.9
     assert Decomposer._select_windowed_result([], max_speakers=8) == ([], 0.0)
+    weak_extra, weak_silhouette = Decomposer._select_windowed_result(
+        [
+            ([candidate()], 0.35),
+            ([candidate(), candidate(), candidate()], 0.0),
+        ],
+        max_speakers=8,
+    )
+    assert len(weak_extra) == 1
+    assert weak_silhouette == 0.35
 
 
 @pytest.mark.parametrize(

@@ -173,6 +173,34 @@ def test_spectral_mode_falls_back_to_silhouette_without_gap_evidence(
     assert result.method == "complete-linkage+silhouette"
 
 
+def test_spectral_mode_rejects_weak_multispeaker_partition(
+    monkeypatch,
+) -> None:
+    embeddings, _ = _synthetic_clusters(2)
+    original = clustering_module._weighted_silhouette
+
+    def weak_multispeaker(distance, labels, weights):
+        score, components = original(distance, labels, weights)
+        if len(set(np.asarray(labels).tolist())) > 1:
+            return 0.04, components
+        return score, components
+
+    monkeypatch.setattr(
+        clustering_module, "_weighted_silhouette", weak_multispeaker
+    )
+
+    result = cluster_speaker_embeddings(
+        embeddings,
+        max_speakers=5,
+        count_mode="spectral",
+        min_silhouette=0.10,
+    )
+
+    assert result.num_speakers == 1
+    assert result.labels == (0,) * len(embeddings)
+    assert result.method == "spectral-eigengap+single-speaker-fallback"
+
+
 def test_spectral_candidates_filter_low_gaps_relative_to_strongest(
     monkeypatch,
 ) -> None:

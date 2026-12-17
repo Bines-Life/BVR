@@ -594,6 +594,32 @@ def cluster_speaker_embeddings(
                     selected_gap,
                     best_alternatives,
                 ) = best_choice
+                if best_score < min_silhouette:
+                    labels = np.zeros(sample_count, dtype=np.int64)
+                    centroids = _centroids(
+                        matrix, labels, weight_vector, 1
+                    )
+                    return SpeakerClusteringResult(
+                        labels=tuple(int(item) for item in labels),
+                        centroids=centroids,
+                        num_speakers=1,
+                        silhouette=0.0,
+                        selection_score=0.0,
+                        point_silhouettes=tuple(
+                            -2.0 for _ in range(sample_count)
+                        ),
+                        candidate_scores=((best_count, best_score),),
+                        estimated=True,
+                        method=(
+                            "spectral-eigengap+"
+                            "single-speaker-fallback"
+                        ),
+                        eigengap=selected_gap,
+                        alternative_scores=best_alternatives,
+                        candidate_speaker_counts=tuple(
+                            sorted(count for _, count in eligible)
+                        ),
+                    )
                 labels = _remap_labels(best_labels)
                 centroids = _centroids(
                     matrix, labels, weight_vector, best_count

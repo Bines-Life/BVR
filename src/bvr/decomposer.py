@@ -83,6 +83,7 @@ _WINDOWED_MIN_STEM_RMS_RATIO = 0.01
 _WINDOWED_MIN_CLUSTER_SCORE = 0.5
 _WINDOWED_WEIGHT_POWER = 32.0
 _WINDOWED_RECALL_WEIGHT = 0.8
+_WINDOWED_MIN_REPLACEMENT_SILHOUETTE = 0.10
 _WINDOWED_DENSE_WINDOW_SECONDS = 4.0
 _WINDOWED_DENSE_HOP_SECONDS = 1.0
 _WINDOWED_DENSE_MAX_CANDIDATES = 5
@@ -2076,9 +2077,13 @@ class Decomposer:
         elif active_count == 3:
             if (
                 base_count <= 1
-                or correlation_balance >= 0.75
-                or max_pair_similarity < 0.80
+                and correlation_balance >= 0.75
+                and max_pair_similarity < 0.80
             ):
+                desired = 3
+            elif base_count <= 1:
+                desired = 1
+            elif correlation_balance >= 0.75 or max_pair_similarity < 0.80:
                 desired = 3
             else:
                 desired = min(2, base_count)
@@ -2455,7 +2460,10 @@ class Decomposer:
         if residual_ratio <= 0.12:
             return False
         if windowed_count > full_count:
-            return True
+            return (
+                windowed_silhouette
+                >= _WINDOWED_MIN_REPLACEMENT_SILHOUETTE
+            )
         return windowed_silhouette >= 0.65
 
     @staticmethod
@@ -2473,8 +2481,19 @@ class Decomposer:
         ) -> tuple[float, float, int]:
             count = len(item[0])
             silhouette = item[1]
+            recall_evidence = min(
+                1.0,
+                max(
+                    0.0,
+                    silhouette / _WINDOWED_MIN_REPLACEMENT_SILHOUETTE,
+                ),
+            )
             return (
-                silhouette + _WINDOWED_RECALL_WEIGHT * count / denominator,
+                silhouette
+                + _WINDOWED_RECALL_WEIGHT
+                * count
+                / denominator
+                * recall_evidence,
                 silhouette,
                 count,
             )
