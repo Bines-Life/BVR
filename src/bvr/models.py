@@ -192,6 +192,42 @@ VOXLOCK_ARCHIVE = ArchiveAsset(
     ),
 )
 
+_SEPFORMER_BASE_URL = (
+    "https://huggingface.co/speechbrain/sepformer-libri3mix/resolve/main"
+)
+SEPFORMER_HYPERPARAMS = ModelAsset(
+    key="sepformer_libri3mix_hyperparams",
+    filename="sepformer_libri3mix/hyperparams.yaml",
+    url=f"{_SEPFORMER_BASE_URL}/hyperparams.yaml",
+    sha256="4f0ae05600c66d7f8cf1269f54fd32dad576d4d473ad7169ef6ab26190658233",
+    size=1_473,
+    license="Apache-2.0",
+)
+SEPFORMER_ENCODER = ModelAsset(
+    key="sepformer_libri3mix_encoder",
+    filename="sepformer_libri3mix/encoder.ckpt",
+    url=f"{_SEPFORMER_BASE_URL}/encoder.ckpt",
+    sha256="e949e80c1a96965b723460209bb155eac1fdb2f6d2cf4e7b3e1d3152716f38d0",
+    size=17_272,
+    license="Apache-2.0",
+)
+SEPFORMER_DECODER = ModelAsset(
+    key="sepformer_libri3mix_decoder",
+    filename="sepformer_libri3mix/decoder.ckpt",
+    url=f"{_SEPFORMER_BASE_URL}/decoder.ckpt",
+    sha256="9afdda4e4ecb9eefb5d49329193c7a9215ae7443aab206f2fe4eb0f50988ca53",
+    size=17_272,
+    license="Apache-2.0",
+)
+SEPFORMER_MASKNET = ModelAsset(
+    key="sepformer_libri3mix_masknet",
+    filename="sepformer_libri3mix/masknet.ckpt",
+    url=f"{_SEPFORMER_BASE_URL}/masknet.ckpt",
+    sha256="416af7b09d912c486261dd824788dd92d3b21373c8ec4d029209792522f4dbcb",
+    size=113_375_814,
+    license="Apache-2.0",
+)
+
 _SPLEETER_PREFIX = "sherpa-onnx-spleeter-2stems-int8"
 SPLEETER_VOCALS_MODEL = ModelAsset(
     key="spleeter_vocals",
@@ -237,6 +273,10 @@ MODEL_ASSETS = (
     PYANNOTE_SEGMENTATION_MODEL,
     VOXLOCK_ENROLL_MODEL,
     VOXLOCK_CHUNK_MODEL,
+    SEPFORMER_HYPERPARAMS,
+    SEPFORMER_ENCODER,
+    SEPFORMER_DECODER,
+    SEPFORMER_MASKNET,
     SPLEETER_VOCALS_MODEL,
     SPLEETER_ACCOMPANIMENT_MODEL,
 )
@@ -256,6 +296,7 @@ class ModelPaths:
     spleeter_accompaniment: Path | None = None
     eres2net_base: Path | None = None
     wespeaker_en_r34_lm: Path | None = None
+    sepformer_libri3mix: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:
@@ -486,6 +527,7 @@ def ensure_models(
     include_semantic: bool = True,
     include_diarization: bool = False,
     include_target_extraction: bool = False,
+    include_blind_separation: bool = False,
     include_music_separation: bool = False,
     include_eres2net: bool = False,
     include_wespeaker_en: bool = False,
@@ -503,6 +545,15 @@ def ensure_models(
         required.append(ERES2NET_BASE_MODEL)
     if include_wespeaker_en:
         required.append(WESPEAKER_EN_R34_LM_MODEL)
+    if include_blind_separation:
+        required.extend(
+            (
+                SEPFORMER_HYPERPARAMS,
+                SEPFORMER_ENCODER,
+                SEPFORMER_DECODER,
+                SEPFORMER_MASKNET,
+            )
+        )
     if include_denoiser:
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
@@ -578,6 +629,9 @@ def ensure_models(
         else None,
         wespeaker_en_r34_lm=(root / WESPEAKER_EN_R34_LM_MODEL.filename)
         if include_wespeaker_en
+        else None,
+        sepformer_libri3mix=(root / "sepformer_libri3mix")
+        if include_blind_separation
         else None,
     )
 

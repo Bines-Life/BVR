@@ -152,6 +152,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
         include_semantic=not args.no_semantic,
         include_diarization=not args.voiceprint_only,
         include_target_extraction=not args.voiceprint_only,
+        include_blind_separation=not args.voiceprint_only,
         include_music_separation=not args.voiceprint_only,
         include_eres2net=True,
         include_wespeaker_en=True,
@@ -204,6 +205,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         diarization_boundary_padding_seconds=args.diarization_boundary_padding,
         enable_diarization=not args.no_diarization,
         enable_target_extraction=not args.no_target_extraction,
+        enable_blind_speaker_separation=not args.no_blind_separation,
         enable_blind_speaker_discovery=not args.no_blind_speakers,
         enable_music_separation=not args.no_music,
         enable_event_tracks=not args.no_events,
@@ -800,6 +802,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
+    decompose.add_argument(
+        "--no-blind-separation",
+        action="store_true",
+        help="关闭 SepFormer-Libri3Mix 盲分离前端，仅使用 VoxLock 剥离",
+    )
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")

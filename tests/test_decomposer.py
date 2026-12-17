@@ -411,6 +411,24 @@ def test_speech_track_models_report_actual_diarization_embedding() -> None:
     )
 
 
+def test_sepformer_tracks_are_reported_as_blind_separated_stems() -> None:
+    decomposer = object.__new__(Decomposer)
+    decomposer.config = DecompositionConfig()
+    candidate = _SpeechCandidate(
+        audio=np.ones(1600, dtype=np.float32) * 0.1,
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:sepformer_3mix",),
+    )
+
+    tracks = decomposer._speech_rendered_tracks([candidate], 1.0, 0.1)
+
+    assert tracks[0].models == ("sepformer-libri3mix", "eres2net_base")
+    assert tracks[0].render_mode.value == "separated_stem"
+    assert "blind source separated" in tracks[0].notes
+
+
 def test_ambiguous_identity_is_visible_in_track_notes() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig()
@@ -446,6 +464,64 @@ def test_blind_extraction_records_voiceprint_model_used_for_analysis() -> None:
     tracks = decomposer._speech_rendered_tracks([candidate], 1.0, 0.1)
 
     assert tracks[0].models == ("voxlock", "wespeaker_en_r34_lm")
+
+
+def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        max_speakers=8,
+        enable_blind_speaker_separation=True,
+    )
+    engine.sample_rate = 16000
+    engine._engine_config = EngineConfig(auto_download=False)
+    engine._gallery = None
+    engine._gallery_warning = ""
+    engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
+
+    first = np.zeros(1600, dtype=np.float32)
+    first[:400] = 1.0
+    first[400:800] = -1.0
+    second = np.zeros(1600, dtype=np.float32)
+    second[800:1200] = 1.0
+    second[1200:] = -1.0
+    inactive = np.tile(np.array([1.0, -1.0], dtype=np.float32), 800)
+    mixture = first + second
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=lambda samples: (inactive, first, second),
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        embedding = np.array(
+            [np.dot(audio, first), np.dot(audio, second)], dtype=np.float32
+        )
+        if float(np.linalg.norm(embedding)) <= 1e-12:
+            embedding = np.array([0.0, 1.0], dtype=np.float32)
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, 0.1, 0.9),),
+            embedding=embedding,
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_candidate = analyze
+
+    residual, candidates, _, covered, fallbacks = (
+        engine._separate_initial_speakers(
+            mixture,
+            prototypes={},
+            diarization_cluster_ids=set(),
+            estimated_target=2,
+            next_cluster_id=0,
+        )
+    )
+
+    assert len(candidates) == 2
+    assert all(item.origins == ("sepformer:sepformer_3mix",) for item in candidates)
+    assert covered == set()
+    assert fallbacks == 0
+    assert float(np.max(np.abs(residual))) < 1e-5
 
 
 def test_crosstalk_gate_removes_low_consistency_region() -> None:

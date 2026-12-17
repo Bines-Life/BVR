@@ -29,7 +29,7 @@ def test_manifest_pins_checksums_and_sizes() -> None:
 
 def test_status_reports_missing_models_without_network(tmp_path) -> None:
     rows = model_status(tmp_path)
-    assert len(rows) == 12
+    assert len(rows) == 16
     assert all(not row["present"] and not row["valid"] for row in rows)
 
 

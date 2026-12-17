@@ -14,6 +14,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from math import gcd
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from .semantic import SemanticAssessor
 from .separation import (
     DiarizationResult,
     DiarizationSegment,
+    SepFormerSeparator,
     SherpaDiarizer,
     SpleeterSeparator,
     TargetSpeakerExtractor,
@@ -97,6 +99,7 @@ class DecompositionConfig:
 
     enable_diarization: bool = True
     enable_target_extraction: bool = True
+    enable_blind_speaker_separation: bool = True
     enable_blind_speaker_discovery: bool = True
     enable_music_separation: bool = True
     enable_event_tracks: bool = True
@@ -291,12 +294,18 @@ class Decomposer:
         self.config = config or DecompositionConfig()
         cfg = self.config
         self._models_dir = Path(models_dir).expanduser() if models_dir else None
+        use_blind_separation = (
+            cfg.enable_blind_speaker_separation
+            and find_spec("torch") is not None
+            and find_spec("speechbrain") is not None
+        )
         self.models: ModelPaths = ensure_models(
             self._models_dir,
             include_denoiser=False,
             include_semantic=cfg.enable_event_tracks,
             include_diarization=cfg.enable_diarization,
             include_target_extraction=cfg.enable_target_extraction,
+            include_blind_separation=use_blind_separation,
             include_music_separation=cfg.enable_music_separation,
             include_eres2net=(
                 cfg.voiceprint_model == "eres2net_base"
@@ -369,6 +378,28 @@ class Decomposer:
             and self.models.voxlock_chunk is not None
             else None
         )
+        self._blind_separator: SepFormerSeparator | None = None
+        self._blind_separation_warning = ""
+        if cfg.enable_blind_speaker_separation:
+            separator_dir = self.models.sepformer_libri3mix
+            if separator_dir is None:
+                self._blind_separation_warning = (
+                    "blind_speaker_separation_unavailable:"
+                    "install bvr[sepformer]"
+                )
+            else:
+                try:
+                    self._blind_separator = SepFormerSeparator(separator_dir)
+                except (
+                    ImportError,
+                    ModelError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                ) as exc:
+                    self._blind_separation_warning = (
+                        f"blind_speaker_separation_unavailable:{exc}"
+                    )
         self._music = (
             SpleeterSeparator(
                 self.models.spleeter_vocals,
@@ -917,6 +948,155 @@ class Decomposer:
             return gated, cluster_id, True
         return candidate, cluster_id, False
 
+    def _separate_initial_speakers(
+        self,
+        mixture: np.ndarray,
+        prototypes: dict[int, np.ndarray],
+        diarization_cluster_ids: set[int],
+        estimated_target: int,
+        next_cluster_id: int,
+    ) -> tuple[
+        np.ndarray,
+        list[_SpeechCandidate],
+        int,
+        set[int],
+        int,
+    ]:
+        """Blind-separate up to three streams before residual discovery.
+
+        SepFormer-Libri3Mix is not a speaker counter: it always returns three
+        streams, including silent or redundant masks for mixtures with fewer
+        speakers. Active streams are therefore identified by their correlation
+        with the mixture, capped or extended using independent diarization
+        evidence, and only the selected streams are fitted back into mixture
+        amplitude before residual recovery continues with VoxLock.
+        """
+        if self._blind_separator is None:
+            return mixture.copy(), [], next_cluster_id, set(), 0
+        raw_stems = self._blind_separator.separate(mixture)
+        mixture64 = remove_dc(mixture).astype(np.float64)
+        mixture_norm = float(np.linalg.norm(mixture64))
+        if mixture_norm <= 1e-12:
+            return mixture.copy(), [], next_cluster_id, set(), 0
+
+        correlations: list[float] = []
+        rms_values: list[float] = []
+        for stem in raw_stems:
+            centered = remove_dc(stem).astype(np.float64)
+            rms_values.append(float(np.sqrt(np.mean(centered * centered))))
+            correlations.append(
+                abs(float(np.dot(centered, mixture64)))
+                / max(1e-12, float(np.linalg.norm(centered)) * mixture_norm)
+            )
+        max_rms = max(rms_values, default=0.0)
+        active_indices = [
+            index
+            for index, (correlation, rms) in enumerate(
+                zip(correlations, rms_values)
+            )
+            if correlation >= 0.50 and rms >= 0.20 * max_rms
+        ]
+        if not active_indices:
+            return mixture.copy(), [], next_cluster_id, set(), 0
+
+        origin = "sepformer:sepformer_3mix"
+        analyzed: list[tuple[int, float, _SpeechCandidate]] = []
+        for index in active_indices:
+            candidate = self._analyze_candidate(raw_stems[index], origin)
+            if candidate is not None:
+                analyzed.append((index, correlations[index], candidate))
+        if not analyzed:
+            return mixture.copy(), [], next_cluster_id, set(), 0
+
+        normalized = [l2_normalize(item[2].embedding) for item in analyzed]
+        max_pair_similarity = 0.0
+        for left in range(len(normalized)):
+            for right in range(left + 1, len(normalized)):
+                max_pair_similarity = max(
+                    max_pair_similarity,
+                    float(np.dot(normalized[left], normalized[right])),
+                )
+
+        active_count = len(analyzed)
+        explicit = self.config.num_speakers > 0
+        base_count = (
+            self.config.num_speakers if explicit else estimated_target
+        )
+        analyzed_correlations = [item[1] for item in analyzed]
+        correlation_balance = (
+            min(analyzed_correlations) / max(analyzed_correlations)
+            if analyzed_correlations and max(analyzed_correlations) > 1e-12
+            else 1.0
+        )
+        if explicit:
+            desired = min(self.config.num_speakers, active_count)
+        elif base_count >= 3:
+            desired = min(3, active_count)
+        elif active_count == 3:
+            if (
+                base_count <= 1
+                or correlation_balance >= 0.75
+                or max_pair_similarity < 0.80
+            ):
+                desired = 3
+            else:
+                desired = min(2, base_count)
+        elif base_count <= 1:
+            desired = 1
+        else:
+            desired = min(max(base_count, 1), active_count)
+        desired = max(1, min(desired, active_count))
+
+        ranked = sorted(
+            analyzed,
+            key=lambda item: (
+                item[1] * rms_values[item[0]],
+                item[2].duration,
+            ),
+            reverse=True,
+        )[:desired]
+        selected_indices = [item[0] for item in ranked]
+        stem_matrix = np.stack(
+            [raw_stems[index] for index in selected_indices], axis=1
+        ).astype(np.float64)
+        coefficients, *_ = np.linalg.lstsq(
+            stem_matrix, mixture.astype(np.float64), rcond=None
+        )
+
+        residual = mixture.copy()
+        candidates: list[_SpeechCandidate] = []
+        covered_clusters: set[int] = set()
+        crosstalk_fallbacks = 0
+        for index, coefficient in zip(selected_indices, coefficients):
+            scaled = (raw_stems[index] * float(coefficient)).astype(np.float32)
+            candidate = self._analyze_candidate(scaled, origin)
+            if candidate is None:
+                continue
+            candidate, matched_cluster, gated_ok = self._align_blind_candidate(
+                candidate, prototypes
+            )
+            if gated_ok is True and matched_cluster is not None:
+                covered_clusters.add(matched_cluster)
+            elif gated_ok is False:
+                crosstalk_fallbacks += 1
+            residual = residual - candidate.audio
+            next_cluster_id = self._store_blind_candidate(
+                candidate,
+                candidates,
+                prototypes,
+                diarization_cluster_ids,
+                next_cluster_id,
+            )
+        if not candidates:
+            return mixture.copy(), [], next_cluster_id, set(), 0
+        return (
+            residual,
+            candidates,
+            next_cluster_id,
+            covered_clusters,
+            crosstalk_fallbacks,
+        )
+
     def _store_blind_candidate(
         self,
         candidate: _SpeechCandidate,
@@ -960,6 +1140,20 @@ class Decomposer:
             np.sqrt(np.mean(np.square(excerpt, dtype=np.float64)))
             * min(3.0, duration)
         )
+
+    @staticmethod
+    def _is_novel_residual_candidate(
+        embedding: np.ndarray,
+        seed_candidates: Sequence[_SpeechCandidate],
+        *,
+        similarity_threshold: float = 0.55,
+    ) -> bool:
+        vector = l2_normalize(embedding)
+        for candidate in seed_candidates:
+            similarity = float(np.dot(vector, l2_normalize(candidate.embedding)))
+            if similarity >= similarity_threshold:
+                return False
+        return True
 
     def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> None:
         if self._gallery is None:
@@ -1065,11 +1259,47 @@ class Decomposer:
         # the non-overlap diarization evidence.
         pool_limit = cfg.max_speakers + 2
 
+        allow_voxlock_residual = True
+        frontend_candidates: list[_SpeechCandidate] = []
+        blind_separator = getattr(self, "_blind_separator", None)
+        if blind_separator is not None:
+            try:
+                (
+                    residual,
+                    candidates,
+                    next_cluster_id,
+                    covered_clusters,
+                    frontend_fallbacks,
+                ) = self._separate_initial_speakers(
+                    mixture_scaled,
+                    prototypes,
+                    diarization_cluster_ids,
+                    estimated_target,
+                    next_cluster_id,
+                )
+                crosstalk_fallbacks += frontend_fallbacks
+                frontend_candidates = list(candidates)
+                # A fixed three-source frontend that only needed one or two
+                # active streams has explained the mixture with fewer than its
+                # full capacity. Residual is separation error, not evidence of
+                # an extra speaker; only a saturated three-stream split should
+                # continue recruiting a fourth or later speaker with VoxLock.
+                allow_voxlock_residual = (
+                    len(candidates) >= blind_separator.num_sources
+                    or target_count > len(candidates)
+                )
+            except (BvrError, RuntimeError, ValueError, OSError) as exc:
+                warnings.append(f"blind_speaker_separation_failed:{exc}")
+
         # Blind peeling proposes the dominant voice first. Before touching the
         # residual, match it to an anonymous diarization prototype and gate
         # inconsistent regions so extraction errors do not cascade.
-        if self._extractor is not None and cfg.enable_blind_speaker_discovery:
-            attempts = 0
+        attempts = 0
+        if (
+            self._extractor is not None
+            and cfg.enable_blind_speaker_discovery
+            and allow_voxlock_residual
+        ):
             max_attempts = min(cfg.max_speakers + 2, 10)
             while attempts < max_attempts and len(candidates) < pool_limit:
                 attempts += 1
@@ -1094,6 +1324,13 @@ class Decomposer:
                 # gating identified as other speakers' leakage and prevent
                 # the next blind pass from discovering them.
                 residual = residual - candidate.audio
+                if (
+                    len(frontend_candidates) >= 3
+                    and not self._is_novel_residual_candidate(
+                        candidate.embedding, frontend_candidates
+                    )
+                ):
+                    continue
                 next_cluster_id = self._store_blind_candidate(
                     candidate,
                     candidates,
@@ -1165,6 +1402,13 @@ class Decomposer:
                 elif gated_ok is False:
                     crosstalk_fallbacks += 1
                 residual = residual - candidate.audio
+                if (
+                    len(frontend_candidates) >= 3
+                    and not self._is_novel_residual_candidate(
+                        candidate.embedding, frontend_candidates
+                    )
+                ):
+                    continue
                 next_cluster_id = self._store_blind_candidate(
                     candidate,
                     candidates,
@@ -1182,6 +1426,7 @@ class Decomposer:
             self._extractor is not None
             and diarization is not None
             and len(candidates) < target_count
+            and allow_voxlock_residual
         ):
             all_segments = list(diarization.segments)
             for speaker, segments in sorted(
@@ -1233,6 +1478,13 @@ class Decomposer:
                         crosstalk_fallbacks += 1
                 else:
                     candidate.cluster_id = speaker
+                if (
+                    len(frontend_candidates) >= 3
+                    and not self._is_novel_residual_candidate(
+                        candidate.embedding, frontend_candidates
+                    )
+                ):
+                    continue
                 residual = residual - candidate.audio
                 covered_clusters.add(speaker)
                 duplicate = self._duplicate_index(candidate, candidates)
@@ -1440,6 +1692,8 @@ class Decomposer:
                 notes.append(
                     "target-speaker isolated"
                     if any("voxlock" in item for item in candidate.origins)
+                    else "blind source separated"
+                    if any(item.startswith("sepformer:") for item in candidate.origins)
                     else "region slice"
                 )
             models: list[str] = []
@@ -1449,6 +1703,8 @@ class Decomposer:
                 )
             if any("voxlock" in item for item in candidate.origins):
                 models.append("voxlock")
+            if any(item.startswith("sepformer:") for item in candidate.origins):
+                models.append("sepformer-libri3mix")
             # Candidate analysis always extracts a voiceprint for consistency,
             # duplicate suppression, and optional gallery identity mapping.
             models.append(self.config.voiceprint_model)
@@ -1462,7 +1718,10 @@ class Decomposer:
                     ),
                     render_mode=(
                         RenderMode.SEPARATED_STEM
-                        if any("voxlock" in item for item in candidate.origins)
+                        if any(
+                            "voxlock" in item or item.startswith("sepformer:")
+                            for item in candidate.origins
+                        )
                         else RenderMode.REGION_SLICE
                     ),
                     clips=clips,
@@ -1758,6 +2017,8 @@ class Decomposer:
         rendered_tracks: list[_RenderedTrack] = []
         rendered_tracks.extend(self._speech_rendered_tracks(candidates, gain, duration))
         warnings = list(speech_warnings)
+        if self._blind_separation_warning:
+            warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
         background_tracks, background_warnings = self._background_tracks(
@@ -1838,6 +2099,14 @@ class Decomposer:
                 "analysis_sample_rate": self.sample_rate,
                 "max_speakers": cfg.max_speakers,
                 "speakers_extracted": len(candidates),
+                "blind_speaker_separation_enabled": (
+                    self._blind_separator is not None
+                ),
+                "blind_speaker_separation_model": (
+                    "sepformer-libri3mix"
+                    if self._blind_separator is not None
+                    else None
+                ),
                 "background_separated": any(
                     track.kind is TrackKind.BACKGROUND for track in tracks
                 ),
