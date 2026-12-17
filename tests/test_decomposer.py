@@ -10,13 +10,24 @@ from bvr.config import EngineConfig
 from bvr.decomposer import (
     Decomposer,
     DecompositionConfig,
+    _ClassifiedVocalRegion,
+    _classify_vocal_regions,
+    _detect_vocal_activity,
     _fade_regions,
+    _fit_music_stems,
+    _mask_music_first_turn,
+    _MusicFirstState,
     _normalized_with_gain,
+    _pad_classified_vocal_regions,
     _resample_to_master,
+    _similarity_speaker_groups,
     _SpeechCandidate,
+    _split_music_first_speech_regions,
 )
 from bvr.errors import BvrError
 from bvr.separation import DiarizationResult, DiarizationSegment
+from bvr.soundscape import SoundscapeFrame
+from bvr.timeline import TrackKind
 
 
 class _FrequencyEmbedder:
@@ -1113,3 +1124,588 @@ def test_extraction_consistency_gates_crosstalk_in_final_track() -> None:
     assert candidate.clips[-1][1] <= 3.03
     assert "extraction_cluster_mismatch:1" not in warnings
     assert float(np.sqrt(np.mean(residual[:46000] ** 2))) < 0.005
+
+
+class _ThreeBandEmbedder:
+    """Map 220/440/660 Hz test tones to three orthogonal speakers."""
+
+    def __init__(self) -> None:
+        self.max_accompaniment_ratio = 0.0
+        self.min_accompaniment_ratio = float("inf")
+
+    def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        audio = np.asarray(samples, dtype=np.float64)
+        if len(audio) == 0 or float(np.mean(audio**2)) < 1e-10:
+            raise BvrError("静音无法提取声纹")
+        spectrum = np.abs(np.fft.rfft(audio * np.hanning(len(audio))))
+        frequencies = np.fft.rfftfreq(len(audio), d=1.0 / sample_rate)
+        accompaniment_index = int(np.argmin(np.abs(frequencies - 110.0)))
+        self.max_accompaniment_ratio = max(
+            self.max_accompaniment_ratio,
+            float(spectrum[accompaniment_index] / max(1e-12, np.max(spectrum))),
+        )
+        self.min_accompaniment_ratio = min(
+            self.min_accompaniment_ratio,
+            float(spectrum[accompaniment_index] / max(1e-12, np.max(spectrum))),
+        )
+        peak = float(frequencies[int(np.argmax(spectrum))])
+        if peak < 300.0:
+            return np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        if peak < 500.0:
+            return np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        return np.array([0.0, 0.0, 1.0], dtype=np.float32)
+
+
+def _music_frames(duration: float = 8.0) -> list[SoundscapeFrame]:
+    frames: list[SoundscapeFrame] = []
+    speech_ranges = ((0.0, 1.1), (1.5, 2.2), (2.8, 3.7), (6.9, 7.5))
+    song_range = (4.5, 6.5)
+    for index in range(round(duration / 0.25)):
+        start = index * 0.25
+        end = start + 0.25
+        center = (start + end) / 2.0
+        speech = any(left <= center <= right for left, right in speech_ranges)
+        song = song_range[0] <= center <= song_range[1]
+        frames.append(
+            SoundscapeFrame(
+                start=start,
+                end=end,
+                family="singing" if song else "music",
+                confidence=0.95,
+                speech_probability=0.95 if speech else 0.05,
+                events=(("Speech" if speech else "Music", 0.95),),
+                scores=(
+                    ("music", 0.95),
+                    ("singing", 0.95 if song else 0.01),
+                ),
+            )
+        )
+    return frames
+
+
+def test_fit_music_stems_recovers_coefficients_and_rejects_degenerate_stems() -> None:
+    speech = _tone(330.0, 0.12, 2.0)
+    music = _tone(180.0, 0.08, 2.0)
+    mixture = 0.8 * speech + 0.6 * music
+
+    fitted = _fit_music_stems(mixture, speech, music)
+
+    assert fitted is not None
+    vocal_fit, accompaniment_fit, error = fitted
+    np.testing.assert_allclose(vocal_fit, 0.8 * speech, atol=2e-6)
+    np.testing.assert_allclose(accompaniment_fit, 0.6 * music, atol=2e-6)
+    assert error < 1e-5
+    assert _fit_music_stems(mixture, np.zeros_like(speech), music) is None
+
+
+def test_vocal_activity_detector_keeps_close_speaker_turns_separate() -> None:
+    sample_rate = 1000
+    vocals = np.zeros(4 * sample_rate, dtype=np.float32)
+    accompaniment = np.full(4 * sample_rate, 0.1, dtype=np.float32)
+    for start, end in ((0.0, 0.8), (1.1, 1.9), (2.3, 3.0)):
+        vocals[round(start * sample_rate) : round(end * sample_rate)] = 0.2
+
+    intervals = _detect_vocal_activity(vocals, accompaniment, sample_rate)
+
+    assert len(intervals) == 3
+    assert intervals[0][0] == pytest.approx(0.0, abs=0.06)
+    assert intervals[0][1] < intervals[1][0]
+    assert intervals[1][1] < intervals[2][0]
+    assert intervals[2][1] <= 3.11
+
+
+def test_music_first_turn_projection_removes_correlated_accompaniment() -> None:
+    speech = _tone(330.0, 0.12, 2.0)
+    music = _tone(180.0, 0.08, 2.0)
+    vocal_stem = speech + 0.1 * music
+
+    masked, clean_slice, projection = _mask_music_first_turn(
+        vocal_stem,
+        music,
+        16000,
+        active_start=0.2,
+        active_end=1.8,
+        start=0.1,
+        end=1.9,
+        fade_ms=5.0,
+    )
+
+    assert projection == pytest.approx(0.1, abs=2e-3)
+    active_music = music[round(0.2 * 16000) : round(1.8 * 16000)]
+    active_clean = masked[round(0.2 * 16000) : round(1.8 * 16000)]
+    numerator = float(np.dot(active_clean.astype(np.float64), active_music))
+    denominator = float(np.linalg.norm(active_clean) * np.linalg.norm(active_music))
+    assert abs(numerator / denominator) < 1e-4
+    assert clean_slice.shape == (round((1.9 - 0.1) * 16000),)
+
+
+def test_music_first_split_recovers_speaker_change_at_energy_valley() -> None:
+    sample_rate = 16000
+    vocals = np.zeros(4 * sample_rate, dtype=np.float32)
+    vocals[: 2 * sample_rate] = _tone(220.0, 0.15, 2.0)
+    vocals[round(2.15 * sample_rate) :] = _tone(440.0, 0.15, 1.85)
+    accompaniment = _tone(110.0, 0.04, 4.0)
+    region = _ClassifiedVocalRegion(
+        start=0.0,
+        end=4.0,
+        kind="speech",
+        confidence=0.95,
+        speech_probability=0.95,
+        music_probability=0.9,
+        singing_probability=0.01,
+    )
+
+    split = _split_music_first_speech_regions(
+        [(region, 0.0, 4.0)],
+        vocals,
+        accompaniment,
+        _ThreeBandEmbedder(),
+        EngineConfig(
+            auto_download=False,
+            enable_denoiser=False,
+            embedding_window_seconds=1.0,
+            embedding_hop_seconds=0.5,
+            use_full_context_embedding=False,
+        ),
+        sample_rate,
+        similarity_threshold=0.5,
+    )
+
+    assert len(split) == 2
+    assert split[0][1] == pytest.approx(0.0)
+    assert split[0][2] == pytest.approx(2.075, abs=0.11)
+    assert split[1][1] == pytest.approx(split[0][2])
+    assert split[1][2] == pytest.approx(4.0)
+
+
+def test_music_first_split_keeps_same_speaker_pause_together() -> None:
+    sample_rate = 16000
+    vocals = np.zeros(4 * sample_rate, dtype=np.float32)
+    vocals[: 2 * sample_rate] = _tone(220.0, 0.15, 2.0)
+    vocals[round(2.15 * sample_rate) :] = _tone(220.0, 0.15, 1.85)
+    accompaniment = _tone(110.0, 0.04, 4.0)
+    region = _ClassifiedVocalRegion(
+        start=0.0,
+        end=4.0,
+        kind="speech",
+        confidence=0.95,
+        speech_probability=0.95,
+        music_probability=0.9,
+        singing_probability=0.01,
+    )
+
+    split = _split_music_first_speech_regions(
+        [(region, 0.0, 4.0)],
+        vocals,
+        accompaniment,
+        _ThreeBandEmbedder(),
+        EngineConfig(
+            auto_download=False,
+            enable_denoiser=False,
+            embedding_window_seconds=1.0,
+            embedding_hop_seconds=0.5,
+            use_full_context_embedding=False,
+        ),
+        sample_rate,
+        similarity_threshold=0.5,
+    )
+
+    assert len(split) == 1
+    assert split[0][1:] == (0.0, 4.0)
+
+
+def test_vocal_region_classification_and_midpoint_padding_prevent_overlap() -> None:
+    frames = [
+        SoundscapeFrame(
+            start=0.0,
+            end=1.0,
+            family="music",
+            confidence=0.9,
+            speech_probability=0.9,
+            events=(("Speech", 0.9),),
+            scores=(("music", 0.9), ("singing", 0.01)),
+        ),
+        SoundscapeFrame(
+            start=1.0,
+            end=2.0,
+            family="music",
+            confidence=0.95,
+            speech_probability=0.05,
+            events=(("Music", 0.95),),
+            scores=(("music", 0.95), ("singing", 0.8)),
+        ),
+    ]
+
+    classified = _classify_vocal_regions(
+        [(0.0, 1.0), (1.2, 2.0)],
+        frames,
+        speech_threshold=0.5,
+        event_threshold=0.35,
+    )
+    padded = _pad_classified_vocal_regions(classified, padding=0.25, duration=3.0)
+
+    assert [region.kind for region in classified] == ["speech", "vocal_music"]
+    assert padded[0][2] == pytest.approx(padded[1][1])
+    assert padded[0][1] == pytest.approx(0.0)
+    assert padded[1][2] == pytest.approx(2.25)
+
+
+def test_similarity_speaker_groups_merge_same_voice_without_fabricating_count() -> None:
+    first_a = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    second_a = np.array([0.6, 0.8, 0.0, 0.0, 0.0], dtype=np.float32)
+    first_b = np.array([0.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+    second_b = np.array([0.0, 0.0, 0.62, 0.785, 0.0], dtype=np.float32)
+    prompt = np.array([0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+    embeddings = [first_a, first_b, second_a, second_b, prompt]
+    weights = [1.0, 0.7, 0.9, 0.8, 0.6]
+
+    groups = _similarity_speaker_groups(
+        embeddings,
+        weights,
+        similarity_threshold=0.55,
+        max_speakers=8,
+        target_speakers=0,
+    )
+    capped = _similarity_speaker_groups(
+        embeddings,
+        weights,
+        similarity_threshold=0.55,
+        max_speakers=8,
+        target_speakers=1,
+    )
+    generous_target = _similarity_speaker_groups(
+        embeddings,
+        weights,
+        similarity_threshold=0.55,
+        max_speakers=8,
+        target_speakers=5,
+    )
+
+    assert groups == [[0, 2], [1, 3], [4]]
+    assert len(capped) == 1
+    assert generous_target == groups
+
+
+def test_music_first_route_groups_alternating_turns_and_reconstructs_exactly(
+    monkeypatch,
+) -> None:
+    sample_rate = 16000
+    duration = 8.0
+    accompaniment = _tone(110.0, 0.06, duration)
+    vocals = np.zeros(round(duration * sample_rate), dtype=np.float32)
+    tone_specs = (
+        (0.0, 1.1, 220.0),
+        (1.5, 2.2, 440.0),
+        (2.8, 3.7, 220.0),
+        (4.5, 6.5, 550.0),
+        (6.9, 7.5, 660.0),
+    )
+    for start, end, frequency in tone_specs:
+        first = round(start * sample_rate)
+        last = round(end * sample_rate)
+        vocals[first:last] = _tone(frequency, 0.15, duration)[first:last]
+    mixture = vocals + accompaniment
+
+    class FakeMusic:
+        calls = 0
+
+        def separate(self, samples, rate):
+            self.calls += 1
+            return vocals + 0.1 * accompaniment, accompaniment.copy()
+
+    frames = _music_frames(duration)
+    monkeypatch.setattr(
+        "bvr.decomposer.SoundscapeAnalyzer.frames",
+        lambda self, samples, sample_rate: frames,
+    )
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        auto_download=False,
+        enable_music_separation=True,
+        enable_event_tracks=True,
+        enable_diarization=False,
+        enable_target_extraction=False,
+        enable_blind_speaker_separation=False,
+        diarization_boundary_padding_seconds=0.1,
+        min_speaker_track_seconds=0.3,
+        fade_ms=5.0,
+    )
+    engine.sample_rate = sample_rate
+    engine._engine_config = EngineConfig(
+        auto_download=False,
+        enable_denoiser=False,
+        embedding_window_seconds=1.0,
+        embedding_hop_seconds=0.5,
+        use_full_context_embedding=False,
+        target_rms_dbfs=-20.0,
+        peak_ceiling_dbfs=-1.0,
+    )
+    engine._music = FakeMusic()
+    engine._semantic = object()
+    engine._embedder = _ThreeBandEmbedder()
+    engine._diarizer = SimpleNamespace(
+        process=lambda audio, sample_rate: DiarizationResult(
+            segments=(
+                DiarizationSegment(0.0, 1.2, 0),
+                DiarizationSegment(1.0, 2.2, 1),
+            ),
+            num_speakers=2,
+            raw_segments=(
+                DiarizationSegment(0.0, 1.0, 0),
+                DiarizationSegment(1.2, 2.2, 1),
+            ),
+        )
+    )
+    engine._gallery = None
+    engine._extractor = None
+
+    candidates, residual, warnings = engine._extract_speech_tracks(mixture)
+
+    assert warnings == []
+    assert len(candidates) == 3
+    assert [len(candidate.clips) for candidate in candidates] == [2, 1, 1]
+    assert candidates[0].clips[0][0] == pytest.approx(0.0)
+    assert candidates[0].clips[0][1] < 1.25
+    assert candidates[1].clips[0][0] < 1.55
+    assert candidates[0].clips[1][0] > candidates[0].clips[0][1]
+    assert candidates[0].embedding.argmax() == 0
+    assert candidates[1].embedding.argmax() == 1
+    assert candidates[2].embedding.argmax() == 2
+    assert engine._embedder.min_accompaniment_ratio < 0.01
+    assert candidates[0].audio[round(4.5 * sample_rate) : round(6.5 * sample_rate)].max() == 0
+    state = engine._music_first_state
+    assert state is not None
+    assert state.route == "turn_grouping"
+    assert len(state.vocal_music_intervals) == 1
+    assert state.vocal_music_intervals[0][0] <= 4.51
+    assert state.vocal_music_intervals[0][1] >= 6.49
+    assert state.reconstruction_error < 1e-5
+    rendered_speech = sum((candidate.audio for candidate in candidates), np.zeros_like(mixture))
+    vocal_music = _fade_regions(
+        state.vocals_scaled,
+        sample_rate,
+        state.vocal_music_intervals,
+        fade_ms=5.0,
+    )
+    np.testing.assert_allclose(rendered_speech + vocal_music + residual, mixture, atol=3e-6)
+
+    original_candidates = candidates
+    engine._diarizer = SimpleNamespace(
+        process=lambda audio, sample_rate: DiarizationResult(
+            segments=(
+                DiarizationSegment(0.0, 1.2, 0),
+                DiarizationSegment(1.0, 2.2, 1),
+            ),
+            num_speakers=2,
+            raw_segments=(
+                DiarizationSegment(0.0, 1.0, 0),
+                DiarizationSegment(0.2, 2.2, 1),
+            ),
+        )
+    )
+    engine._extract_conventional_speech_tracks = lambda samples: (
+        [original_candidates[0]],
+        samples.copy(),
+        [],
+    )
+    partial_candidates, _, partial_warnings = engine._extract_speech_tracks(mixture)
+
+    assert len(partial_candidates) == 1
+    assert "possible_unresolved_speech_in_background" in partial_warnings
+    partial_state = engine._music_first_state
+    assert partial_state is not None
+    assert partial_state.route == "overlap_separation"
+    assert partial_state.unresolved_overlap is True
+    assert partial_state.overlap_residual_ratio is not None
+    assert partial_state.overlap_residual_ratio > 0.3
+
+    class _FailingEmbedder:
+        def embed(self, samples, sample_rate):
+            raise BvrError("声纹提取失败")
+
+    engine._diarizer = None
+    engine._embedder = _FailingEmbedder()
+    engine.config = DecompositionConfig(
+        auto_download=False,
+        enable_music_separation=True,
+        enable_event_tracks=True,
+        max_speakers=1,
+        diarization_boundary_padding_seconds=0.1,
+        min_speaker_track_seconds=0.3,
+        fade_ms=5.0,
+    )
+    failed_candidates, _, failed_warnings = engine._extract_speech_tracks(mixture)
+
+    assert len(failed_candidates) == 1
+    assert failed_warnings == ["speech_turn_embedding_unavailable:4"]
+    assert "embedding_unavailable_conservative_group" in failed_candidates[0].origins
+    failed_state = engine._music_first_state
+    assert failed_state is not None
+    assert failed_state.conservative_embedding_fallbacks == 4
+
+    class _FailFirstEmbedder:
+        def __init__(self) -> None:
+            self.inner = _ThreeBandEmbedder()
+            self.calls = 0
+
+        def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+            self.calls += 1
+            if self.calls <= 2:
+                raise BvrError("首轮声纹提取失败")
+            return self.inner.embed(samples, sample_rate)
+
+    engine._embedder = _FailFirstEmbedder()
+    engine.config = DecompositionConfig(
+        auto_download=False,
+        enable_music_separation=True,
+        enable_event_tracks=True,
+        diarization_boundary_padding_seconds=0.1,
+        min_speaker_track_seconds=0.3,
+        fade_ms=5.0,
+    )
+    mixed_candidates, _, mixed_warnings = engine._extract_speech_tracks(mixture)
+
+    assert mixed_warnings == ["speech_turn_embedding_unavailable:1"]
+    assert len(mixed_candidates) == 3
+    fallback = next(
+        candidate
+        for candidate in mixed_candidates
+        if "embedding_unavailable_conservative_group" in candidate.origins
+    )
+    assert len(fallback.clips) == 2
+    assert [clip[0] for clip in fallback.clips] == sorted(
+        clip[0] for clip in fallback.clips
+    )
+    assert fallback.start == pytest.approx(0.0)
+
+    engine._extract_music_first_speech_tracks = lambda samples: None
+    engine._extract_conventional_speech_tracks = lambda samples: (
+        [],
+        samples.copy(),
+        [],
+    )
+    engine._extract_speech_tracks(mixture)
+    assert engine._music_first_state is None
+
+
+def test_music_first_background_reuses_fitted_stems_and_keeps_singing_track(
+    monkeypatch,
+) -> None:
+    sample_rate = 16000
+    duration = 10.0
+    accompaniment = _tone(180.0, 0.06, duration)
+    vocals = _tone(330.0, 0.01, duration)
+    mixture = vocals + accompaniment
+    frames = [
+        SoundscapeFrame(
+            start=0.0,
+            end=duration,
+            family="music",
+            confidence=0.95,
+            speech_probability=0.05,
+            events=(("Music", 0.95),),
+            scores=(("music", 0.95), ("singing", 0.01)),
+        )
+    ]
+    monkeypatch.setattr(
+        "bvr.decomposer.SoundscapeAnalyzer.frames",
+        lambda self, samples, sample_rate: frames,
+    )
+    state = _MusicFirstState(
+        vocals_scaled=vocals,
+        accompaniment_scaled=accompaniment,
+        vocal_music_intervals=((1.0, 1.1),),
+        music_intervals=((0.0, duration),),
+        unclassified_intervals=(),
+        mixture_frames=tuple(frames),
+        vocal_music_confidence=0.9,
+        music_confidence=0.95,
+        reconstruction_error=0.01,
+        route="turn_grouping",
+        speech_turns=0,
+        background_models=("spleeter", "audio-tagger"),
+    )
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        auto_download=False,
+        enable_music_separation=True,
+        enable_event_tracks=True,
+        event_window_seconds=1.0,
+        event_hop_seconds=1.0,
+        min_event_track_seconds=0.05,
+        fade_ms=5.0,
+    )
+    engine.sample_rate = sample_rate
+    engine._semantic = object()
+    engine._extractor = None
+    engine._music = SimpleNamespace(
+        separate=lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("pending fitted stems must be reused")
+        )
+    )
+    engine._music_first_state = state
+
+    tracks, warnings = engine._background_tracks(
+        accompaniment, mixture, gain=1.0, duration=duration
+    )
+
+    by_id = {track.track_id: track for track in tracks}
+    assert set(by_id) == {"background", "music", "music.vocals"}
+    assert warnings == []
+    assert by_id["music.vocals"].kind is TrackKind.MUSIC_VOCALS
+    assert by_id["music.vocals"].clips[0].start_ms == 1000
+    assert by_id["music.vocals"].clips[0].end_ms == 1100
+    assert np.max(np.abs(by_id["music.vocals"].audio[: sample_rate - 10])) < 0.01
+    assert by_id["music.vocals"].models == ("audio-tagger", "spleeter")
+    np.testing.assert_allclose(by_id["background"].audio, accompaniment, atol=1e-7)
+
+    monkeypatch.setattr(
+        "bvr.decomposer.SoundscapeAnalyzer.frames",
+        lambda self, samples, sample_rate: [
+            SoundscapeFrame(
+                start=0.0,
+                end=duration,
+                family="music",
+                confidence=0.20,
+                speech_probability=0.95,
+                events=(("Speech", 0.95),),
+                scores=(("music", 0.20), ("singing", 0.01)),
+            )
+        ],
+    )
+    _, speech_warnings = engine._background_tracks(
+        accompaniment, mixture, gain=1.0, duration=duration
+    )
+
+    assert "possible_unresolved_speech_in_background" in speech_warnings
+
+    monkeypatch.setattr(
+        "bvr.decomposer.SoundscapeAnalyzer.frames",
+        lambda self, samples, sample_rate: [
+            SoundscapeFrame(
+                start=0.0,
+                end=2.0,
+                family="music",
+                confidence=0.20,
+                speech_probability=0.95,
+                events=(("Speech", 0.95),),
+                scores=(("music", 0.20), ("singing", 0.01)),
+            ),
+            SoundscapeFrame(
+                start=2.0,
+                end=duration,
+                family="music",
+                confidence=0.95,
+                speech_probability=0.05,
+                events=(("Music", 0.95),),
+                scores=(("music", 0.95), ("singing", 0.01)),
+            ),
+        ],
+    )
+    quiet_speech_residual = accompaniment.copy()
+    quiet_speech_residual[: 2 * sample_rate] *= 0.002
+    _, quiet_warnings = engine._background_tracks(
+        quiet_speech_residual, mixture, gain=1.0, duration=duration
+    )
+
+    assert "possible_unresolved_speech_in_background" not in quiet_warnings

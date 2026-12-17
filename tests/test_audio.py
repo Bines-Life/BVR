@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import soundfile as sf
 
-from bvr.audio import AudioData, load_audio, normalize_level, rms_dbfs
+import bvr.audio as audio_module
+from bvr.audio import (
+    AudioData,
+    load_audio,
+    load_master_audio,
+    normalize_level,
+    rms_dbfs,
+)
 from bvr.errors import AudioLoadError
 
 
@@ -47,3 +57,85 @@ def test_normalize_level_sets_rms_without_exceeding_peak_ceiling() -> None:
 def test_silence_stays_silent() -> None:
     normalized = normalize_level(np.zeros(1000, dtype=np.float32))
     assert np.array_equal(normalized, np.zeros(1000, dtype=np.float32))
+
+
+def test_afconvert_fallback_preserves_master_layout(tmp_path, monkeypatch) -> None:
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video container")
+    sample_rate = 44100
+    time = np.arange(4410, dtype=np.float32) / sample_rate
+    stereo = np.column_stack(
+        [
+            0.4 * np.sin(2 * np.pi * 220 * time),
+            0.2 * np.sin(2 * np.pi * 440 * time),
+        ]
+    ).astype(np.float32)
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        output = command[-1]
+        sf.write(output, stereo, sample_rate, subtype="PCM_16")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(
+        audio_module.shutil,
+        "which",
+        lambda name: "/usr/bin/afconvert" if name == "afconvert" else None,
+    )
+    monkeypatch.setattr(audio_module.subprocess, "run", fake_run)
+
+    master = load_master_audio(video)
+    analysis = load_audio(video)
+
+    assert len(calls) == 2
+    assert all(call[0] == "/usr/bin/afconvert" for call in calls)
+    assert all(call[1:5] == ["-f", "WAVE", "-d", "LEI16"] for call in calls)
+    assert master.sample_rate == sample_rate
+    assert master.channels == 2
+    assert master.frame_count == len(stereo)
+    assert np.allclose(master.samples, stereo, atol=1e-4)
+    assert analysis.sample_rate == 16000
+    assert analysis.source_sample_rate == sample_rate
+    assert analysis.source_channels == 2
+    assert len(analysis.samples) == 1600
+
+
+def test_afconvert_failure_falls_back_to_ffmpeg(tmp_path, monkeypatch) -> None:
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"video container")
+    pcm = np.linspace(-0.25, 0.25, 1600, dtype="<f4")
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        if command[0] == "/usr/bin/afconvert":
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"failed")
+        return SimpleNamespace(returncode=0, stdout=pcm.tobytes(), stderr=b"")
+
+    def fake_which(name: str) -> str | None:
+        return {
+            "afconvert": "/usr/bin/afconvert",
+            "ffmpeg": "/usr/bin/ffmpeg",
+        }.get(name)
+
+    monkeypatch.setattr(audio_module.shutil, "which", fake_which)
+    monkeypatch.setattr(audio_module.subprocess, "run", fake_run)
+
+    analysis = load_audio(media)
+
+    assert [call[0] for call in calls] == ["/usr/bin/afconvert", "/usr/bin/ffmpeg"]
+    assert analysis.source_sample_rate == 16000
+    assert analysis.source_channels == 1
+    assert np.allclose(analysis.samples, pcm)
+
+
+def test_failed_external_decoders_preserve_audio_load_error(
+    tmp_path, monkeypatch
+) -> None:
+    media = tmp_path / "broken.bin"
+    media.write_bytes(b"not audio")
+    monkeypatch.setattr(audio_module.shutil, "which", lambda name: None)
+
+    with pytest.raises(AudioLoadError, match="无法解码音频文件 broken.bin"):
+        load_audio(media)

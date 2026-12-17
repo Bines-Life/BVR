@@ -702,6 +702,7 @@ class AdaptivePyannoteDiarizer:
                         "method": "local-slot-fallback",
                         "fallback_reason": "no_ready_embeddings",
                     },
+                    raw_segments=fallback_segments,
                 )
 
             clustered, assignments, silhouettes, kept_count = self._cluster_slots(
@@ -812,4 +813,5 @@ class AdaptivePyannoteDiarizer:
                 cluster_centroids=centroids,
                 clustering=summary,
                 reliable_segments=reliable_padding,
+                raw_segments=segments,
             )

@@ -15,12 +15,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.util import find_spec
+from itertools import pairwise
 from math import gcd
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import correlate, resample_poly
+from scipy.signal import correlate, find_peaks, resample_poly
 from scipy.signal.windows import tukey
 
 from .audio import (
@@ -53,7 +54,12 @@ from .separation import (
     SpleeterSeparator,
     TargetSpeakerExtractor,
 )
-from .soundscape import EventRegion, SoundscapeAnalyzer, smooth_and_merge_frames
+from .soundscape import (
+    EventRegion,
+    SoundscapeAnalyzer,
+    SoundscapeFrame,
+    smooth_and_merge_frames,
+)
 from .speaker_clustering import (
     SPEAKER_COUNT_MODES,
     PrototypeMatch,
@@ -80,6 +86,30 @@ _WINDOWED_RECALL_WEIGHT = 0.8
 _WINDOWED_DENSE_WINDOW_SECONDS = 4.0
 _WINDOWED_DENSE_HOP_SECONDS = 1.0
 _WINDOWED_DENSE_MAX_CANDIDATES = 5
+_MUSIC_FIRST_VOCAL_WINDOW_SECONDS = 0.10
+_MUSIC_FIRST_VOCAL_HOP_SECONDS = 0.05
+_MUSIC_FIRST_VOCAL_MIN_DBFS = -42.0
+_MUSIC_FIRST_VOCAL_RELATIVE_DB = -12.0
+_MUSIC_FIRST_ACTIVITY_GAP_SECONDS = 0.10
+_MUSIC_FIRST_RAW_ACTIVITY_SECONDS = 0.30
+_MUSIC_FIRST_MIN_ACTIVITY_SECONDS = 0.35
+_MUSIC_FIRST_SPEECH_MERGE_GAP_SECONDS = 0.05
+_MUSIC_FIRST_MUSIC_MERGE_GAP_SECONDS = 0.80
+_MUSIC_FIRST_MIN_MUSIC_EVIDENCE_SECONDS = 1.0
+_MUSIC_FIRST_MIN_MUSIC_EVIDENCE_RATIO = 0.15
+_MUSIC_FIRST_MAX_RECONSTRUCTION_ERROR = 0.15
+_MUSIC_FIRST_SPEAKER_SIMILARITY = 0.50
+_MUSIC_FIRST_MIN_DIARIZATION_OVERLAP_SECONDS = 0.15
+_MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO = 0.30
+_MUSIC_FIRST_SPLIT_MIN_REGION_SECONDS = 2.5
+_MUSIC_FIRST_SPLIT_MIN_TURN_SECONDS = 0.85
+_MUSIC_FIRST_SPLIT_CONTEXT_SECONDS = 0.85
+_MUSIC_FIRST_SPLIT_EDGE_GUARD_SECONDS = 0.08
+_MUSIC_FIRST_SPLIT_VALLEY_WINDOW_SECONDS = 0.10
+_MUSIC_FIRST_SPLIT_VALLEY_HOP_SECONDS = 0.05
+_MUSIC_FIRST_SPLIT_MIN_VALLEY_SEPARATION_SECONDS = 0.25
+_MUSIC_FIRST_SPLIT_MIN_PROMINENCE_DB = 3.0
+_MUSIC_FIRST_SPLIT_MAX_CANDIDATES = 12
 
 
 @dataclass(frozen=True)
@@ -118,6 +148,7 @@ class DecompositionConfig:
     enable_blind_speaker_discovery: bool = True
     enable_music_separation: bool = True
     enable_event_tracks: bool = True
+    music_first_speaker_similarity: float = _MUSIC_FIRST_SPEAKER_SIMILARITY
 
     event_window_seconds: float = 2.0
     event_hop_seconds: float = 1.0
@@ -169,6 +200,7 @@ class DecompositionConfig:
             "semantic_speech_threshold",
             "extraction_consistency_threshold",
             "extraction_consistency_margin",
+            "music_first_speaker_similarity",
         ):
             value = float(getattr(self, name))
             if not 0.0 <= value <= 1.0:
@@ -237,6 +269,40 @@ class _RenderedTrack:
     notes: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class _ClassifiedVocalRegion:
+    start: float
+    end: float
+    kind: str
+    confidence: float
+    speech_probability: float
+    music_probability: float
+    singing_probability: float
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+@dataclass(frozen=True)
+class _MusicFirstState:
+    vocals_scaled: np.ndarray
+    accompaniment_scaled: np.ndarray
+    vocal_music_intervals: tuple[tuple[float, float], ...]
+    music_intervals: tuple[tuple[float, float], ...]
+    unclassified_intervals: tuple[tuple[float, float], ...]
+    mixture_frames: tuple[SoundscapeFrame, ...]
+    vocal_music_confidence: float
+    music_confidence: float
+    reconstruction_error: float
+    route: str
+    speech_turns: int
+    background_models: tuple[str, ...]
+    overlap_residual_ratio: float | None = None
+    unresolved_overlap: bool = False
+    conservative_embedding_fallbacks: int = 0
+
+
 def _normalized_with_gain(samples: np.ndarray) -> tuple[np.ndarray, float]:
     centered = remove_dc(samples)
     if len(centered) == 0:
@@ -262,6 +328,307 @@ def _relative_rms(samples: np.ndarray, reference: np.ndarray) -> float:
     return numerator / denominator
 
 
+def _fit_music_stems(
+    mixture: np.ndarray,
+    vocals: np.ndarray,
+    accompaniment: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Fit Spleeter stems back to the mixture without changing their masks."""
+    if len(mixture) == 0 or not (
+        len(mixture) == len(vocals) == len(accompaniment)
+    ):
+        return None
+    matrix = np.stack(
+        (
+            remove_dc(vocals).astype(np.float64),
+            remove_dc(accompaniment).astype(np.float64),
+        ),
+        axis=1,
+    )
+    target = remove_dc(mixture).astype(np.float64)
+    coefficients, *_ = np.linalg.lstsq(matrix, target, rcond=None)
+    if coefficients.shape != (2,) or not np.all(np.isfinite(coefficients)):
+        return None
+    if np.any((np.abs(coefficients) < 0.10) | (np.abs(coefficients) > 10.0)):
+        return None
+    fitted_vocals = (vocals * float(coefficients[0])).astype(np.float32)
+    fitted_accompaniment = (accompaniment * float(coefficients[1])).astype(
+        np.float32
+    )
+    reconstructed = fitted_vocals.astype(np.float64) + fitted_accompaniment
+    error = float(
+        np.linalg.norm(target - reconstructed)
+        / max(1e-12, float(np.linalg.norm(target)))
+    )
+    if not np.isfinite(error):
+        return None
+    return fitted_vocals, fitted_accompaniment, error
+
+
+def _detect_vocal_activity(
+    vocals: np.ndarray,
+    accompaniment: np.ndarray,
+    sample_rate: int,
+) -> list[tuple[float, float]]:
+    """Find coarse vocal runs before semantic speech/singing classification."""
+    if len(vocals) == 0 or len(vocals) != len(accompaniment):
+        return []
+    window = max(1, round(_MUSIC_FIRST_VOCAL_WINDOW_SECONDS * sample_rate))
+    hop = max(1, round(_MUSIC_FIRST_VOCAL_HOP_SECONDS * sample_rate))
+    if len(vocals) < window:
+        return []
+    vocal64 = vocals.astype(np.float64)
+    accompaniment64 = accompaniment.astype(np.float64)
+    vocal_energy = np.concatenate(([0.0], np.cumsum(vocal64 * vocal64)))
+    accompaniment_energy = np.concatenate(
+        ([0.0], np.cumsum(accompaniment64 * accompaniment64))
+    )
+    active: list[tuple[int, int]] = []
+    run_start: int | None = None
+    for offset in range(0, len(vocals) - window + 1, hop):
+        vocal_rms = float(
+            np.sqrt(
+                max(0.0, vocal_energy[offset + window] - vocal_energy[offset])
+                / window
+            )
+        )
+        accompaniment_rms = float(
+            np.sqrt(
+                max(
+                    0.0,
+                    accompaniment_energy[offset + window]
+                    - accompaniment_energy[offset],
+                )
+                / window
+            )
+        )
+        vocal_db = 20.0 * np.log10(vocal_rms) if vocal_rms > 1e-12 else -120.0
+        accompaniment_db = (
+            20.0 * np.log10(accompaniment_rms)
+            if accompaniment_rms > 1e-12
+            else -120.0
+        )
+        is_active = bool(
+            vocal_db >= _MUSIC_FIRST_VOCAL_MIN_DBFS
+            and vocal_db - accompaniment_db >= _MUSIC_FIRST_VOCAL_RELATIVE_DB
+        )
+        if is_active and run_start is None:
+            run_start = offset
+        elif not is_active and run_start is not None:
+            active.append((run_start, offset + window))
+            run_start = None
+    if run_start is not None:
+        active.append((run_start, len(vocals)))
+
+    merged: list[list[int]] = []
+    max_gap = round(_MUSIC_FIRST_ACTIVITY_GAP_SECONDS * sample_rate)
+    min_raw_duration = round(_MUSIC_FIRST_RAW_ACTIVITY_SECONDS * sample_rate)
+    min_duration = round(_MUSIC_FIRST_MIN_ACTIVITY_SECONDS * sample_rate)
+    for start, end in active:
+        if end - start < min_raw_duration:
+            continue
+        if merged and start - merged[-1][1] <= max_gap:
+            merged[-1][1] = end
+        else:
+            merged.append([start, end])
+    return [
+        (start / sample_rate, end / sample_rate)
+        for start, end in merged
+        if end - start >= min_duration
+    ]
+
+
+def _weighted_frame_scores(
+    frames: Sequence[SoundscapeFrame], start: float, end: float
+) -> tuple[float, float, float]:
+    speech = music = singing = total = 0.0
+    for frame in frames:
+        overlap = min(end, frame.end) - max(start, frame.start)
+        if overlap <= 0.0:
+            continue
+        scores = dict(frame.scores)
+        speech += frame.speech_probability * overlap
+        music += scores.get("music", 0.0) * overlap
+        singing += scores.get("singing", 0.0) * overlap
+        total += overlap
+    if total <= 0.0:
+        return 0.0, 0.0, 0.0
+    return speech / total, music / total, singing / total
+
+
+def _classify_vocal_regions(
+    intervals: Sequence[tuple[float, float]],
+    frames: Sequence[SoundscapeFrame],
+    *,
+    speech_threshold: float,
+    event_threshold: float,
+) -> list[_ClassifiedVocalRegion]:
+    classified: list[_ClassifiedVocalRegion] = []
+    for start, end in intervals:
+        speech, music, singing = _weighted_frame_scores(frames, start, end)
+        if speech >= speech_threshold:
+            kind = "speech"
+            confidence = speech
+        elif singing >= event_threshold or music >= event_threshold:
+            kind = "vocal_music"
+            confidence = max(music, singing)
+        else:
+            kind = "other"
+            confidence = max(0.0, 1.0 - max(speech, music, singing))
+        classified.append(
+            _ClassifiedVocalRegion(
+                start=start,
+                end=end,
+                kind=kind,
+                confidence=float(np.clip(confidence, 0.0, 1.0)),
+                speech_probability=speech,
+                music_probability=music,
+                singing_probability=singing,
+            )
+        )
+    return classified
+
+
+def _merge_classified_vocal_regions(
+    regions: Sequence[_ClassifiedVocalRegion],
+) -> list[_ClassifiedVocalRegion]:
+    merged: list[_ClassifiedVocalRegion] = []
+    for region in sorted(regions, key=lambda item: item.start):
+        if (
+            merged
+            and merged[-1].kind == region.kind
+            and region.start - merged[-1].end
+            <= (
+                _MUSIC_FIRST_SPEECH_MERGE_GAP_SECONDS
+                if region.kind == "speech"
+                else _MUSIC_FIRST_MUSIC_MERGE_GAP_SECONDS
+                if region.kind == "vocal_music"
+                else _MUSIC_FIRST_ACTIVITY_GAP_SECONDS
+            )
+        ):
+            previous = merged[-1]
+            total = max(1e-9, previous.duration + region.duration)
+            merged[-1] = _ClassifiedVocalRegion(
+                start=previous.start,
+                end=max(previous.end, region.end),
+                kind=region.kind,
+                confidence=(
+                    previous.confidence * previous.duration
+                    + region.confidence * region.duration
+                )
+                / total,
+                speech_probability=(
+                    previous.speech_probability * previous.duration
+                    + region.speech_probability * region.duration
+                )
+                / total,
+                music_probability=(
+                    previous.music_probability * previous.duration
+                    + region.music_probability * region.duration
+                )
+                / total,
+                singing_probability=(
+                    previous.singing_probability * previous.duration
+                    + region.singing_probability * region.duration
+                )
+                / total,
+            )
+        else:
+            merged.append(region)
+    return merged
+
+
+def _pad_classified_vocal_regions(
+    regions: Sequence[_ClassifiedVocalRegion],
+    *,
+    padding: float,
+    duration: float,
+) -> list[tuple[_ClassifiedVocalRegion, float, float]]:
+    """Pad each region without allowing opposite classes to overlap."""
+    ordered = sorted(regions, key=lambda item: item.start)
+    bounds = [
+        [max(0.0, item.start - padding), min(duration, item.end + padding)]
+        for item in ordered
+    ]
+    for index in range(len(ordered) - 1):
+        left, right = ordered[index], ordered[index + 1]
+        if bounds[index][1] <= bounds[index + 1][0]:
+            continue
+        if left.end <= right.start:
+            split = (left.end + right.start) / 2.0
+            bounds[index][1] = min(bounds[index][1], split)
+            bounds[index + 1][0] = max(bounds[index + 1][0], split)
+    return [
+        (region, start, end)
+        for region, (start, end) in zip(ordered, bounds, strict=True)
+        if end > start
+    ]
+
+
+def _similarity_speaker_groups(
+    embeddings: Sequence[np.ndarray],
+    weights: Sequence[float],
+    *,
+    similarity_threshold: float,
+    max_speakers: int,
+    target_speakers: int,
+) -> list[list[int]]:
+    """Average-linkage groups with an explicit similarity floor.
+
+    The target count only caps a naturally over-split partition. It never
+    fabricates another speaker when fewer distinct turns are present.
+    """
+    if not embeddings or len(embeddings) != len(weights):
+        return []
+    normalized = [l2_normalize(item) for item in embeddings]
+    members = [[index] for index in range(len(normalized))]
+    centroids = [item.astype(np.float64) for item in normalized]
+    totals = [max(1e-6, float(item)) for item in weights]
+    while len(members) > 1:
+        best_pair: tuple[int, int] | None = None
+        best_similarity = -2.0
+        for left in range(len(members)):
+            for right in range(left + 1, len(members)):
+                similarity = float(np.dot(centroids[left], centroids[right]))
+                if similarity > best_similarity:
+                    best_similarity = similarity
+                    best_pair = (left, right)
+        must_merge = (
+            best_similarity >= similarity_threshold
+            or len(members) > max_speakers
+            or (target_speakers > 0 and len(members) > target_speakers)
+        )
+        if best_pair is None or not must_merge:
+            break
+        left, right = best_pair
+        combined = centroids[left] * totals[left] + centroids[right] * totals[right]
+        totals[left] += totals[right]
+        centroids[left] = combined / max(1e-12, np.linalg.norm(combined))
+        members[left].extend(members[right])
+        del members[right]
+        del centroids[right]
+        del totals[right]
+    return sorted(
+        (sorted(group) for group in members),
+        key=lambda group: group[0],
+    )
+
+
+def _has_speaker_overlap(
+    segments: Sequence[DiarizationSegment], minimum_overlap: float
+) -> bool:
+    ordered = sorted(segments, key=lambda item: item.start)
+    for index, left in enumerate(ordered):
+        for right in ordered[index + 1 :]:
+            if right.start >= left.end:
+                break
+            if left.speaker == right.speaker:
+                continue
+            if min(left.end, right.end) - max(left.start, right.start) >= minimum_overlap:
+                return True
+    return False
+
+
 def _fade_regions(
     samples: np.ndarray,
     sample_rate: int,
@@ -285,6 +652,272 @@ def _fade_regions(
             chunk[:fade] *= ramp
             chunk[-fade:] *= ramp[::-1]
         result[first:last] = chunk
+    return result
+
+
+def _active_rms_dbfs(
+    samples: np.ndarray,
+    sample_rate: int,
+    intervals: Sequence[tuple[float, float]],
+) -> float | None:
+    """Measure only the samples retained by a sparse set of clips."""
+    active_energy = 0.0
+    active_samples = 0
+    for start, end in merge_intervals(intervals):
+        first = max(0, min(len(samples), round(start * sample_rate)))
+        last = max(first, min(len(samples), round(end * sample_rate)))
+        if last <= first:
+            continue
+        chunk = np.asarray(samples[first:last], dtype=np.float64)
+        active_energy += float(np.sum(chunk * chunk))
+        active_samples += last - first
+    if active_samples == 0 or active_energy <= 0.0:
+        return None
+    rms = float(np.sqrt(active_energy / active_samples))
+    return float(20.0 * np.log10(rms)) if rms > 0.0 else None
+
+
+def _signal_residual_ratio(source: np.ndarray, extracted: np.ndarray) -> float:
+    """Return the unextracted fraction relative to an expected speech signal."""
+    expected = np.asarray(source, dtype=np.float64)
+    actual = np.asarray(extracted, dtype=np.float64)
+    if expected.shape != actual.shape:
+        return 1.0
+    denominator = float(np.linalg.norm(expected))
+    if denominator <= 1e-12:
+        return 0.0
+    return float(np.linalg.norm(expected - actual) / denominator)
+
+
+def _mask_music_first_turn(
+    vocals: np.ndarray,
+    accompaniment: np.ndarray,
+    sample_rate: int,
+    *,
+    active_start: float,
+    active_end: float,
+    start: float,
+    end: float,
+    fade_ms: float,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Mask one speech turn after removing its projection on accompaniment.
+
+    Spleeter occasionally leaves a small amount of the music bed in its vocal
+    stem.  Projecting that component out changes the turn RMS by well under a
+    tenth of a decibel on ordinary speech, while removing correlated music
+    from the rendered speech track.  The compensation is bounded and skipped
+    when accompaniment itself is negligible or implausibly dominant.
+    """
+    first = max(0, min(len(vocals), round(start * sample_rate)))
+    last = max(first, min(len(vocals), round(end * sample_rate)))
+    if last <= first:
+        empty = np.zeros(len(vocals), dtype=np.float32)
+        return empty, np.zeros(0, dtype=np.float32), 0.0
+    active_first = max(first, min(last, round(active_start * sample_rate)))
+    active_last = max(active_first, min(last, round(active_end * sample_rate)))
+    alpha = 0.0
+    if active_last > active_first:
+        active_vocals = vocals[active_first:active_last].astype(np.float64)
+        active_music = accompaniment[active_first:active_last].astype(np.float64)
+        denominator = float(np.dot(active_music, active_music))
+        music_level = rms_dbfs(accompaniment[active_first:active_last])
+        if denominator > 1e-12 and music_level is not None and music_level >= -55.0:
+            candidate_alpha = float(np.dot(active_vocals, active_music) / denominator)
+            if np.isfinite(candidate_alpha) and abs(candidate_alpha) <= 0.25:
+                alpha = candidate_alpha
+    cleaned = np.zeros_like(vocals, dtype=np.float32)
+    if alpha == 0.0:
+        cleaned[first:last] = vocals[first:last]
+    else:
+        cleaned[first:last] = (
+            vocals[first:last].astype(np.float64)
+            - alpha * accompaniment[first:last].astype(np.float64)
+        ).astype(np.float32)
+    masked = _fade_regions(cleaned, sample_rate, [(start, end)], fade_ms=fade_ms)
+    return masked, masked[first:last], alpha
+
+
+def _clean_music_first_segment(
+    vocals: np.ndarray,
+    accompaniment: np.ndarray,
+    first: int,
+    last: int,
+) -> np.ndarray:
+    """Project one short segment away from locally correlated accompaniment."""
+    vocal_slice = np.asarray(vocals[first:last], dtype=np.float64)
+    music_slice = np.asarray(accompaniment[first:last], dtype=np.float64)
+    denominator = float(np.dot(music_slice, music_slice))
+    if denominator <= 1e-12 or len(vocal_slice) == 0:
+        return vocal_slice.astype(np.float32)
+    alpha = float(np.dot(vocal_slice, music_slice) / denominator)
+    alpha = float(np.clip(alpha, -0.25, 0.25))
+    return (vocal_slice - alpha * music_slice).astype(np.float32)
+
+
+def _split_music_first_speech_regions(
+    regions: Sequence[
+        tuple[_ClassifiedVocalRegion, float, float]
+    ],
+    vocals: np.ndarray,
+    accompaniment: np.ndarray,
+    embedder: CamPlusEmbedder,
+    engine_config: EngineConfig,
+    sample_rate: int,
+    *,
+    similarity_threshold: float,
+) -> list[tuple[_ClassifiedVocalRegion, float, float]]:
+    """Recover speaker changes bridged by residual music in a long speech run.
+
+    Energy valleys propose candidate boundaries. A boundary is accepted only
+    when embeddings measured before and after it are below the speaker
+    similarity threshold, so ordinary pauses within one speaker are retained.
+    """
+    result: list[tuple[_ClassifiedVocalRegion, float, float]] = []
+    window_samples = max(
+        1,
+        round(_MUSIC_FIRST_SPLIT_VALLEY_WINDOW_SECONDS * sample_rate),
+    )
+    hop_samples = max(
+        1,
+        round(_MUSIC_FIRST_SPLIT_VALLEY_HOP_SECONDS * sample_rate),
+    )
+    for region, start, end in regions:
+        duration = end - start
+        if duration < max(
+            _MUSIC_FIRST_SPLIT_MIN_REGION_SECONDS,
+            _MUSIC_FIRST_SPLIT_MIN_TURN_SECONDS * 2.0,
+        ):
+            result.append((region, start, end))
+            continue
+        region_first = max(0, min(len(vocals), round(start * sample_rate)))
+        region_last = max(
+            region_first,
+            min(len(vocals), round(end * sample_rate)),
+        )
+        if region_last - region_first < window_samples:
+            result.append((region, start, end))
+            continue
+        centers: list[float] = []
+        levels: list[float] = []
+        for offset in range(
+            region_first,
+            region_last - window_samples + 1,
+            hop_samples,
+        ):
+            cleaned = _clean_music_first_segment(
+                vocals,
+                accompaniment,
+                offset,
+                offset + window_samples,
+            )
+            mean_square = float(np.mean(cleaned.astype(np.float64) ** 2))
+            levels.append(10.0 * np.log10(max(mean_square, 1e-24)))
+            centers.append((offset + window_samples / 2.0) / sample_rate)
+        if len(levels) < 3:
+            result.append((region, start, end))
+            continue
+        level_array = np.asarray(levels, dtype=np.float64)
+        minimum_distance = max(
+            1,
+            round(
+                _MUSIC_FIRST_SPLIT_MIN_VALLEY_SEPARATION_SECONDS / (
+                    hop_samples / sample_rate
+                )
+            ),
+        )
+        peak_indices, _ = find_peaks(
+            -level_array,
+            distance=minimum_distance,
+            prominence=_MUSIC_FIRST_SPLIT_MIN_PROMINENCE_DB,
+        )
+        candidates = sorted(
+            (
+                (float(level_array[index]), float(centers[index]))
+                for index in peak_indices
+                if centers[index] - start >= _MUSIC_FIRST_SPLIT_MIN_TURN_SECONDS
+                and end - centers[index] >= _MUSIC_FIRST_SPLIT_MIN_TURN_SECONDS
+            ),
+            key=lambda item: item[0],
+        )[:_MUSIC_FIRST_SPLIT_MAX_CANDIDATES]
+        accepted: list[tuple[float, float]] = []
+        for _, center in candidates:
+            left_end = max(
+                start,
+                center - _MUSIC_FIRST_SPLIT_EDGE_GUARD_SECONDS,
+            )
+            left_start = max(
+                start,
+                left_end - _MUSIC_FIRST_SPLIT_CONTEXT_SECONDS,
+            )
+            right_start = min(
+                end,
+                center + _MUSIC_FIRST_SPLIT_EDGE_GUARD_SECONDS,
+            )
+            right_end = min(
+                end,
+                right_start + _MUSIC_FIRST_SPLIT_CONTEXT_SECONDS,
+            )
+            if left_end <= left_start or right_end <= right_start:
+                continue
+            left_audio = _clean_music_first_segment(
+                vocals,
+                accompaniment,
+                round(left_start * sample_rate),
+                round(left_end * sample_rate),
+            )
+            right_audio = _clean_music_first_segment(
+                vocals,
+                accompaniment,
+                round(right_start * sample_rate),
+                round(right_end * sample_rate),
+            )
+            try:
+                left_windows = extract_windows(
+                    embedder,
+                    left_audio,
+                    engine_config,
+                )
+                right_windows = extract_windows(
+                    embedder,
+                    right_audio,
+                    engine_config,
+                )
+                if not left_windows or not right_windows:
+                    continue
+                left_embedding = l2_normalize(
+                    weighted_aggregate(
+                        [item.embedding for item in left_windows],
+                        [item.weight for item in left_windows],
+                    )
+                )
+                right_embedding = l2_normalize(
+                    weighted_aggregate(
+                        [item.embedding for item in right_windows],
+                        [item.weight for item in right_windows],
+                    )
+                )
+                similarity = float(np.dot(left_embedding, right_embedding))
+            except (BvrError, OSError, RuntimeError, ValueError):
+                continue
+            if similarity < similarity_threshold:
+                accepted.append((similarity, center))
+        boundaries: list[float] = [start]
+        for _, center in sorted(accepted):
+            if all(
+                abs(center - existing) >= _MUSIC_FIRST_SPLIT_MIN_TURN_SECONDS
+                for existing in boundaries
+            ) and end - center >= _MUSIC_FIRST_SPLIT_MIN_TURN_SECONDS:
+                boundaries.append(center)
+        boundaries.append(end)
+        boundaries.sort()
+        for left, right in pairwise(boundaries):
+            result.append(
+                (
+                    replace(region, start=left, end=right),
+                    left,
+                    right,
+                )
+            )
     return result
 
 
@@ -448,6 +1081,7 @@ class Decomposer:
             and self.models.spleeter_accompaniment is not None
             else None
         )
+        self._music_first_state: _MusicFirstState | None = None
         self._gallery: Gallery | None = None
         self._gallery_warning = ""
         if gallery_path is not None:
@@ -1995,6 +2629,448 @@ class Decomposer:
     def _extract_speech_tracks(
         self, mixture_scaled: np.ndarray
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
+        # A Decomposer instance can process several files in one evaluation
+        # run, so any pending music-first context must never leak across calls.
+        self._music_first_state = None
+        music_first = self._extract_music_first_speech_tracks(mixture_scaled)
+        if music_first is not None:
+            return music_first
+        return self._extract_conventional_speech_tracks(mixture_scaled)
+
+    def _extract_music_first_speech_tracks(
+        self, mixture_scaled: np.ndarray
+    ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]] | None:
+        """Separate vocals from accompaniment before speech diarization.
+
+        Spleeter is used only when the full mixture contains sustained music
+        evidence and the two fitted stems reconstruct that mixture accurately.
+        Speech-only recordings therefore stay on the established SepFormer /
+        VoxLock route.
+        """
+        cfg = self.config
+        music = getattr(self, "_music", None)
+        semantic = getattr(self, "_semantic", None)
+        embedder = getattr(self, "_embedder", None)
+        if (
+            music is None
+            or semantic is None
+            or embedder is None
+            or not cfg.enable_music_separation
+            or not cfg.enable_event_tracks
+            or len(mixture_scaled) == 0
+        ):
+            return None
+        sample_rate = int(getattr(self, "sample_rate", 16000))
+        duration = len(mixture_scaled) / float(sample_rate)
+        analyzer = SoundscapeAnalyzer(
+            semantic,
+            window_seconds=cfg.event_window_seconds,
+            hop_seconds=cfg.event_hop_seconds,
+            confidence_threshold=cfg.event_threshold,
+        )
+        mixture_frames = tuple(analyzer.frames(mixture_scaled, sample_rate))
+        strong_music_seconds = 0.0
+        strong_music_scores: list[float] = []
+        for frame in mixture_frames:
+            scores = dict(frame.scores)
+            evidence = max(scores.get("music", 0.0), scores.get("singing", 0.0))
+            if evidence >= 0.50:
+                strong_music_seconds += frame.end - frame.start
+                strong_music_scores.append(evidence)
+        required_music_seconds = max(
+            _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_SECONDS,
+            duration * _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_RATIO,
+        )
+        if strong_music_seconds < required_music_seconds:
+            return None
+        try:
+            raw_vocals, raw_accompaniment = music.separate(
+                mixture_scaled, sample_rate
+            )
+        except (ModelError, OSError, RuntimeError, ValueError):
+            return None
+        fitted = _fit_music_stems(
+            mixture_scaled, raw_vocals, raw_accompaniment
+        )
+        if fitted is None:
+            return None
+        vocals_scaled, accompaniment_scaled, reconstruction_error = fitted
+        if reconstruction_error > _MUSIC_FIRST_MAX_RECONSTRUCTION_ERROR:
+            return None
+        activity = _detect_vocal_activity(
+            vocals_scaled, accompaniment_scaled, sample_rate
+        )
+        if sum(end - start for start, end in activity) < max(
+            _MUSIC_FIRST_MIN_ACTIVITY_SECONDS,
+            cfg.min_speaker_track_seconds,
+        ):
+            return None
+        classified = _classify_vocal_regions(
+            activity,
+            mixture_frames,
+            speech_threshold=max(0.50, cfg.semantic_speech_threshold),
+            event_threshold=max(0.35, cfg.event_threshold),
+        )
+        merged_regions = _merge_classified_vocal_regions(classified)
+        padded_regions = _pad_classified_vocal_regions(
+            merged_regions,
+            padding=cfg.diarization_boundary_padding_seconds,
+            duration=duration,
+        )
+        # Activity detection already includes conservative frame guards. Do
+        # not re-introduce the full silence/music guard as speech clip time;
+        # that made short turns start in the accompaniment before the voice.
+        speech_regions = [
+            (region, region.start, region.end)
+            for region in merged_regions
+            if region.kind == "speech"
+        ]
+        if speech_regions:
+            speech_regions = _split_music_first_speech_regions(
+                speech_regions,
+                vocals_scaled,
+                accompaniment_scaled,
+                embedder,
+                self._engine_config,
+                sample_rate,
+                similarity_threshold=cfg.music_first_speaker_similarity,
+            )
+        vocal_music_regions = [
+            (region, start, end)
+            for region, start, end in padded_regions
+            if region.kind == "vocal_music"
+        ]
+        unclassified_regions = [
+            (region, start, end)
+            for region, start, end in padded_regions
+            if region.kind == "other"
+        ]
+        vocal_music_intervals = tuple(
+            (start, end) for _, start, end in vocal_music_regions
+        )
+        vocal_music_audio = _fade_regions(
+            vocals_scaled,
+            sample_rate,
+            vocal_music_intervals,
+            fade_ms=cfg.fade_ms,
+        )
+        music_intervals = tuple(
+            merge_intervals(
+                [
+                    (frame.start, frame.end)
+                    for frame in mixture_frames
+                    if max(
+                        dict(frame.scores).get("music", 0.0),
+                        dict(frame.scores).get("singing", 0.0),
+                    )
+                    >= max(0.35, cfg.event_threshold)
+                ],
+                max_gap_seconds=max(1.0, cfg.event_hop_seconds * 1.5),
+                min_duration_seconds=cfg.min_event_track_seconds,
+            )
+        )
+        if not music_intervals:
+            music_intervals = vocal_music_intervals
+        vocal_music_confidence = (
+            sum(region.confidence * (end - start) for region, start, end in vocal_music_regions)
+            / max(
+                1e-9,
+                sum(end - start for _, start, end in vocal_music_regions),
+            )
+            if vocal_music_regions
+            else 0.0
+        )
+        unclassified_intervals = tuple(
+            (start, end) for _, start, end in unclassified_regions
+        )
+        warnings: list[str] = []
+        unclassified_seconds = sum(
+            end - start for start, end in unclassified_intervals
+        )
+        if unclassified_seconds > 0.0:
+            warnings.append(
+                f"unclassified_vocal_activity_seconds={unclassified_seconds:.3f}"
+            )
+
+        speech_vocal_scaled = _fade_regions(
+            vocals_scaled,
+            sample_rate,
+            [(start, end) for _, start, end in speech_regions],
+            fade_ms=cfg.fade_ms,
+        )
+        route = "turn_grouping"
+        candidates: list[_SpeechCandidate] = []
+        overlap_residual_ratio: float | None = None
+        unresolved_overlap = False
+        conservative_embedding_fallbacks = 0
+        diarizer = getattr(self, "_diarizer", None)
+        overlap_detected = False
+        if diarizer is not None and speech_regions:
+            try:
+                overlap_result = diarizer.process(
+                    normalize_level(
+                        speech_vocal_scaled,
+                        target_rms_dbfs=self._engine_config.target_rms_dbfs,
+                        peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
+                    ),
+                    sample_rate,
+                )
+                raw_segments = (
+                    overlap_result.raw_segments
+                    if overlap_result.raw_segments
+                    else overlap_result.segments
+                )
+                overlap_detected = _has_speaker_overlap(
+                    raw_segments,
+                    _MUSIC_FIRST_MIN_DIARIZATION_OVERLAP_SECONDS,
+                )
+            except (BvrError, OSError, RuntimeError, ValueError):
+                overlap_detected = False
+        if overlap_detected:
+            conventional = self._extract_conventional_speech_tracks(
+                speech_vocal_scaled
+            )
+            conventional_candidates, _, conventional_warnings = conventional
+            if conventional_candidates:
+                candidates = [
+                    replace(
+                        candidate,
+                        origins=tuple(
+                            dict.fromkeys(
+                                (*candidate.origins, "spleeter:music_first_vocals")
+                            )
+                        ),
+                    )
+                    for candidate in conventional_candidates
+                ]
+                warnings.extend(conventional_warnings)
+                route = "overlap_separation"
+                extracted_speech = np.zeros_like(speech_vocal_scaled)
+                for candidate in candidates:
+                    extracted_speech += candidate.audio
+                overlap_residual_ratio = _signal_residual_ratio(
+                    speech_vocal_scaled, extracted_speech
+                )
+                if (
+                    overlap_residual_ratio
+                    > _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
+                ):
+                    unresolved_overlap = True
+                    warnings.append("possible_unresolved_speech_in_background")
+            else:
+                unresolved_overlap = True
+                warnings.append("possible_unresolved_overlap")
+
+        if not candidates:
+            turn_audio: list[np.ndarray] = []
+            turn_embeddings: list[np.ndarray] = []
+            turn_bounds: list[tuple[float, float, float]] = []
+            turn_residualized: list[bool] = []
+            for region, start, end in speech_regions:
+                audio, clean_slice, projection = _mask_music_first_turn(
+                    vocals_scaled,
+                    accompaniment_scaled,
+                    sample_rate,
+                    active_start=region.start,
+                    active_end=region.end,
+                    start=start,
+                    end=end,
+                    fade_ms=cfg.fade_ms,
+                )
+                if clean_slice.size == 0:
+                    continue
+                first = max(
+                    0,
+                    min(len(vocals_scaled), round(start * sample_rate)),
+                )
+                last = max(
+                    first,
+                    min(len(vocals_scaled), round(end * sample_rate)),
+                )
+                # Keep both the projected and original views when a turn was
+                # residualized. Projection is bounded and may be skipped on a
+                # different turn of the same speaker; using both views keeps
+                # identity comparison stable while still reducing music bias.
+                embedding_sources = [clean_slice]
+                if projection != 0.0:
+                    embedding_sources.append(vocals_scaled[first:last])
+                turn_embedding_parts: list[np.ndarray] = []
+                for embedding_source in embedding_sources:
+                    try:
+                        windows = extract_windows(
+                            embedder,
+                            embedding_source,
+                            self._engine_config,
+                        )
+                        if windows:
+                            turn_embedding_parts.append(
+                                weighted_aggregate(
+                                    [window.embedding for window in windows],
+                                    [window.weight for window in windows],
+                                )
+                            )
+                    except (BvrError, OSError, RuntimeError, ValueError):
+                        continue
+                embedding = (
+                    weighted_aggregate(
+                        turn_embedding_parts,
+                        [1.0] * len(turn_embedding_parts),
+                    )
+                    if turn_embedding_parts
+                    else np.zeros(0, dtype=np.float32)
+                )
+                turn_audio.append(audio)
+                turn_embeddings.append(embedding)
+                turn_bounds.append((start, end, region.confidence))
+                turn_residualized.append(projection != 0.0)
+            valid_indices = [
+                index
+                for index, embedding in enumerate(turn_embeddings)
+                if embedding.size > 0
+            ]
+            groups = _similarity_speaker_groups(
+                [turn_embeddings[index] for index in valid_indices],
+                [turn_bounds[index][1] - turn_bounds[index][0] for index in valid_indices],
+                similarity_threshold=cfg.music_first_speaker_similarity,
+                max_speakers=cfg.max_speakers,
+                target_speakers=max(0, cfg.num_speakers),
+            )
+            mapped_groups = [
+                [valid_indices[index] for index in group] for group in groups
+            ]
+            valid_set = set(valid_indices)
+            unavailable_indices = [
+                index for index in range(len(turn_audio)) if index not in valid_set
+            ]
+            if unavailable_indices:
+                conservative_embedding_fallbacks = len(unavailable_indices)
+                warnings.append(
+                    f"speech_turn_embedding_unavailable:"
+                    f"{conservative_embedding_fallbacks}"
+                )
+                if mapped_groups:
+                    largest_group = max(
+                        range(len(mapped_groups)),
+                        key=lambda group_index: sum(
+                            turn_bounds[index][1] - turn_bounds[index][0]
+                            for index in mapped_groups[group_index]
+                        ),
+                    )
+                    mapped_groups[largest_group].extend(unavailable_indices)
+                    mapped_groups[largest_group].sort()
+                else:
+                    mapped_groups = [unavailable_indices]
+            mapped_groups.sort(key=lambda group: min(group))
+            for cluster_id, group in enumerate(mapped_groups):
+                group_audio = np.zeros(len(vocals_scaled), dtype=np.float32)
+                for index in group:
+                    group_audio += turn_audio[index]
+                durations = [
+                    max(1e-6, turn_bounds[index][1] - turn_bounds[index][0])
+                    for index in group
+                ]
+                usable_embeddings = [
+                    turn_embeddings[index]
+                    for index in group
+                    if turn_embeddings[index].size > 0
+                ]
+                usable_weights = [
+                    duration
+                    for index, duration in zip(group, durations, strict=True)
+                    if turn_embeddings[index].size > 0
+                ]
+                group_embedding = (
+                    weighted_aggregate(usable_embeddings, usable_weights)
+                    if usable_embeddings
+                    else np.zeros(0, dtype=np.float32)
+                )
+                group_confidence = float(
+                    sum(
+                        turn_bounds[index][2] * duration
+                        for index, duration in zip(group, durations, strict=True)
+                    )
+                    / sum(durations)
+                )
+                origins = ["spleeter:music_first_vocals"]
+                if any(turn_residualized[index] for index in group):
+                    origins.append("accompaniment_projection")
+                if any(index in unavailable_indices for index in group):
+                    origins.append("embedding_unavailable_conservative_group")
+                candidates.append(
+                    _SpeechCandidate(
+                        audio=group_audio,
+                        clips=tuple(
+                            (
+                                turn_bounds[index][0],
+                                turn_bounds[index][1],
+                                turn_bounds[index][2],
+                            )
+                            for index in group
+                        ),
+                        embedding=group_embedding,
+                        confidence=group_confidence,
+                        origins=tuple(origins),
+                        cluster_id=cluster_id,
+                    )
+                )
+            if getattr(self, "_gallery", None) is not None:
+                for candidate in candidates:
+                    if candidate.embedding.size > 0:
+                        self._assign_known_identities([candidate])
+                candidates = self._deduplicate_known(candidates)
+            candidates.sort(key=lambda item: item.start)
+
+        residual = mixture_scaled.copy()
+        for candidate in candidates:
+            residual = residual - candidate.audio
+        residual = np.ascontiguousarray(residual - vocal_music_audio, dtype=np.float32)
+        self._music_first_state = _MusicFirstState(
+            vocals_scaled=vocals_scaled,
+            accompaniment_scaled=accompaniment_scaled,
+            vocal_music_intervals=vocal_music_intervals,
+            music_intervals=music_intervals,
+            unclassified_intervals=unclassified_intervals,
+            mixture_frames=mixture_frames,
+            vocal_music_confidence=vocal_music_confidence,
+            music_confidence=float(np.mean(strong_music_scores)),
+            reconstruction_error=reconstruction_error,
+            route=route,
+            speech_turns=len(speech_regions),
+            background_models=tuple(
+                dict.fromkeys(
+                    (
+                        "spleeter",
+                        "audio-tagger",
+                        *(
+                            ("voxlock",)
+                            if any(
+                                "voxlock" in origin
+                                for candidate in candidates
+                                for origin in candidate.origins
+                            )
+                            else ()
+                        ),
+                        *(
+                            ("sepformer-libri3mix",)
+                            if any(
+                                origin.startswith("sepformer:")
+                                for candidate in candidates
+                                for origin in candidate.origins
+                            )
+                            else ()
+                        ),
+                    )
+                )
+            ),
+            overlap_residual_ratio=overlap_residual_ratio,
+            unresolved_overlap=unresolved_overlap,
+            conservative_embedding_fallbacks=conservative_embedding_fallbacks,
+        )
+        return candidates, residual, warnings
+
+    def _extract_conventional_speech_tracks(
+        self, mixture_scaled: np.ndarray
+    ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
         cfg = self.config
         residual = mixture_scaled.copy()
         candidates: list[_SpeechCandidate] = []
@@ -2603,9 +3679,28 @@ class Decomposer:
                 )
             if candidate.identity_ambiguous:
                 notes.append("identity withheld: top candidates are too close")
-            if candidate.audio is not None:
+            if "accompaniment_projection" in candidate.origins:
+                notes.append("per-turn fitted accompaniment projection removed")
+            if "embedding_unavailable_conservative_group" in candidate.origins:
                 notes.append(
-                    "target-speaker isolated"
+                    "turn embedding unavailable; grouped conservatively to avoid extra speakers"
+                )
+            if candidate.audio is not None:
+                music_first_origin = any(
+                    item.startswith("spleeter:") for item in candidate.origins
+                )
+                notes.append(
+                    "music-first vocal stem; target-speaker isolated"
+                    if music_first_origin
+                    and any("voxlock" in item for item in candidate.origins)
+                    else "music-first vocal stem; overlap separated"
+                    if music_first_origin
+                    and any(
+                        item.startswith("sepformer:") for item in candidate.origins
+                    )
+                    else "music-first vocal stem grouped by turn embedding"
+                    if music_first_origin
+                    else "target-speaker isolated"
                     if any("voxlock" in item for item in candidate.origins)
                     else "blind source separated"
                     if any(item.startswith("sepformer:") for item in candidate.origins)
@@ -2620,6 +3715,8 @@ class Decomposer:
                 models.append("voxlock")
             if any(item.startswith("sepformer:") for item in candidate.origins):
                 models.append("sepformer-libri3mix")
+            if any(item.startswith("spleeter:") for item in candidate.origins):
+                models.extend(("spleeter", "audio-tagger"))
             # Candidate analysis always extracts a voiceprint for consistency,
             # duplicate suppression, and optional gallery identity mapping.
             models.append(self.config.voiceprint_model)
@@ -2634,7 +3731,8 @@ class Decomposer:
                     render_mode=(
                         RenderMode.SEPARATED_STEM
                         if any(
-                            "voxlock" in item or item.startswith("sepformer:")
+                            "voxlock" in item
+                            or item.startswith(("sepformer:", "spleeter:"))
                             for item in candidate.origins
                         )
                         else RenderMode.REGION_SLICE
@@ -2659,15 +3757,17 @@ class Decomposer:
     ) -> tuple[list[_RenderedTrack], list[str]]:
         cfg = self.config
         warnings: list[str] = []
+        music_first = getattr(self, "_music_first_state", None)
         residual_level = rms_dbfs(residual_scaled)
-        if residual_level is None or residual_level < -55.0:
+        has_background = residual_level is not None and residual_level >= -55.0
+        if not has_background and music_first is None:
             return [], warnings
         rendered: list[_RenderedTrack] = []
         background_original = np.ascontiguousarray(
             residual_scaled / gain, dtype=np.float32
         )
-        frames = []
-        mixture_frames = []
+        frames: list[SoundscapeFrame] = []
+        mixture_frames: list[SoundscapeFrame] = []
         regions: list[EventRegion] = []
         vocals_scaled = accompaniment_scaled = None
         if self._semantic is not None:
@@ -2677,8 +3777,16 @@ class Decomposer:
                 hop_seconds=cfg.event_hop_seconds,
                 confidence_threshold=cfg.event_threshold,
             )
-            mixture_frames = analyzer.frames(mixture_scaled, self.sample_rate)
-            frames = analyzer.frames(residual_scaled, self.sample_rate)
+            mixture_frames = (
+                list(music_first.mixture_frames)
+                if music_first is not None
+                else analyzer.frames(mixture_scaled, self.sample_rate)
+            )
+            frames = (
+                analyzer.frames(residual_scaled, self.sample_rate)
+                if has_background
+                else []
+            )
             regions = smooth_and_merge_frames(frames)
             support_threshold = max(0.20, cfg.event_threshold * 0.8)
             supported_regions: list[EventRegion] = []
@@ -2707,7 +3815,10 @@ class Decomposer:
                 if supported:
                     supported_regions.append(region)
             regions = supported_regions
-        if self._music is not None:
+        if music_first is not None:
+            vocals_scaled = music_first.vocals_scaled
+            accompaniment_scaled = music_first.accompaniment_scaled
+        elif self._music is not None:
             try:
                 _, full_accompaniment = self._music.separate(
                     mixture_scaled, self.sample_rate
@@ -2737,21 +3848,41 @@ class Decomposer:
                 ),
             )
         )
-        rendered.append(
-            _RenderedTrack(
-                track_id="background",
-                kind=TrackKind.BACKGROUND,
-                label="Background residual after speech extraction",
-                audio=background_original,
-                render_mode=RenderMode.RESIDUAL_MIX,
-                clips=background_clips,
-                confidence=1.0,
-                models=("voxlock",) if self._extractor is not None else (),
-                notes=(
-                    "residual mixture; may contain overlapping unseparated background sources",
-                ),
+        if has_background:
+            background_models = (
+                music_first.background_models
+                if music_first is not None
+                else tuple(
+                    ("voxlock",)
+                    if getattr(self, "_extractor", None) is not None
+                    else ()
+                )
             )
-        )
+            background_notes = (
+                (
+                    (
+                        "music-first residual: master minus speech tracks and vocal music; "
+                        "fitted accompaniment remains intentionally"
+                    ),
+                )
+                if music_first is not None
+                else (
+                    "residual mixture; may contain overlapping unseparated background sources",
+                )
+            )
+            rendered.append(
+                _RenderedTrack(
+                    track_id="background",
+                    kind=TrackKind.BACKGROUND,
+                    label="Background residual after speech extraction",
+                    audio=background_original,
+                    render_mode=RenderMode.RESIDUAL_MIX,
+                    clips=background_clips,
+                    confidence=1.0,
+                    models=background_models,
+                    notes=background_notes,
+                )
+            )
 
         def intervals_for(*families: str) -> list[tuple[float, float]]:
             return [
@@ -2778,7 +3909,16 @@ class Decomposer:
             return tuple(dict.fromkeys(values))[:5]
 
         music_intervals = intervals_for("music", "singing")
-        singing_intervals = intervals_for("singing")
+        if music_first is not None:
+            music_intervals = merge_intervals(
+                [*music_intervals, *music_first.music_intervals],
+                max_gap_seconds=max(0.0, cfg.event_hop_seconds),
+            )
+        singing_intervals = (
+            list(music_first.vocal_music_intervals)
+            if music_first is not None
+            else intervals_for("singing")
+        )
         animal_intervals = intervals_for("animal")
         environment_intervals = intervals_for("environment")
 
@@ -2791,23 +3931,47 @@ class Decomposer:
             families: set[str],
             models: tuple[str, ...],
             notes: tuple[str, ...] = (),
+            *,
+            label_names: tuple[str, ...] | None = None,
+            confidence_override: float | None = None,
         ) -> None:
             if not intervals:
                 return
             source = source_scaled if source_scaled is not None else residual_scaled
-            masked_scaled = _fade_regions(
-                source, self.sample_rate, intervals, fade_ms=cfg.fade_ms
-            )
-            masked_level = rms_dbfs(masked_scaled)
-            if masked_level is None or masked_level < -52.0:
-                return
             merged = merge_intervals(intervals)
+            masked_scaled = _fade_regions(
+                source, self.sample_rate, merged, fade_ms=cfg.fade_ms
+            )
+            masked_level = _active_rms_dbfs(
+                masked_scaled,
+                self.sample_rate,
+                merged,
+            )
+            keep_subtracted_vocal_music = (
+                music_first is not None and track_id == "music.vocals"
+            )
+            if (
+                masked_level is None or masked_level < -52.0
+            ) and not keep_subtracted_vocal_music:
+                return
+            track_confidence = (
+                confidence_override
+                if confidence_override is not None
+                else region_conf(families)
+            )
             clips = tuple(
                 TimelineClip(
                     start_ms=max(0, round(start * 1000)),
                     end_ms=min(full_duration_ms, round(end * 1000)),
-                    labels=(track_id, *labels_for(families)),
-                    confidence=region_conf(families),
+                    labels=(
+                        track_id,
+                        *(
+                            label_names
+                            if label_names is not None
+                            else labels_for(families)
+                        ),
+                    ),
+                    confidence=track_confidence,
                 )
                 for start, end in merged
             )
@@ -2823,7 +3987,7 @@ class Decomposer:
                         else RenderMode.REGION_SLICE
                     ),
                     clips=clips,
-                    confidence=region_conf(families),
+                    confidence=track_confidence,
                     models=models,
                     notes=notes,
                 )
@@ -2835,12 +3999,19 @@ class Decomposer:
             else (("audio-tagger",) if self._semantic is not None else ())
         )
         music_notes = (
-            ("Spleeter accompaniment masked to music regions",)
+            (
+                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum"
+                if music_first is not None
+                else "Spleeter accompaniment masked to music regions",
+            )
             if accompaniment_scaled is not None
             else (
                 "background region slice; music is not source-separated from overlapping events",
             )
         )
+        music_confidence = region_conf({"music", "singing"})
+        if music_first is not None and music_confidence <= 0.0:
+            music_confidence = music_first.music_confidence
         make_track(
             "music",
             TrackKind.MUSIC,
@@ -2850,6 +4021,7 @@ class Decomposer:
             {"music", "singing"},
             music_models,
             music_notes,
+            confidence_override=music_confidence,
         )
         make_track(
             "music.vocals",
@@ -2862,9 +4034,21 @@ class Decomposer:
             if vocals_scaled is not None
             else ("audio-tagger",),
             (
-                ("Spleeter vocal stem masked to singing regions",)
+                (
+                    (
+                        "music-first Spleeter vocal stem classified as singing; subtracted from background"
+                        if music_first is not None
+                        else "Spleeter vocal stem masked to singing regions"
+                    ),
+                )
                 if vocals_scaled is not None
                 else ("background region slice",)
+            ),
+            label_names=("vocal_music", "singing"),
+            confidence_override=(
+                music_first.vocal_music_confidence
+                if music_first is not None
+                else None
             ),
         )
         make_track(
@@ -2891,14 +4075,27 @@ class Decomposer:
                 "region-isolated from background residual; not separated from overlapping sounds",
             ),
         )
-        speech_evidence_seconds = sum(
-            frame.end - frame.start
-            for frame in frames
-            if frame.speech_probability >= 0.65
-            and frame.speech_probability > frame.confidence + 0.10
-        )
+        safe_gain = gain if gain > 1e-12 else 1.0
+        speech_evidence_seconds = 0.0
+        for frame in frames:
+            if not (
+                frame.speech_probability >= 0.65
+                and frame.speech_probability > frame.confidence + 0.10
+            ):
+                continue
+            frame_level = _active_rms_dbfs(
+                residual_scaled / safe_gain,
+                self.sample_rate,
+                [(frame.start, frame.end)],
+            )
+            if frame_level is not None and frame_level >= -55.0:
+                speech_evidence_seconds += frame.end - frame.start
         if speech_evidence_seconds >= max(1.5, cfg.min_speaker_track_seconds):
             warnings.append("possible_unresolved_speech_in_background")
+        if music_first is not None and any(
+            end - start > 0.0 for start, end in music_first.unclassified_intervals
+        ):
+            warnings.append("possible_unresolved_vocal_activity_in_background")
         return rendered, list(dict.fromkeys(warnings))
 
     def decompose(
@@ -2941,6 +4138,7 @@ class Decomposer:
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
+        music_first = getattr(self, "_music_first_state", None)
 
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
@@ -3013,7 +4211,52 @@ class Decomposer:
             metadata={
                 "analysis_sample_rate": self.sample_rate,
                 "max_speakers": cfg.max_speakers,
+                "speaker_count_estimated": cfg.num_speakers == -1,
                 "speakers_extracted": len(candidates),
+                "separation_route": (
+                    f"music_first:{music_first.route}"
+                    if music_first is not None
+                    else "conventional"
+                ),
+                "music_first_reconstruction_error": (
+                    round(music_first.reconstruction_error, 6)
+                    if music_first is not None
+                    else None
+                ),
+                "music_first_speech_turns": (
+                    music_first.speech_turns if music_first is not None else None
+                ),
+                "music_first_vocal_music_intervals": (
+                    [list(interval) for interval in music_first.vocal_music_intervals]
+                    if music_first is not None
+                    else []
+                ),
+                "music_first_unclassified_intervals": (
+                    [list(interval) for interval in music_first.unclassified_intervals]
+                    if music_first is not None
+                    else []
+                ),
+                "music_first_speaker_similarity": (
+                    cfg.music_first_speaker_similarity
+                    if music_first is not None
+                    else None
+                ),
+                "music_first_overlap_residual_ratio": (
+                    round(music_first.overlap_residual_ratio, 6)
+                    if music_first is not None
+                    and music_first.overlap_residual_ratio is not None
+                    else None
+                ),
+                "music_first_unresolved_overlap": (
+                    music_first.unresolved_overlap
+                    if music_first is not None
+                    else False
+                ),
+                "music_first_conservative_embedding_groups": (
+                    music_first.conservative_embedding_fallbacks
+                    if music_first is not None
+                    else 0
+                ),
                 "blind_speaker_separation_enabled": (
                     self._blind_separator is not None
                 ),

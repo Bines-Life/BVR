@@ -203,6 +203,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         speaker_count_mode=args.speaker_count_mode,
         min_speaker_eigengap=args.min_speaker_eigengap,
         diarization_boundary_padding_seconds=args.diarization_boundary_padding,
+        music_first_speaker_similarity=args.music_first_speaker_similarity,
         enable_diarization=not args.no_diarization,
         enable_target_extraction=not args.no_target_extraction,
         enable_blind_speaker_separation=not args.no_blind_separation,
@@ -790,6 +791,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.25,
         metavar="SECONDS",
         help="向相邻空白扩展说话人边界的时长；0 关闭（默认 0.25 秒）",
+    )
+    decompose.add_argument(
+        "--music-first-speaker-similarity",
+        type=float,
+        default=0.50,
+        metavar="SCORE",
+        help="音乐优先模式下归并同一说话人话轮的声纹余弦阈值（默认 0.50）",
     )
     decompose.add_argument(
         "--voiceprint-model",

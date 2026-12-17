@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from io import BytesIO
 from math import gcd
@@ -91,6 +92,42 @@ def _from_bytes(payload: bytes) -> tuple[np.ndarray, int]:
     return data, int(sample_rate)
 
 
+def _afconvert_decode(path: Path) -> tuple[np.ndarray, int] | None:
+    """Decode a media container with macOS afconvert without downmixing."""
+    executable = shutil.which("afconvert")
+    if executable is None:
+        return None
+    with tempfile.TemporaryDirectory(prefix="bvr-afconvert-") as directory:
+        decoded_path = Path(directory) / "decoded.wav"
+        try:
+            result = subprocess.run(
+                [
+                    executable,
+                    "-f",
+                    "WAVE",
+                    "-d",
+                    "LEI16",
+                    str(path),
+                    str(decoded_path),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+            if result.returncode != 0 or not decoded_path.is_file():
+                return None
+            data, sample_rate = sf.read(
+                decoded_path,
+                dtype="float32",
+                always_2d=True,
+            )
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+            return None
+    if data.shape[0] == 0:
+        return None
+    return np.ascontiguousarray(data, dtype=np.float32), int(sample_rate)
+
+
 def _ffmpeg_decode(path: Path, target_rate: int) -> np.ndarray | None:
     executable = shutil.which("ffmpeg")
     if executable is None:
@@ -129,6 +166,9 @@ def _read_file(path: Path, target_rate: int) -> tuple[np.ndarray, int]:
         data, sample_rate = sf.read(path, dtype="float32", always_2d=True)
         return data, int(sample_rate)
     except Exception as exc:
+        afconvert_decoded = _afconvert_decode(path)
+        if afconvert_decoded is not None:
+            return afconvert_decoded
         decoded = _ffmpeg_decode(path, target_rate)
         if decoded is not None:
             return decoded[:, None], target_rate

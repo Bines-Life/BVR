@@ -144,7 +144,7 @@ class SherpaDiarizer:
             return self._adaptive.process(audio, self.sample_rate)
         assert self._diarizer is not None
         result = self._diarizer.process(audio)
-        rows = tuple(
+        raw_rows = tuple(
             DiarizationSegment(
                 start=float(segment.start),
                 end=float(segment.end),
@@ -154,13 +154,14 @@ class SherpaDiarizer:
             for segment in result.sort_by_start_time()
         )
         rows = pad_diarization_segments(
-            rows,
+            raw_rows,
             self.boundary_padding_seconds,
             duration_seconds=len(audio) / self.sample_rate,
         )
         return DiarizationResult(
             segments=rows,
             num_speakers=int(result.num_speakers),
+            raw_segments=raw_rows,
         )
 
 
@@ -299,8 +300,39 @@ class SepFormerSeparator:
         return tuple(separated)
 
 
+def _suppress_boundary_outliers(
+    region: np.ndarray,
+    neighbor: np.ndarray,
+    outlier_pad: int,
+) -> None:
+    if len(region) == 0 or len(neighbor) == 0:
+        return
+    neighbor_scale = float(np.percentile(np.abs(neighbor), 95.0))
+    threshold = max(1.0, 8.0 * neighbor_scale)
+    outliers = np.flatnonzero(np.abs(region) > threshold)
+    if outliers.size == 0:
+        return
+    mask = np.zeros(len(region), dtype=bool)
+    for index in outliers:
+        mask[
+            max(0, int(index) - outlier_pad) : min(
+                len(region),
+                int(index) + outlier_pad + 1,
+            )
+        ] = True
+    region[mask] = 0.0
+
+
 class SpleeterSeparator:
-    """Spleeter 2-stem ONNX separation: vocals and accompaniment."""
+    """Spleeter 2-stem ONNX separation: vocals and accompaniment.
+
+    The ONNX Spleeter graph can emit a large impulse near both ends of each
+    output stem. Short guards locate those graph-boundary artifacts and clear
+    only their immediate neighborhood while retaining the requested audio.
+    """
+
+    _BOUNDARY_TRANSIENT_SECONDS = 0.032
+    _BOUNDARY_OUTLIER_PAD_SECONDS = 0.001
 
     def __init__(
         self,
@@ -351,5 +383,31 @@ class SpleeterSeparator:
                 ).astype(np.float32)
             if len(mono) < len(audio):
                 mono = np.pad(mono, (0, len(audio) - len(mono)))
-            result.append(np.ascontiguousarray(mono[: len(audio)], dtype=np.float32))
+            mono = mono[: len(audio)].copy()
+            # These graph boundary impulses stand far above the adjacent
+            # signal. Remove only detected outlier neighborhoods, so speech
+            # that legitimately starts or ends near a file boundary is retained.
+            guard_samples = min(
+                len(mono),
+                round(self._BOUNDARY_TRANSIENT_SECONDS * int(sample_rate)),
+            )
+            if guard_samples > 0 and len(mono) > guard_samples * 2:
+                outlier_pad = max(
+                    1,
+                    round(
+                        self._BOUNDARY_OUTLIER_PAD_SECONDS * int(sample_rate)
+                    ),
+                )
+
+                _suppress_boundary_outliers(
+                    mono[:guard_samples],
+                    mono[guard_samples : min(len(mono), guard_samples * 16)],
+                    outlier_pad,
+                )
+                _suppress_boundary_outliers(
+                    mono[-guard_samples:],
+                    mono[max(0, len(mono) - guard_samples * 16) : -guard_samples],
+                    outlier_pad,
+                )
+            result.append(np.ascontiguousarray(mono, dtype=np.float32))
         return result[0], result[1]
