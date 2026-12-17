@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 from scipy.signal import correlate, resample_poly
+from scipy.signal.windows import tukey
 
 from .audio import (
     AudioInput,
@@ -56,6 +57,7 @@ from .soundscape import EventRegion, SoundscapeAnalyzer, smooth_and_merge_frames
 from .speaker_clustering import (
     SPEAKER_COUNT_MODES,
     PrototypeMatch,
+    cluster_constrained_speaker_embeddings,
     match_to_prototypes,
 )
 from .timeline import (
@@ -67,6 +69,13 @@ from .timeline import (
     merge_intervals,
 )
 from .vad import SileroSegmenter, SpeechSegment
+
+_WINDOWED_SEPARATION_WINDOW_SECONDS = 8.0
+_WINDOWED_SEPARATION_HOP_SECONDS = 6.0
+_WINDOWED_MIN_STEM_CORRELATION = 0.15
+_WINDOWED_MIN_STEM_RMS_RATIO = 0.01
+_WINDOWED_MIN_CLUSTER_SCORE = 0.5
+_WINDOWED_WEIGHT_POWER = 32.0
 
 
 @dataclass(frozen=True)
@@ -198,6 +207,17 @@ class _SpeechCandidate:
 
 
 @dataclass(frozen=True)
+class _WindowedSpeakerStem:
+    start_sample: int
+    end_sample: int
+    chunk_id: int
+    audio: np.ndarray
+    embedding: np.ndarray
+    score: float
+    confidence: float
+
+
+@dataclass(frozen=True)
 class _RenderedTrack:
     track_id: str
     kind: TrackKind
@@ -226,6 +246,16 @@ def _normalized_with_gain(samples: np.ndarray) -> tuple[np.ndarray, float]:
     gain = min(target_rms / rms, peak_ceiling / peak)
     scaled = np.ascontiguousarray(np.clip(centered * gain, -1.0, 1.0), dtype=np.float32)
     return scaled, float(gain)
+
+
+def _relative_rms(samples: np.ndarray, reference: np.ndarray) -> float:
+    left = remove_dc(samples).astype(np.float64)
+    right = remove_dc(reference).astype(np.float64)
+    denominator = float(np.sqrt(np.mean(right * right))) if len(right) else 0.0
+    if denominator <= 1e-12:
+        return 0.0
+    numerator = float(np.sqrt(np.mean(left * left))) if len(left) else 0.0
+    return numerator / denominator
 
 
 def _fade_regions(
@@ -1590,6 +1620,202 @@ class Decomposer:
             crosstalk_fallbacks,
         )
 
+    def _separate_speakers_in_windows(
+        self, mixture: np.ndarray
+    ) -> tuple[list[_SpeechCandidate], float]:
+        """Separate long recordings window by window and stitch global tracks."""
+        if self._blind_separator is None:
+            return [], 0.0
+        sample_rate = self.sample_rate
+        window_samples = round(
+            _WINDOWED_SEPARATION_WINDOW_SECONDS * sample_rate
+        )
+        hop_samples = round(
+            _WINDOWED_SEPARATION_HOP_SECONDS * sample_rate
+        )
+        total_samples = len(mixture)
+        if total_samples <= window_samples:
+            return [], 0.0
+
+        starts: list[int] = []
+        for raw_start in range(0, total_samples, hop_samples):
+            start = (
+                raw_start
+                if raw_start + window_samples <= total_samples
+                else max(0, total_samples - window_samples)
+            )
+            if start not in starts:
+                starts.append(start)
+        if len(starts) < 2:
+            return [], 0.0
+
+        origin = "sepformer:windowed_3mix"
+        rows: list[_WindowedSpeakerStem] = []
+        for chunk_id, start in enumerate(starts):
+            end = min(total_samples, start + window_samples)
+            segment = mixture[start:end]
+            raw_stems = self._blind_separator.separate(segment)
+            mixture64 = remove_dc(segment).astype(np.float64)
+            mixture_norm = float(np.linalg.norm(mixture64))
+            if mixture_norm <= 1e-12:
+                continue
+            rms_values: list[float] = []
+            correlations: list[float] = []
+            for stem in raw_stems:
+                centered = remove_dc(stem).astype(np.float64)
+                rms_values.append(
+                    float(np.sqrt(np.mean(centered * centered)))
+                )
+                correlations.append(
+                    abs(float(np.dot(centered, mixture64)))
+                    / max(
+                        1e-12,
+                        float(np.linalg.norm(centered)) * mixture_norm,
+                    )
+                )
+            max_rms = max(rms_values, default=0.0)
+            for stem, correlation, rms in zip(
+                raw_stems, correlations, rms_values
+            ):
+                if (
+                    correlation < _WINDOWED_MIN_STEM_CORRELATION
+                    or rms < _WINDOWED_MIN_STEM_RMS_RATIO * max_rms
+                ):
+                    continue
+                array = np.asarray(stem, dtype=np.float32).reshape(-1)
+                if len(array) < len(segment):
+                    array = np.pad(array, (0, len(segment) - len(array)))
+                array = np.ascontiguousarray(array[: len(segment)])
+                candidate = self._analyze_separated_stem(array, origin)
+                if candidate is None:
+                    continue
+                rows.append(
+                    _WindowedSpeakerStem(
+                        start_sample=start,
+                        end_sample=end,
+                        chunk_id=chunk_id,
+                        audio=array,
+                        embedding=candidate.embedding,
+                        score=correlation * rms,
+                        confidence=candidate.confidence,
+                    )
+                )
+
+        if len(rows) < 2:
+            return [], 0.0
+        clustered = cluster_constrained_speaker_embeddings(
+            np.stack([row.embedding for row in rows]),
+            groups=[row.chunk_id for row in rows],
+            weights=np.asarray(
+                [row.end_sample - row.start_sample for row in rows],
+                dtype=np.float64,
+            ),
+            max_speakers=self.config.max_speakers,
+        )
+        cluster_scores = {
+            label: sum(
+                row.score
+                for row, assigned in zip(rows, clustered.labels)
+                if assigned == label
+            )
+            for label in range(clustered.num_speakers)
+        }
+        kept_labels = [
+            label
+            for label, score in cluster_scores.items()
+            if score >= _WINDOWED_MIN_CLUSTER_SCORE
+        ]
+        if not kept_labels:
+            return [], float(clustered.silhouette)
+
+        mixture64 = remove_dc(mixture).astype(np.float64)
+        candidates: list[_SpeechCandidate] = []
+        for label in kept_labels:
+            group = sorted(
+                (
+                    row
+                    for row, assigned in zip(rows, clustered.labels)
+                    if assigned == label
+                ),
+                key=lambda row: row.start_sample,
+            )
+            max_score = max(max(row.score, 1e-4) for row in group)
+            stitched = np.zeros(total_samples, dtype=np.float64)
+            weight_sum = np.zeros(total_samples, dtype=np.float64)
+            for row in group:
+                audio = row.audio.astype(np.float64).copy()
+                span = slice(row.start_sample, row.end_sample)
+                existing_weight = weight_sum[span]
+                mask = existing_weight > 0.0
+                if int(np.count_nonzero(mask)) > round(0.5 * sample_rate):
+                    existing = np.zeros_like(audio)
+                    existing[mask] = (
+                        stitched[span][mask] / existing_weight[mask]
+                    )
+                    left = remove_dc(audio[mask])
+                    right = remove_dc(existing[mask])
+                    if float(np.dot(left, right)) < 0.0:
+                        audio = -audio
+                relative = max(row.score, 1e-4) / max_score
+                taper = tukey(len(audio), 0.15)
+                weight = taper * (relative**_WINDOWED_WEIGHT_POWER)
+                stitched[span] += audio * weight
+                weight_sum[span] += weight
+            track = np.divide(
+                stitched,
+                weight_sum,
+                out=np.zeros_like(stitched),
+                where=weight_sum > 1e-9,
+            )
+            energy = float(np.dot(track, track))
+            if energy <= 1e-12:
+                continue
+            coefficient = float(np.dot(track, mixture64) / energy)
+            if abs(coefficient) <= 1e-8:
+                continue
+            scaled = (track * coefficient).astype(np.float32)
+            intervals = merge_intervals(
+                (
+                    row.start_sample / sample_rate,
+                    row.end_sample / sample_rate,
+                )
+                for row in group
+            )
+            confidence = float(
+                np.clip(np.mean([row.confidence for row in group]), 0.0, 1.0)
+            )
+            candidates.append(
+                _SpeechCandidate(
+                    audio=scaled,
+                    clips=tuple(
+                        (start, end, confidence)
+                        for start, end in intervals
+                    ),
+                    embedding=l2_normalize(clustered.centroids[label]),
+                    confidence=confidence,
+                    origins=(origin,),
+                    cluster_id=len(candidates),
+                )
+            )
+        return candidates, float(clustered.silhouette)
+
+    @staticmethod
+    def _should_use_windowed_separation(
+        *,
+        full_count: int,
+        windowed_count: int,
+        diarization_count: int,
+        residual_ratio: float,
+        windowed_silhouette: float,
+    ) -> bool:
+        if full_count <= 2 and diarization_count <= 2:
+            return False
+        if residual_ratio <= 0.12:
+            return False
+        if windowed_count > full_count:
+            return True
+        return windowed_silhouette >= 0.65
+
     def _store_blind_candidate(
         self,
         candidate: _SpeechCandidate,
@@ -1838,6 +2064,49 @@ class Decomposer:
                         allow_voxlock_residual = False
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
                 warnings.append(f"sepformer_residual_pass_failed:{exc}")
+
+        using_windowed_separation = False
+        window_length = round(
+            _WINDOWED_SEPARATION_WINDOW_SECONDS * self.sample_rate
+        )
+        if (
+            blind_separator is not None
+            and cfg.num_speakers == -1
+            and not cfg.continuous_sepformer_stems
+            and allow_voxlock_residual
+            and len(mixture_scaled) > window_length
+            and not (len(candidates) <= 2 and estimated_target <= 2)
+        ):
+            pre_voxlock_residual_ratio = _relative_rms(
+                residual, mixture_scaled
+            )
+            if pre_voxlock_residual_ratio > 0.12:
+                try:
+                    windowed_candidates, windowed_silhouette = (
+                        self._separate_speakers_in_windows(mixture_scaled)
+                    )
+                    if (
+                        windowed_candidates
+                        and self._should_use_windowed_separation(
+                            full_count=len(candidates),
+                            windowed_count=len(windowed_candidates),
+                            diarization_count=estimated_target,
+                            residual_ratio=pre_voxlock_residual_ratio,
+                            windowed_silhouette=windowed_silhouette,
+                        )
+                    ):
+                        for windowed_candidate in windowed_candidates:
+                            windowed_candidate.cluster_id = next_cluster_id
+                            next_cluster_id += 1
+                        candidates = windowed_candidates
+                        residual = mixture_scaled.copy()
+                        for windowed_candidate in candidates:
+                            residual = residual - windowed_candidate.audio
+                        allow_voxlock_residual = False
+                        using_windowed_separation = True
+                        frontend_candidates = list(candidates)
+                except (BvrError, RuntimeError, ValueError, OSError) as exc:
+                    warnings.append(f"windowed_speaker_separation_failed:{exc}")
 
         # Blind peeling proposes the dominant voice first. Before touching the
         # residual, match it to an anonymous diarization prototype and gate
@@ -2091,9 +2360,10 @@ class Decomposer:
             )
             residual = mixture_scaled - speech_mask
 
-        candidates = self._select_final_candidates(
-            candidates, estimated_target
-        )
+        if not using_windowed_separation:
+            candidates = self._select_final_candidates(
+                candidates, estimated_target
+            )
 
         cluster_winners: dict[int, tuple[tuple[float, float], int]] = {}
         for candidate in candidates:

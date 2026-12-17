@@ -8,6 +8,7 @@ from scipy.cluster.vq import ClusterError
 
 import bvr.speaker_clustering as clustering_module
 from bvr.speaker_clustering import (
+    cluster_constrained_speaker_embeddings,
     cluster_speaker_embeddings,
     match_to_prototypes,
 )
@@ -238,6 +239,65 @@ def test_known_speaker_count_bypasses_estimation_and_is_bounded() -> None:
     assert forced.estimated is False
     assert forced.candidate_scores == ((2, forced.silhouette),)
     assert bounded.num_speakers == 2
+
+
+def test_constrained_clustering_respects_same_window_cannot_link() -> None:
+    left = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    close = np.array([0.95, 0.31, 0.0], dtype=np.float32)
+    embeddings = np.stack([left, close, left, close])
+
+    result = cluster_constrained_speaker_embeddings(
+        embeddings,
+        groups=(0, 0, 1, 1),
+        max_speakers=4,
+    )
+
+    assert result.num_speakers == 2
+    assert result.labels[0] != result.labels[1]
+    assert result.labels[0] == result.labels[2]
+    assert result.labels[1] == result.labels[3]
+    assert result.method == "constrained-agglomerative+silhouette"
+
+
+def test_constrained_clustering_recovers_speakers_across_windows() -> None:
+    speakers = np.eye(3, dtype=np.float32)
+    embeddings = np.stack(
+        [
+            speakers[0],
+            speakers[1],
+            speakers[1],
+            speakers[2],
+            speakers[0],
+            speakers[2],
+        ]
+    )
+    truth = np.array([0, 1, 1, 2, 0, 2])
+
+    result = cluster_constrained_speaker_embeddings(
+        embeddings,
+        groups=(0, 0, 1, 1, 2, 2),
+        max_speakers=4,
+    )
+
+    assert result.num_speakers == 3
+    assert _partition_accuracy(truth, result.labels) == 1.0
+
+
+def test_constrained_clustering_falls_back_without_violating_groups() -> None:
+    rng = np.random.default_rng(0)
+    embeddings = rng.normal(size=(120, 64)).astype(np.float32)
+    groups = [index // 3 for index in range(120)]
+
+    result = cluster_constrained_speaker_embeddings(
+        embeddings,
+        groups,
+        max_speakers=8,
+    )
+
+    assert 2 <= result.num_speakers <= 8
+    assert result.method == "constrained-kmeans+silhouette"
+    for start in range(0, 120, 3):
+        assert len(set(result.labels[start : start + 3])) == 3
 
 
 def test_tiny_cluster_is_not_counted_but_main_speakers_remain() -> None:
