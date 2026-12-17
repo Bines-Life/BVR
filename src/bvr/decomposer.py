@@ -78,6 +78,7 @@ from .vad import SileroSegmenter, SpeechSegment
 
 _WINDOWED_SEPARATION_WINDOW_SECONDS = 8.0
 _WINDOWED_SEPARATION_HOP_SECONDS = 6.0
+_WINDOWED_MIN_TAIL_ADVANCE_SECONDS = 0.75
 _WINDOWED_MIN_STEM_CORRELATION = 0.15
 _WINDOWED_MIN_STEM_RMS_RATIO = 0.01
 _WINDOWED_MIN_CLUSTER_SCORE = 0.5
@@ -94,6 +95,10 @@ _MUSIC_FIRST_VOCAL_RELATIVE_DB = -12.0
 _MUSIC_FIRST_ACTIVITY_GAP_SECONDS = 0.10
 _MUSIC_FIRST_RAW_ACTIVITY_SECONDS = 0.30
 _MUSIC_FIRST_MIN_ACTIVITY_SECONDS = 0.35
+_MUSIC_FIRST_ISOLATED_RAW_ACTIVITY_SECONDS = 0.15
+_MUSIC_FIRST_ISOLATED_MIN_ACTIVITY_SECONDS = 0.15
+_MUSIC_FIRST_ISOLATED_GUARD_SECONDS = 0.15
+_MUSIC_FIRST_ISOLATED_SPEECH_THRESHOLD = 0.60
 _MUSIC_FIRST_SPEECH_MERGE_GAP_SECONDS = 0.05
 _MUSIC_FIRST_MUSIC_MERGE_GAP_SECONDS = 0.80
 _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_SECONDS = 1.0
@@ -370,6 +375,11 @@ def _detect_vocal_activity(
     vocals: np.ndarray,
     accompaniment: np.ndarray,
     sample_rate: int,
+    *,
+    relative_threshold_db: float = _MUSIC_FIRST_VOCAL_RELATIVE_DB,
+    merge_gap_seconds: float = _MUSIC_FIRST_ACTIVITY_GAP_SECONDS,
+    min_raw_duration_seconds: float = _MUSIC_FIRST_RAW_ACTIVITY_SECONDS,
+    min_duration_seconds: float = _MUSIC_FIRST_MIN_ACTIVITY_SECONDS,
 ) -> list[tuple[float, float]]:
     """Find coarse vocal runs before semantic speech/singing classification."""
     if len(vocals) == 0 or len(vocals) != len(accompaniment):
@@ -411,7 +421,7 @@ def _detect_vocal_activity(
         )
         is_active = bool(
             vocal_db >= _MUSIC_FIRST_VOCAL_MIN_DBFS
-            and vocal_db - accompaniment_db >= _MUSIC_FIRST_VOCAL_RELATIVE_DB
+            and vocal_db - accompaniment_db >= relative_threshold_db
         )
         if is_active and run_start is None:
             run_start = offset
@@ -422,9 +432,9 @@ def _detect_vocal_activity(
         active.append((run_start, len(vocals)))
 
     merged: list[list[int]] = []
-    max_gap = round(_MUSIC_FIRST_ACTIVITY_GAP_SECONDS * sample_rate)
-    min_raw_duration = round(_MUSIC_FIRST_RAW_ACTIVITY_SECONDS * sample_rate)
-    min_duration = round(_MUSIC_FIRST_MIN_ACTIVITY_SECONDS * sample_rate)
+    max_gap = round(merge_gap_seconds * sample_rate)
+    min_raw_duration = round(min_raw_duration_seconds * sample_rate)
+    min_duration = round(min_duration_seconds * sample_rate)
     for start, end in active:
         if end - start < min_raw_duration:
             continue
@@ -437,6 +447,47 @@ def _detect_vocal_activity(
         for start, end in merged
         if end - start >= min_duration
     ]
+
+
+def _add_isolated_quiet_speech_activity(
+    activity: Sequence[tuple[float, float]],
+    vocals: np.ndarray,
+    accompaniment: np.ndarray,
+    frames: Sequence[SoundscapeFrame],
+    sample_rate: int,
+) -> list[tuple[float, float]]:
+    """Recover short, quiet speech islands without bridging known turns.
+
+    The main activity detector deliberately favors precision around loud
+    music. A short reply can satisfy the same relative level threshold while
+    falling below the duration minima; recover only isolated islands whose
+    semantic speech evidence is strong so low-level breaths, music artifacts,
+    and the gap between two existing turns cannot fuse speakers together.
+    """
+    primary = list(activity)
+    relaxed = _detect_vocal_activity(
+        vocals,
+        accompaniment,
+        sample_rate,
+        merge_gap_seconds=0.0,
+        min_raw_duration_seconds=_MUSIC_FIRST_ISOLATED_RAW_ACTIVITY_SECONDS,
+        min_duration_seconds=_MUSIC_FIRST_ISOLATED_MIN_ACTIVITY_SECONDS,
+    )
+    additions: list[tuple[float, float]] = []
+    for start, end in relaxed:
+        if any(
+            start < existing_end + _MUSIC_FIRST_ISOLATED_GUARD_SECONDS
+            and end > existing_start - _MUSIC_FIRST_ISOLATED_GUARD_SECONDS
+            for existing_start, existing_end in primary
+        ):
+            continue
+        speech_probability, _music_probability, _singing_probability = (
+            _weighted_frame_scores(frames, start, end)
+        )
+        if speech_probability < _MUSIC_FIRST_ISOLATED_SPEECH_THRESHOLD:
+            continue
+        additions.append((start, end))
+    return sorted([*primary, *additions])
 
 
 def _weighted_frame_scores(
@@ -2291,7 +2342,22 @@ class Decomposer:
                 if raw_start + window_samples <= total_samples
                 else max(0, total_samples - window_samples)
             )
-            if start not in starts:
+            minimum_tail_advance = round(
+                _WINDOWED_MIN_TAIL_ADVANCE_SECONDS * sample_rate
+            )
+            if (
+                window_seconds == _WINDOWED_SEPARATION_WINDOW_SECONDS
+                and start == total_samples - window_samples
+                and len(starts) >= 4
+                and start - starts[-1] < minimum_tail_advance
+            ):
+                # A shifted final window that starts very close to the previous
+                # window mostly repeats the same audio. Keep the aligned tail
+                # window, but replace its redundant predecessor so near-identical
+                # local stems do not become extra global speakers. Require four
+                # earlier windows so short recordings keep every bridging view.
+                starts[-1] = start
+            elif start not in starts:
                 starts.append(start)
         if len(starts) < 2:
             return [], 0.0
@@ -2307,23 +2373,24 @@ class Decomposer:
             if mixture_norm <= 1e-12:
                 continue
             rms_values: list[float] = []
-            correlations: list[float] = []
+            signed_correlations: list[float] = []
             for stem in raw_stems:
                 centered = remove_dc(stem).astype(np.float64)
                 rms_values.append(
                     float(np.sqrt(np.mean(centered * centered)))
                 )
-                correlations.append(
-                    abs(float(np.dot(centered, mixture64)))
+                signed_correlations.append(
+                    float(np.dot(centered, mixture64))
                     / max(
                         1e-12,
                         float(np.linalg.norm(centered)) * mixture_norm,
                     )
                 )
             max_rms = max(rms_values, default=0.0)
-            for stem, correlation, rms in zip(
-                raw_stems, correlations, rms_values
+            for stem, signed_correlation, rms in zip(
+                raw_stems, signed_correlations, rms_values
             ):
+                correlation = abs(signed_correlation)
                 if (
                     correlation < _WINDOWED_MIN_STEM_CORRELATION
                     or rms < _WINDOWED_MIN_STEM_RMS_RATIO * max_rms
@@ -2333,6 +2400,13 @@ class Decomposer:
                 if len(array) < len(segment):
                     array = np.pad(array, (0, len(segment) - len(array)))
                 array = np.ascontiguousarray(array[: len(segment)])
+                # SepFormer output channels can carry either waveform sign.
+                # Align every local stem to the mixture before embedding and
+                # stitching; otherwise non-overlapping windows of the same
+                # speaker can cancel when the final least-squares gain is
+                # computed.
+                if signed_correlation < 0.0:
+                    array = -array
                 candidate = self._analyze_separated_stem(array, origin)
                 if candidate is None:
                     continue
@@ -2718,6 +2792,13 @@ class Decomposer:
             return None
         activity = _detect_vocal_activity(
             vocals_scaled, accompaniment_scaled, sample_rate
+        )
+        activity = _add_isolated_quiet_speech_activity(
+            activity,
+            vocals_scaled,
+            accompaniment_scaled,
+            mixture_frames,
+            sample_rate,
         )
         if sum(end - start for start, end in activity) < max(
             _MUSIC_FIRST_MIN_ACTIVITY_SECONDS,

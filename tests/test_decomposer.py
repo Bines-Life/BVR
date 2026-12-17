@@ -10,6 +10,7 @@ from bvr.config import EngineConfig
 from bvr.decomposer import (
     Decomposer,
     DecompositionConfig,
+    _add_isolated_quiet_speech_activity,
     _ClassifiedVocalRegion,
     _classify_vocal_regions,
     _detect_vocal_activity,
@@ -836,6 +837,215 @@ def test_windowed_sepformer_clusters_and_stitches_across_chunks() -> None:
     assert assigned == {0, 1, 2}
 
 
+def test_windowed_sepformer_aligns_stem_polarity_before_stitching() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=8)
+    engine.sample_rate = 16000
+    frequencies = (220.0, 330.0)
+    tones = [_tone(frequency, 1.0, 17.0) for frequency in frequencies]
+    mixture = tones[0] + tones[1]
+    starts = (0, 6 * 16000, 9 * 16000)
+    call = 0
+
+    def separate(segment: np.ndarray) -> tuple[np.ndarray, ...]:
+        nonlocal call
+        start = starts[call]
+        call += 1
+        first = tones[0][start : start + len(segment)]
+        if call == 3:
+            first = -first
+        return first, tones[1][start : start + len(segment)], np.zeros_like(segment)
+
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=separate,
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        time = np.arange(len(audio), dtype=np.float64) / 16000.0
+        projections = [
+            abs(np.dot(audio, np.exp(-2j * np.pi * frequency * time)))
+            for frequency in frequencies
+        ]
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, len(audio) / 16000.0, 0.9),),
+            embedding=np.eye(2, dtype=np.float32)[int(np.argmax(projections))],
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_separated_stem = analyze
+
+    candidates, _ = engine._separate_speakers_in_windows(mixture)
+
+    assert len(candidates) == 2
+    for candidate in candidates:
+        active = candidate.audio
+        assert float(np.sqrt(np.mean(active**2))) > 0.04
+        index = int(np.argmax(candidate.embedding))
+        correlation = float(
+            np.dot(
+                active.astype(np.float64),
+                tones[index].astype(np.float64),
+            )
+        )
+        assert correlation > 0.0
+
+
+def test_windowed_sepformer_replaces_redundant_tail_window() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=8)
+    engine.sample_rate = 16000
+    frequencies = (220.0, 330.0, 440.0)
+    tones = [_tone(frequency, 1.0, 26.1) for frequency in frequencies]
+    mixture = tones[0] + tones[1] + tones[2]
+    starts = (
+        0,
+        6 * 16000,
+        12 * 16000,
+        round(18.1 * 16000),
+    )
+    call = 0
+
+    def separate(segment: np.ndarray) -> tuple[np.ndarray, ...]:
+        nonlocal call
+        start = starts[call]
+        call += 1
+        return tuple(
+            tone[start : start + len(segment)] for tone in tones
+        )
+
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=separate,
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        time = np.arange(len(audio), dtype=np.float64) / 16000.0
+        projections = [
+            abs(np.dot(audio, np.exp(-2j * np.pi * frequency * time)))
+            for frequency in frequencies
+        ]
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, len(audio) / 16000.0, 0.9),),
+            embedding=np.eye(3, dtype=np.float32)[int(np.argmax(projections))],
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_separated_stem = analyze
+
+    candidates, silhouette = engine._separate_speakers_in_windows(mixture)
+
+    assert call == 4
+    assert len(candidates) == 3
+    assert silhouette > 0.9
+
+
+def test_windowed_sepformer_keeps_redundant_tail_with_short_context() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=8)
+    engine.sample_rate = 16000
+    frequencies = (220.0, 330.0, 440.0)
+    tones = [_tone(frequency, 1.0, 14.5) for frequency in frequencies]
+    mixture = tones[0] + tones[1] + tones[2]
+    starts = (
+        0,
+        6 * 16000,
+        round(6.5 * 16000),
+    )
+    call = 0
+
+    def separate(segment: np.ndarray) -> tuple[np.ndarray, ...]:
+        nonlocal call
+        start = starts[call]
+        call += 1
+        return tuple(
+            tone[start : start + len(segment)] for tone in tones
+        )
+
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=separate,
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        time = np.arange(len(audio), dtype=np.float64) / 16000.0
+        projections = [
+            abs(np.dot(audio, np.exp(-2j * np.pi * frequency * time)))
+            for frequency in frequencies
+        ]
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, len(audio) / 16000.0, 0.9),),
+            embedding=np.eye(3, dtype=np.float32)[int(np.argmax(projections))],
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_separated_stem = analyze
+
+    candidates, silhouette = engine._separate_speakers_in_windows(mixture)
+
+    assert call == 3
+    assert len(candidates) == 3
+    assert silhouette > 0.9
+
+
+def test_windowed_sepformer_keeps_distinct_tail_window() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=8)
+    engine.sample_rate = 16000
+    frequencies = (220.0, 330.0, 440.0)
+    tones = [_tone(frequency, 1.0, 31.5) for frequency in frequencies]
+    mixture = tones[0] + tones[1] + tones[2]
+    starts = (
+        0,
+        6 * 16000,
+        12 * 16000,
+        18 * 16000,
+        round(23.5 * 16000),
+    )
+    call = 0
+
+    def separate(segment: np.ndarray) -> tuple[np.ndarray, ...]:
+        nonlocal call
+        start = starts[call]
+        call += 1
+        return tuple(
+            tone[start : start + len(segment)] for tone in tones
+        )
+
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=separate,
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        time = np.arange(len(audio), dtype=np.float64) / 16000.0
+        projections = [
+            abs(np.dot(audio, np.exp(-2j * np.pi * frequency * time)))
+            for frequency in frequencies
+        ]
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, len(audio) / 16000.0, 0.9),),
+            embedding=np.eye(3, dtype=np.float32)[int(np.argmax(projections))],
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_separated_stem = analyze
+
+    candidates, silhouette = engine._separate_speakers_in_windows(mixture)
+
+    assert call == 5
+    assert len(candidates) == 3
+    assert silhouette > 0.9
+
+
 @pytest.mark.parametrize(
     "kwargs,expected",
     [
@@ -1284,6 +1494,55 @@ def test_vocal_activity_detector_keeps_close_speaker_turns_separate() -> None:
     assert intervals[0][1] < intervals[1][0]
     assert intervals[1][1] < intervals[2][0]
     assert intervals[2][1] <= 3.11
+
+
+def test_quiet_speech_activity_recovers_only_isolated_strong_speech() -> None:
+    sample_rate = 1000
+    vocals = np.zeros(5 * sample_rate, dtype=np.float32)
+    accompaniment = np.full(5 * sample_rate, 0.03, dtype=np.float32)
+    for start, end in ((0.95, 1.10), (2.0, 2.25), (2.8, 2.95)):
+        vocals[round(start * sample_rate) : round(end * sample_rate)] = 0.05
+    frames = [
+        SoundscapeFrame(
+            start=0.0,
+            end=2.5,
+            family="music",
+            confidence=0.9,
+            speech_probability=0.95,
+            events=(("Speech", 0.95), ("Music", 0.9)),
+            scores=(("music", 0.9), ("singing", 0.01)),
+        ),
+        SoundscapeFrame(
+            start=2.5,
+            end=3.5,
+            family="music",
+            confidence=0.9,
+            speech_probability=0.10,
+            events=(("Music", 0.9),),
+            scores=(("music", 0.9), ("singing", 0.05)),
+        ),
+        SoundscapeFrame(
+            start=3.5,
+            end=5.0,
+            family="music",
+            confidence=0.9,
+            speech_probability=0.02,
+            events=(("Music", 0.9),),
+            scores=(("music", 0.9), ("singing", 0.05)),
+        ),
+    ]
+
+    activity = _add_isolated_quiet_speech_activity(
+        [(0.0, 0.9), (4.0, 5.0)],
+        vocals,
+        accompaniment,
+        frames,
+        sample_rate,
+    )
+
+    assert any(start <= 2.0 and end >= 2.2 for start, end in activity)
+    assert not any(start < 1.15 and end > 0.9 for start, end in activity)
+    assert not any(start < 3.0 and end > 2.75 for start, end in activity)
 
 
 def test_music_first_turn_projection_removes_correlated_accompaniment() -> None:
