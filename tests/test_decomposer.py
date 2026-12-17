@@ -356,6 +356,25 @@ def test_known_identity_mapping_uses_selected_model_threshold() -> None:
     assert candidate.identity_score == 0.44
 
 
+def test_extraction_uses_only_reliable_diarization_segments() -> None:
+    reliable = DiarizationSegment(0.0, 2.0, 0, confidence=0.8)
+    reassigned = DiarizationSegment(2.0, 2.4, 0, confidence=-2.0)
+    diarization = DiarizationResult(
+        segments=(reliable, reassigned),
+        reliable_segments=(reliable,),
+        num_speakers=2,
+        clustering={"kept_embeddings": 6, "reassigned_embeddings": 1},
+    )
+
+    extraction = Decomposer._extraction_diarization(diarization)
+
+    assert extraction is not None
+    assert extraction.segments == (reliable,)
+    assert extraction.num_speakers == 2
+    assert extraction.clustering == diarization.clustering
+    assert Decomposer._extraction_diarization(None) is None
+
+
 def test_known_identity_mapping_withholds_close_candidates() -> None:
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")

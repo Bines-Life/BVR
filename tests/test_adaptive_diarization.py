@@ -137,6 +137,7 @@ def test_process_recovers_two_speakers_from_chunk_slot_embeddings(monkeypatch) -
     assert result.clustering["backend"] == "chunk-slot-adaptive"
     assert result.clustering["chunk_slots"] == 6
     assert result.clustering["kept_embeddings"] == 6
+    assert result.reliable_segments == result.segments
 
 
 def test_overlap_only_slot_is_embedded_and_retained_as_a_speaker(
@@ -222,7 +223,7 @@ def test_short_distinct_speaker_participates_in_count_estimation() -> None:
     assert set(assignments.tolist()) == {0, 1, 2}
 
 
-def test_short_clean_slots_do_not_seed_clusters_but_tiny_input_has_fallback() -> None:
+def test_short_clean_slots_reassign_without_seeding_clusters() -> None:
     backend = _backend()
     long_vector = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     short_vector = np.array([0.0, 1.0, 0.0], dtype=np.float32)
@@ -252,17 +253,74 @@ def test_short_clean_slots_do_not_seed_clusters_but_tiny_input_has_fallback() ->
         )
     )
 
-    clustered, assignments, _, kept = backend._cluster_slots(embedded)
+    clustered, assignments, silhouettes, kept = backend._cluster_slots(embedded)
 
     assert clustered.num_speakers == 1
     assert kept == 2
-    assert assignments.tolist() == [0, 0, -1]
+    assert assignments.tolist() == [0, 0, 0]
+    assert silhouettes[-1] == -3.0
 
     short_only = embedded[1:]
-    clustered, assignments, _, kept = backend._cluster_slots(short_only)
+    clustered, assignments, silhouettes, kept = backend._cluster_slots(short_only)
     assert clustered.num_speakers == 1
     assert kept == 1
-    assert int(np.sum(assignments >= 0)) == 1
+    assert assignments.tolist() == [0, 0]
+    assert silhouettes[-1] == -3.0
+
+
+def test_reassigned_short_slot_uses_available_centroid_in_same_chunk() -> None:
+    backend = _backend()
+    first = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    second = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    embedded = [
+        _EmbeddedSlot(
+            slot=_ChunkSlot(
+                chunk=0,
+                slot=0,
+                spans=((0, 50000),),
+                active_samples=50000,
+                solo_samples=50000,
+            ),
+            embedding=first,
+        ),
+        _EmbeddedSlot(
+            slot=_ChunkSlot(
+                chunk=1,
+                slot=0,
+                spans=((0, 50000),),
+                active_samples=50000,
+                solo_samples=50000,
+            ),
+            embedding=first,
+        ),
+        _EmbeddedSlot(
+            slot=_ChunkSlot(
+                chunk=1,
+                slot=1,
+                spans=((0, 50000),),
+                active_samples=50000,
+                solo_samples=50000,
+            ),
+            embedding=second,
+        ),
+        _EmbeddedSlot(
+            slot=_ChunkSlot(
+                chunk=0,
+                slot=1,
+                spans=((0, 10000),),
+                active_samples=10000,
+                solo_samples=10000,
+            ),
+            embedding=np.array([0.95, 0.05, 0.0], dtype=np.float32),
+        ),
+    ]
+
+    clustered, assignments, silhouettes, kept = backend._cluster_slots(embedded)
+
+    assert clustered.num_speakers == 2
+    assert kept == 3
+    assert assignments[3] == 1
+    assert silhouettes[3] == -3.0
 
 
 def test_embed_slots_skips_zero_and_saturated_vectors() -> None:

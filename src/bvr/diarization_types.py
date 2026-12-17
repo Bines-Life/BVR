@@ -27,6 +27,7 @@ class DiarizationResult:
     num_speakers: int
     cluster_centroids: tuple[np.ndarray, ...] = ()
     clustering: dict[str, object] | None = None
+    reliable_segments: tuple[DiarizationSegment, ...] = ()
 
     def by_speaker(self) -> dict[int, tuple[DiarizationSegment, ...]]:
         grouped: dict[int, list[DiarizationSegment]] = {}

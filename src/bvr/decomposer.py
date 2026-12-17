@@ -742,6 +742,21 @@ class Decomposer:
         return prototypes
 
     @staticmethod
+    def _extraction_diarization(
+        diarization: DiarizationResult | None,
+    ) -> DiarizationResult | None:
+        if diarization is None or not diarization.reliable_segments:
+            return diarization
+        # Reassigned short slots improve the diarization timeline, but must not
+        # rewrite the higher-quality anchors used to extract tracks.
+        return DiarizationResult(
+            segments=diarization.reliable_segments,
+            num_speakers=diarization.num_speakers,
+            cluster_centroids=diarization.cluster_centroids,
+            clustering=diarization.clustering,
+        )
+
+    @staticmethod
     def _match_prototypes(
         embedding: np.ndarray, prototypes: dict[int, np.ndarray]
     ) -> tuple[int, PrototypeMatch, int | None] | None:
@@ -1713,6 +1728,7 @@ class Decomposer:
             if self._diarizer is not None
             else None
         )
+        diarization = self._extraction_diarization(diarization)
         prototypes = (
             self._diarization_prototypes(mixture_scaled, diarization)
             if diarization is not None

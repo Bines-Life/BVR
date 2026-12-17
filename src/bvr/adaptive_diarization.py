@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import sherpa_onnx
+from scipy.optimize import linear_sum_assignment
 from scipy.signal import resample_poly
 
 from .diarization_types import (
@@ -18,6 +19,7 @@ from .diarization_types import (
     DiarizationSegment,
     pad_diarization_segments,
 )
+from .embedding import l2_normalize
 from .errors import ModelError
 from .speaker_clustering import cluster_speaker_embeddings
 
@@ -446,6 +448,51 @@ class AdaptivePyannoteDiarizer:
         silhouettes[selected] = np.asarray(
             clustered.point_silhouettes, dtype=np.float64
         )
+
+        # VBx-style reassignment: short slots do not decide the speaker count,
+        # but they still belong to the recording and should be attached to a
+        # reliable centroid instead of disappearing from the timeline.
+        unselected = np.flatnonzero(assignments < 0)
+        if len(unselected) and clustered.num_speakers > 0:
+            centroids = np.stack(
+                [l2_normalize(centroid) for centroid in clustered.centroids]
+            )
+            by_chunk: dict[int, list[int]] = {}
+            for index in range(len(embedded)):
+                by_chunk.setdefault(embedded[index].slot.chunk, []).append(index)
+            for positions in by_chunk.values():
+                unassigned = [
+                    index for index in positions if assignments[index] < 0
+                ]
+                if not unassigned:
+                    continue
+                used = {
+                    int(assignments[index])
+                    for index in positions
+                    if assignments[index] >= 0
+                }
+                available = [
+                    cluster
+                    for cluster in range(clustered.num_speakers)
+                    if cluster not in used
+                ]
+                if not available:
+                    available = list(range(clustered.num_speakers))
+                local = np.stack(
+                    [l2_normalize(embedded[index].embedding) for index in unassigned]
+                )
+                candidates = centroids[available]
+                similarities = local @ candidates.T
+                rows, columns = linear_sum_assignment(-similarities)
+                for row, column in zip(rows, columns):
+                    assignments[unassigned[int(row)]] = available[int(column)]
+                for row, index in enumerate(unassigned):
+                    if assignments[index] < 0:
+                        assignments[index] = available[
+                            int(np.argmax(similarities[row]))
+                        ]
+            silhouettes[unselected] = -3.0
+
         return clustered, assignments, silhouettes, len(selected_indices)
 
     def _finalize_raw_labels(
@@ -511,9 +558,11 @@ class AdaptivePyannoteDiarizer:
         for item, cluster, silhouette in zip(
             embedded, assignments.tolist(), silhouettes.tolist()
         ):
+            if silhouette < -2.0 and final_labels.shape[1] > 1:
+                continue
             bucket = interval_buckets.setdefault(int(cluster), [])
             for start, end in item.slot.spans:
-                bucket.append((start, end, float(silhouette)))
+                bucket.append((start, end, max(float(silhouette), -2.0)))
 
         scale = self.receptive_field_shift / float(self.sample_rate)
         offset = 0.5 * self.receptive_field_size / float(self.sample_rate)
@@ -658,16 +707,24 @@ class AdaptivePyannoteDiarizer:
             clustered, assignments, silhouettes, kept_count = self._cluster_slots(
                 embedded
             )
-            selected_positions = np.flatnonzero(assignments >= 0)
-            selected_embedded = [
-                embedded[int(position)] for position in selected_positions
+            timeline_positions = np.flatnonzero(assignments >= 0)
+            timeline_embedded = [
+                embedded[int(position)] for position in timeline_positions
             ]
-            selected_assignments = assignments[selected_positions]
-            selected_silhouettes = silhouettes[selected_positions]
+            timeline_assignments = assignments[timeline_positions]
+            timeline_silhouettes = silhouettes[timeline_positions]
+            reliable_positions = np.flatnonzero(
+                (assignments >= 0) & (silhouettes >= -2.5)
+            )
+            reliable_embedded = [
+                embedded[int(position)] for position in reliable_positions
+            ]
+            reliable_assignments = assignments[reliable_positions]
+            reliable_silhouettes = silhouettes[reliable_positions]
             cluster_by_slot = {
                 (item.slot.chunk, item.slot.slot): int(cluster)
                 for item, cluster in zip(
-                    selected_embedded, selected_assignments.tolist()
+                    timeline_embedded, timeline_assignments.tolist()
                 )
             }
             final_labels = self._finalize_raw_labels(
@@ -678,12 +735,53 @@ class AdaptivePyannoteDiarizer:
             )
             segments, order = self._segments_from_labels(
                 final_labels,
-                selected_embedded,
-                selected_assignments,
-                selected_silhouettes,
+                timeline_embedded,
+                timeline_assignments,
+                timeline_silhouettes,
             )
             padding = pad_diarization_segments(
                 segments,
+                self.boundary_padding_seconds,
+                duration_seconds=len(audio) / self.sample_rate,
+            )
+            reliable_cluster_by_slot = {
+                (item.slot.chunk, item.slot.slot): int(cluster)
+                for item, cluster in zip(
+                    reliable_embedded, reliable_assignments.tolist()
+                )
+            }
+            reliable_labels = self._finalize_raw_labels(
+                raw_labels,
+                reliable_cluster_by_slot,
+                clustered.num_speakers,
+                len(audio),
+            )
+            reliable_raw_segments, reliable_order = self._segments_from_labels(
+                reliable_labels,
+                reliable_embedded,
+                reliable_assignments,
+                reliable_silhouettes,
+            )
+            cluster_to_speaker = {
+                cluster: speaker for speaker, cluster in enumerate(order)
+            }
+            if reliable_order:
+                old_to_cluster = {
+                    old: cluster for old, cluster in enumerate(reliable_order)
+                }
+                reliable_raw_segments = tuple(
+                    DiarizationSegment(
+                        start=segment.start,
+                        end=segment.end,
+                        speaker=cluster_to_speaker[
+                            old_to_cluster[segment.speaker]
+                        ],
+                        confidence=segment.confidence,
+                    )
+                    for segment in reliable_raw_segments
+                )
+            reliable_padding = pad_diarization_segments(
+                reliable_raw_segments,
                 self.boundary_padding_seconds,
                 duration_seconds=len(audio) / self.sample_rate,
             )
@@ -696,11 +794,14 @@ class AdaptivePyannoteDiarizer:
                     "chunk_slots": len(slots),
                     "valid_embeddings": len(embedded),
                     "kept_embeddings": kept_count,
+                    "reassigned_embeddings": max(
+                        0, len(timeline_positions) - kept_count
+                    ),
                     "solo_embeddings": sum(
-                        not item.slot.overlap_only for item in selected_embedded
+                        not item.slot.overlap_only for item in reliable_embedded
                     ),
                     "overlap_only_embeddings": sum(
-                        item.slot.overlap_only for item in selected_embedded
+                        item.slot.overlap_only for item in reliable_embedded
                     ),
                     "num_speakers": len(order),
                 }
@@ -710,4 +811,5 @@ class AdaptivePyannoteDiarizer:
                 num_speakers=len(order),
                 cluster_centroids=centroids,
                 clustering=summary,
+                reliable_segments=reliable_padding,
             )
