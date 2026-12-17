@@ -823,6 +823,29 @@ def test_windowed_separation_selection_policy(
     assert Decomposer._should_use_windowed_separation(**kwargs) is expected
 
 
+def test_windowed_separation_retry_prefers_richer_candidate_set() -> None:
+    def candidate() -> _SpeechCandidate:
+        return _SpeechCandidate(
+            audio=np.ones(1600, dtype=np.float32),
+            clips=((0.0, 0.1, 0.9),),
+            embedding=np.array([1.0, 0.0], dtype=np.float32),
+            confidence=0.9,
+            origins=("sepformer:windowed_3mix",),
+        )
+
+    candidates, silhouette = Decomposer._select_richest_windowed_result(
+        [
+            ([candidate()], 0.7),
+            ([candidate(), candidate(), candidate()], 0.3),
+            ([candidate(), candidate()], 0.45),
+        ]
+    )
+
+    assert len(candidates) == 3
+    assert silhouette == 0.3
+    assert Decomposer._select_richest_windowed_result([]) == ([], 0.0)
+
+
 @pytest.mark.parametrize("residual_scale", [0.0, 1.0])
 def test_sepformer_fourth_speaker_gates_trailing_voxlock_by_residual_energy(
     residual_scale: float,

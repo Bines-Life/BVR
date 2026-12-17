@@ -1621,18 +1621,22 @@ class Decomposer:
         )
 
     def _separate_speakers_in_windows(
-        self, mixture: np.ndarray
+        self,
+        mixture: np.ndarray,
+        *,
+        window_seconds: float = _WINDOWED_SEPARATION_WINDOW_SECONDS,
+        hop_seconds: float = _WINDOWED_SEPARATION_HOP_SECONDS,
     ) -> tuple[list[_SpeechCandidate], float]:
         """Separate long recordings window by window and stitch global tracks."""
-        if self._blind_separator is None:
+        if (
+            self._blind_separator is None
+            or window_seconds <= 0.0
+            or hop_seconds <= 0.0
+        ):
             return [], 0.0
         sample_rate = self.sample_rate
-        window_samples = round(
-            _WINDOWED_SEPARATION_WINDOW_SECONDS * sample_rate
-        )
-        hop_samples = round(
-            _WINDOWED_SEPARATION_HOP_SECONDS * sample_rate
-        )
+        window_samples = round(window_seconds * sample_rate)
+        hop_samples = round(hop_seconds * sample_rate)
         total_samples = len(mixture)
         if total_samples <= window_samples:
             return [], 0.0
@@ -1815,6 +1819,17 @@ class Decomposer:
         if windowed_count > full_count:
             return True
         return windowed_silhouette >= 0.65
+
+    @staticmethod
+    def _select_richest_windowed_result(
+        results: Sequence[tuple[list[_SpeechCandidate], float]],
+    ) -> tuple[list[_SpeechCandidate], float]:
+        if not results:
+            return [], 0.0
+        return max(
+            results,
+            key=lambda item: (len(item[0]), item[1]),
+        )
 
     def _store_blind_candidate(
         self,
@@ -2085,6 +2100,31 @@ class Decomposer:
                     windowed_candidates, windowed_silhouette = (
                         self._separate_speakers_in_windows(mixture_scaled)
                     )
+                    if (
+                        len(windowed_candidates) <= 3
+                        and windowed_silhouette < 0.5
+                    ):
+                        variants = [
+                            (windowed_candidates, windowed_silhouette)
+                        ]
+                        for candidate_window, candidate_hop in (
+                            (6.0, 3.0),
+                            (4.0, 2.0),
+                        ):
+                            short_candidates, short_silhouette = (
+                                self._separate_speakers_in_windows(
+                                    mixture_scaled,
+                                    window_seconds=candidate_window,
+                                    hop_seconds=candidate_hop,
+                                )
+                            )
+                            if short_candidates:
+                                variants.append(
+                                    (short_candidates, short_silhouette)
+                                )
+                        windowed_candidates, windowed_silhouette = (
+                            self._select_richest_windowed_result(variants)
+                        )
                     if (
                         windowed_candidates
                         and self._should_use_windowed_separation(
