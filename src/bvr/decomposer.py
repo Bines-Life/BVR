@@ -76,6 +76,7 @@ _WINDOWED_MIN_STEM_CORRELATION = 0.15
 _WINDOWED_MIN_STEM_RMS_RATIO = 0.01
 _WINDOWED_MIN_CLUSTER_SCORE = 0.5
 _WINDOWED_WEIGHT_POWER = 32.0
+_WINDOWED_RECALL_WEIGHT = 0.8
 
 
 @dataclass(frozen=True)
@@ -1821,15 +1822,27 @@ class Decomposer:
         return windowed_silhouette >= 0.65
 
     @staticmethod
-    def _select_richest_windowed_result(
+    def _select_windowed_result(
         results: Sequence[tuple[list[_SpeechCandidate], float]],
+        *,
+        max_speakers: int,
     ) -> tuple[list[_SpeechCandidate], float]:
         if not results:
             return [], 0.0
-        return max(
-            results,
-            key=lambda item: (len(item[0]), item[1]),
-        )
+        denominator = max(1, max_speakers)
+
+        def rank(
+            item: tuple[list[_SpeechCandidate], float],
+        ) -> tuple[float, float, int]:
+            count = len(item[0])
+            silhouette = item[1]
+            return (
+                silhouette + _WINDOWED_RECALL_WEIGHT * count / denominator,
+                silhouette,
+                count,
+            )
+
+        return max(results, key=rank)
 
     @staticmethod
     def _should_retry_short_windows(
@@ -2122,6 +2135,8 @@ class Decomposer:
                         for candidate_window, candidate_hop in (
                             (6.0, 3.0),
                             (4.0, 2.0),
+                            (3.0, 1.5),
+                            (2.5, 1.25),
                         ):
                             short_candidates, short_silhouette = (
                                 self._separate_speakers_in_windows(
@@ -2135,7 +2150,10 @@ class Decomposer:
                                     (short_candidates, short_silhouette)
                                 )
                         windowed_candidates, windowed_silhouette = (
-                            self._select_richest_windowed_result(variants)
+                            self._select_windowed_result(
+                                variants,
+                                max_speakers=self.config.max_speakers,
+                            )
                         )
                     if (
                         windowed_candidates

@@ -823,7 +823,7 @@ def test_windowed_separation_selection_policy(
     assert Decomposer._should_use_windowed_separation(**kwargs) is expected
 
 
-def test_windowed_separation_retry_prefers_richer_candidate_set() -> None:
+def test_windowed_multiscale_selection_balances_recall_and_silhouette() -> None:
     def candidate() -> _SpeechCandidate:
         return _SpeechCandidate(
             audio=np.ones(1600, dtype=np.float32),
@@ -833,17 +833,24 @@ def test_windowed_separation_retry_prefers_richer_candidate_set() -> None:
             origins=("sepformer:windowed_3mix",),
         )
 
-    candidates, silhouette = Decomposer._select_richest_windowed_result(
+    candidates, silhouette = Decomposer._select_windowed_result(
         [
-            ([candidate()], 0.7),
+            ([candidate()], 0.35),
             ([candidate(), candidate(), candidate()], 0.3),
-            ([candidate(), candidate()], 0.45),
-        ]
+            ([candidate(), candidate()], 0.2),
+        ],
+        max_speakers=8,
     )
 
     assert len(candidates) == 3
     assert silhouette == 0.3
-    assert Decomposer._select_richest_windowed_result([]) == ([], 0.0)
+    clear, clear_silhouette = Decomposer._select_windowed_result(
+        [([candidate()], 0.9), ([candidate(), candidate(), candidate()], 0.2)],
+        max_speakers=8,
+    )
+    assert len(clear) == 1
+    assert clear_silhouette == 0.9
+    assert Decomposer._select_windowed_result([], max_speakers=8) == ([], 0.0)
 
 
 @pytest.mark.parametrize(
