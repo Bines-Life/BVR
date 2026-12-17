@@ -109,6 +109,8 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 
 另离线评估 Apache-2.0 的社区 4 人模型 `hahmadraz/sepformer-libri4mix`（48 kHz，固定 4 路）：4 人密集两例 SI-SDRi 为 +8.32/+10.79 dB，目标保留 .674/.773；但 4 人中等一例仅 -0.61 dB、4 人重度两例为 +5.89/+3.78 dB，其中一例明显弱于三路残差方案的 +10.95 dB。结果对输出 stem 能量失衡很敏感，单例 CPU 耗时 19～162 秒，且无参考条件下无法在运行前判断采用哪套结果，因此没有并入默认链路。
 
+用 0.6 秒衰减 RIR 和 5 dB 语音 babble 构造 8 个混响压力样例。默认门控 stem 在纯混响 2/3 人样例上为 -25.1/-1.2/-14.0/+0.6 dB；显式 `--continuous-sepformer-stems` 后提升到 **+7.47/+3.10/+4.59/+3.00 dB**，2 人混响＋babble 从 -7.6/-12.6 提升到 **+2.82/+4.70 dB**。该模式在干净 26 例上分轨分从默认 53.02 降到约 51.4，且会多出部分轨，因此保留为场景选项而不作为默认；3 人 babble 仍不可靠。
+
 ### Libri2Mix 16k test-clean `min`：50 / 3000 条
 
 从公开 3000 条 test-clean `min` 混合中按排序后文件名等间隔抽取 50 条，关闭音乐/环境轨，只评估 VoxLock 说话人提取。

@@ -95,6 +95,9 @@ bvr decompose meeting.wav --out project/ --diarization-boundary-padding 0
 # 关闭音乐分离或环境事件轨
 bvr decompose input.wav --out project/ --no-music --no-events
 
+# 混响或持续噪声场景：保留 SepFormer 完整连续 stem，不做 VAD/串音遮罩
+bvr decompose reverb_meeting.wav --out project/ --continuous-sepformer-stems
+
 # 允许覆盖已有的 BVR 输出文件
 bvr decompose input.wav --out project/ --overwrite --json
 ```
@@ -102,6 +105,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 轨道输出规则：
 
 - `speech.*.wav`：VoxLock 目标说话人提取轨；非重叠且未启用提取时会回退为原音区域切片。
+- 默认对 SepFormer stem 做 VAD/原型门控，优先服务干净 4 人以上会议；`--continuous-sepformer-stems` 改为保留完整连续 stem，并按与混合相关度、响应响度和内部声纹一致性筛选，适合混响或持续杂音，代价是干净高人数场景的轨数与分数可能下降。
 - 默认 `adaptive` 模式按 `max_speakers=8` 运行：谱间隔先筛出最多 3 个候选人数，AHC 与谱聚类分别在各候选下生成划分，再按原嵌入空间的时长加权轮廓系数选择最终簇与人数；没有合格谱间隔时由加权轮廓选择人数。盲剥离最多运行 `min(max_speakers + 2, 10)` 次，估计人数作为保留基线，额外盲剥离候选达到最长轨 30% 时仍可保留，最终不超过 `max_speakers`。盲剥离从残差仅扣除最终接受的候选音频，保留串音门控剔除的其他声源供后续提取；区块门控仅在目标相似度过 `extraction_consistency_threshold` 且与竞争原型间隔过 `extraction_consistency_margin` 的片段上保留音频，如果会剔除超过 45% 的候选或没有任何片段达标，则保守回退为不修剪并记录 fallback。
 - 日志后处理只把说话人片段扩展到紧邻、未被原始片段占用的时间；两个说话人面向同一短空隙时都可能进入该空隙，因此保留重叠说话的可能性。可用 `--diarization-boundary-padding 0` 恢复 v0.5 的原始边界。
 - `bvr diarize meeting.wav --json` 在 `adaptive` 模式输出 `clustering` 诊断：`num_speakers`、被选划分的 `silhouette`、`eigengap`、`candidate_speaker_counts`、`method`（`spectral-eigengap+ahc`、`spectral-eigengap+spectral`，缺间隔证据时为 AHC 轮廓法）、AHC/谱划分的 `alternative_scores`、有效槽位嵌入数、`solo_embeddings`、`overlap_only_embeddings`，以及输入区块/槽位数量。每个片段的 `confidence` 是所属划分的点轮廓系数（`-1` 到 `1`；`-2` 表示单簇或嵌入不可用），不是身份概率。`threshold` 模式保留 Sherpa 原生的 silhouette 均值。

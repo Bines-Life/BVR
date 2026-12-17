@@ -524,6 +524,31 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
     assert float(np.max(np.abs(residual))) < 1e-5
 
 
+def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(continuous_sepformer_stems=True)
+    engine.sample_rate = 16000
+    engine._engine_config = EngineConfig(auto_download=False)
+    engine._semantic = None
+    engine._embedder = SimpleNamespace(
+        embed=lambda samples, rate: np.array([1.0, 0.0], dtype=np.float32)
+    )
+    engine._segmenter = SimpleNamespace(
+        segments=lambda *args: (_ for _ in ()).throw(
+            AssertionError("continuous stems must not be VAD masked")
+        )
+    )
+    audio = np.linspace(-0.2, 0.2, 1600, dtype=np.float32)
+
+    candidate = engine._analyze_separated_stem(
+        audio, "sepformer:sepformer_3mix"
+    )
+
+    assert candidate is not None
+    assert np.array_equal(candidate.audio, audio)
+    assert candidate.clips == ((0.0, 0.1, 1.0),)
+
+
 def test_crosstalk_gate_removes_low_consistency_region() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(

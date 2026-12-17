@@ -67,6 +67,7 @@ PROJECT_DIR/
 
 - `possible_unresolved_speech_in_background` 表示提取后残差里仍有语音证据；可增大 `max_speakers` 或使用已知声纹参考。
 - `--num-speakers N` 会约束日志聚类数；`--max-speakers N` 只限制最大提取轨数，不会强迫每次创建 N 条语音轨。
+- `--continuous-sepformer-stems` 会让前三路 SepFormer 输出保留完整连续波形，不做 VAD 或原型门控；筛选改用混合相关度、相对响度、内部声纹一致性和 babble 主导 stream 检测。该模式面向混响/噪声，默认模式仍针对干净高人数会议优化。
 - `speaker_count_mode=adaptive` 是默认的无参考人数估计模式；`min_speaker_eigengap`（默认 `0.01`）控制谱间隔接受多人的绝对门槛，`max_eigengap_candidates`（默认 3）和相对最大间隔 15% 的过滤共同限制候选；`max_speakers` 默认 8，`min_cluster_weight_ratio` 默认 0.03，`min_solo_evidence_seconds` 默认 1.0。`threshold` 模式继续使用 `cluster_threshold`。
 - `extraction_cluster_mismatch:N` 表示有 N 次定向 VoxLock 提取与目标匿名原型整体不一致，未扣减残差；`crosstalk_gate_fallbacks:N` 表示有 N 条候选因门控会过度删减或无可信区域而保守保留原轨。盲剥离从残差扣除最终接受候选的音频；这一策略提高重叠召回，但可能保留同一说话人的残余并产生重复候选，需要后续去重。
 - `extraction_consistency_threshold`（默认 `0.35`）、`extraction_consistency_margin`（默认 `0.05`）和 `enable_crosstalk_gating` 控制最终轨道纯度；`--no-extraction-consistency` / `--no-crosstalk-gating` 可分别关闭。门控越严格，错误串音越少，但可能降低弱语音或强混响片段的保留时长。
