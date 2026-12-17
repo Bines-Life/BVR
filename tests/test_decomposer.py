@@ -549,6 +549,58 @@ def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
     assert candidate.clips == ((0.0, 0.1, 1.0),)
 
 
+def test_sepformer_residual_pass_keeps_only_novel_speakers() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+    engine.sample_rate = 16000
+    t = np.arange(1600, dtype=np.float32) / 16000.0
+    known = np.sin(2 * np.pi * 180.0 * t).astype(np.float32)
+    novel = np.sin(2 * np.pi * 310.0 * t).astype(np.float32)
+    residual = known + novel
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=lambda samples: (known, novel, np.zeros_like(novel)),
+    )
+
+    def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        embedding = np.array(
+            [np.dot(audio, known), np.dot(audio, novel)], dtype=np.float32
+        )
+        if float(np.linalg.norm(embedding)) <= 1e-12:
+            embedding = np.array([1.0, 0.0], dtype=np.float32)
+        return _SpeechCandidate(
+            audio=np.asarray(audio, dtype=np.float32),
+            clips=((0.0, 0.1, 0.9),),
+            embedding=embedding,
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    engine._analyze_separated_stem = analyze
+    existing = _SpeechCandidate(
+        audio=known,
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:sepformer_3mix",),
+        cluster_id=0,
+    )
+    candidates = [existing]
+    prototypes = {0: existing.embedding}
+
+    updated, result, _, _, _ = engine._recover_speakers_with_sepformer(
+        residual,
+        candidates,
+        prototypes,
+        {0},
+        1,
+    )
+
+    assert len(result) == 2
+    assert result[1].origins == ("sepformer:residual_pass",)
+    assert float(np.linalg.norm(updated)) < float(np.linalg.norm(residual))
+
+
 def test_crosstalk_gate_removes_low_consistency_region() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(
