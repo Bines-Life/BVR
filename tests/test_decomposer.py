@@ -601,6 +601,99 @@ def test_sepformer_residual_pass_keeps_only_novel_speakers() -> None:
     assert float(np.linalg.norm(updated)) < float(np.linalg.norm(residual))
 
 
+@pytest.mark.parametrize("residual_scale", [0.0, 1.0])
+def test_sepformer_fourth_speaker_gates_trailing_voxlock_by_residual_energy(
+    residual_scale: float,
+) -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(
+        max_speakers=6,
+        enable_blind_speaker_discovery=True,
+    )
+    engine.sample_rate = 16000
+    engine._engine_config = EngineConfig(auto_download=False)
+    engine._gallery = None
+    engine._gallery_warning = ""
+    engine._diarizer = SimpleNamespace(
+        process=lambda audio, sample_rate: DiarizationResult(
+            segments=(
+                DiarizationSegment(0.0, 1.0, 0),
+                DiarizationSegment(1.0, 2.0, 1),
+            ),
+            num_speakers=5,
+        )
+    )
+    engine._diarization_prototypes = lambda mixture, diarization: {}
+    engine._blind_separator = SimpleNamespace(num_sources=3)
+    base_audio = np.full(1600, 0.1, dtype=np.float32)
+
+    def candidate(index: int, origin: str) -> _SpeechCandidate:
+        return _SpeechCandidate(
+            audio=base_audio.copy(),
+            clips=((0.0, 0.1, 0.9),),
+            embedding=np.eye(6, dtype=np.float32)[index],
+            confidence=0.9,
+            origins=(origin,),
+        )
+
+    first_three = [
+        candidate(index, "sepformer:sepformer_3mix") for index in range(3)
+    ]
+    fourth = candidate(3, "sepformer:residual_pass")
+    engine._separate_initial_speakers = lambda *args: (
+        base_audio.copy(),
+        list(first_three),
+        3,
+        set(),
+        0,
+    )
+    engine._recover_speakers_with_sepformer = lambda *args: (
+        base_audio.copy() * residual_scale,
+        [*first_three, fourth],
+        4,
+        set(),
+        0,
+    )
+    fifth_audio = np.concatenate(
+        [np.ones(800, dtype=np.float32), -np.ones(800, dtype=np.float32)]
+    )
+    extract_calls = 0
+
+    def extract(*args, **kwargs) -> np.ndarray:
+        nonlocal extract_calls
+        extract_calls += 1
+        if residual_scale == 0.0:
+            raise AssertionError(
+                "VoxLock must stop when residual recovery leaves little energy"
+            )
+        return fifth_audio
+
+    engine._extractor = SimpleNamespace(extract=extract)
+    engine._analyze_candidate = lambda audio, origin: _SpeechCandidate(
+        audio=np.asarray(audio, dtype=np.float32),
+        clips=((0.0, 0.1, 0.9),),
+        embedding=np.array([0.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=(origin,),
+    )
+    unresolved_calls = 0
+
+    def has_unresolved_speech(residual: np.ndarray) -> bool:
+        nonlocal unresolved_calls
+        unresolved_calls += 1
+        return unresolved_calls == 1
+
+    engine._has_unresolved_speech = has_unresolved_speech
+    engine._align_blind_candidate = lambda item, *args: (item, None, None)
+    engine._segmenter = SimpleNamespace(segments=lambda *args: [])
+
+    candidates, _, _ = engine._extract_speech_tracks(base_audio)
+
+    assert extract_calls == int(residual_scale > 0.0)
+    assert len(candidates) == 4 + int(residual_scale > 0.0)
+    assert candidates[3].origins == ("sepformer:residual_pass",)
+
+
 def test_crosstalk_gate_removes_low_consistency_region() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(

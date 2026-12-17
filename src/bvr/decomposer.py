@@ -1662,6 +1662,7 @@ class Decomposer:
             )
         ):
             try:
+                candidates_before_recovery = len(candidates)
                 (
                     residual,
                     candidates,
@@ -1678,6 +1679,27 @@ class Decomposer:
                 covered_clusters.update(recovered_clusters)
                 crosstalk_fallbacks += recovered_fallbacks
                 frontend_candidates = list(candidates)
+                if (
+                    len(candidates) > candidates_before_recovery
+                    and len(candidates) >= 4
+                ):
+                    residual_rms = float(
+                        np.sqrt(np.mean(np.square(residual, dtype=np.float64)))
+                    )
+                    mixture_rms = float(
+                        np.sqrt(
+                            np.mean(
+                                np.square(mixture_scaled, dtype=np.float64)
+                            )
+                        )
+                    )
+                    # When residual recovery reaches four speakers and leaves
+                    # only a small fraction of the mixture unexplained, later
+                    # blind peeling mostly amplifies separation artifacts.
+                    # A still-substantial residual can contain real speakers
+                    # that the fixed three-stream frontend did not cover.
+                    if residual_rms <= 0.15 * mixture_rms:
+                        allow_voxlock_residual = False
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
                 warnings.append(f"sepformer_residual_pass_failed:{exc}")
 
