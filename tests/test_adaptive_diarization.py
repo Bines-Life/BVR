@@ -5,11 +5,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from bvr.adaptive_diarization import (
-    AdaptivePyannoteDiarizer,
-    _ChunkSlot,
-    _EmbeddedSlot,
-)
+from bvr.adaptive_diarization import AdaptivePyannoteDiarizer
+from bvr.adaptive_diarization.types import _ChunkSlot, _EmbeddedSlot
 
 
 def _backend() -> AdaptivePyannoteDiarizer:
@@ -210,9 +207,7 @@ def test_short_distinct_speaker_participates_in_count_estimation() -> None:
             ),
             embedding=vector,
         )
-        for index, (vector, active) in enumerate(
-            zip(vectors, active_samples)
-        )
+        for index, (vector, active) in enumerate(zip(vectors, active_samples))
     ]
 
     clustered, assignments, _, kept = backend._cluster_slots(embedded)

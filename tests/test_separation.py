@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import bvr.separation as separation_module
+import bvr.separation.diarizer as diarizer_module
 from bvr.cli import build_parser
 from bvr.decomposer import DecompositionConfig
 from bvr.separation import (
@@ -77,8 +77,9 @@ def test_decomposition_config_validates_boundary_padding() -> None:
     assert config.enable_crosstalk_gating is True
     assert config.music_first_speaker_similarity == 0.50
     assert (
-        DecompositionConfig(diarization_boundary_padding_seconds=0.0)
-        .diarization_boundary_padding_seconds
+        DecompositionConfig(
+            diarization_boundary_padding_seconds=0.0
+        ).diarization_boundary_padding_seconds
         == 0.0
     )
     with pytest.raises(ValueError, match="diarization_boundary_padding_seconds"):
@@ -94,9 +95,7 @@ def test_decomposition_config_validates_boundary_padding() -> None:
 def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
     parser = build_parser()
     diarize = parser.parse_args(["diarize", "meeting.wav", "--boundary-padding", "0"])
-    decompose = parser.parse_args(
-        ["decompose", "meeting.wav", "--out", "project"]
-    )
+    decompose = parser.parse_args(["decompose", "meeting.wav", "--out", "project"])
 
     assert diarize.boundary_padding == 0.0
     assert decompose.diarization_boundary_padding == 0.25
@@ -159,11 +158,11 @@ def test_sherpa_diarizer_enables_cluster_confidence_and_pads_segments(
             )
 
     monkeypatch.setattr(
-        separation_module.sherpa_onnx,
+        diarizer_module.sherpa_onnx,
         "OfflineSpeakerDiarization",
         FakeDiarizer,
     )
-    diarizer = separation_module.SherpaDiarizer(
+    diarizer = diarizer_module.SherpaDiarizer(
         segmentation,
         embedding,
         cluster_threshold=0.85,
@@ -218,11 +217,11 @@ def test_adaptive_diarizer_delegates_to_chunk_slot_backend(
             )
 
     monkeypatch.setattr(
-        separation_module,
+        diarizer_module,
         "AdaptivePyannoteDiarizer",
         FakeAdaptiveDiarizer,
     )
-    diarizer = separation_module.SherpaDiarizer(
+    diarizer = diarizer_module.SherpaDiarizer(
         segmentation,
         embedding,
         boundary_padding_seconds=0.0,
@@ -242,7 +241,9 @@ def test_adaptive_diarizer_delegates_to_chunk_slot_backend(
     assert result.clustering == {"estimated": True, "num_speakers": 1}
 
 
-def test_spleeter_separator_suppresses_boundary_impulses_without_truncating_output() -> None:
+def test_spleeter_separator_suppresses_boundary_impulses_without_truncating_output() -> (
+    None
+):
     samples = np.linspace(0.05, 0.25, 4096, dtype=np.float32)
     vocal_stem = samples.copy()
     accompaniment_stem = -0.5 * samples

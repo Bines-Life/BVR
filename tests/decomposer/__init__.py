@@ -1,0 +1,1 @@
+"""Decomposer regression tests."""

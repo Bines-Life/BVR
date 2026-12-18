@@ -1,0 +1,178 @@
+"""Speech candidate rendering to timeline tracks and resolution diagnostics."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ..audio import (
+    normalize_level,
+)
+from ..timeline import (
+    RenderMode,
+    TimelineClip,
+    TrackKind,
+)
+from .context import _DecomposerContext
+from .types import (
+    _RenderedTrack,
+    _SpeechCandidate,
+)
+
+
+class SpeechRenderingMixin(_DecomposerContext):
+    """Speech candidate rendering to timeline tracks and resolution diagnostics."""
+
+    def _has_unresolved_speech(self, residual: np.ndarray) -> bool:
+        if len(residual) == 0:
+            return False
+        normalized = normalize_level(
+            residual,
+            target_rms_dbfs=self._engine_config.target_rms_dbfs,
+            peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
+        )
+        segments = self._segmenter.segments(normalized, self.sample_rate)
+        required = int(self.config.min_speaker_track_seconds * self.sample_rate)
+        excerpts = []
+        remaining = int(5.0 * self.sample_rate)
+        for segment in segments:
+            take = min(remaining, segment.end_sample - segment.start_sample)
+            if take > 0:
+                excerpts.append(
+                    normalized[segment.start_sample : segment.start_sample + take]
+                )
+                remaining -= take
+            if remaining <= 0:
+                break
+        if not excerpts or sum(len(item) for item in excerpts) < required:
+            return False
+        combined = np.concatenate(excerpts)
+        if self._semantic is None:
+            return True
+        assessment = self._semantic.assess(combined, self.sample_rate)
+        return bool(
+            assessment.speech_probability >= self.config.semantic_speech_threshold
+            and assessment.speech_probability >= assessment.interference_probability
+        )
+
+    def _speech_rendered_tracks(
+        self,
+        candidates: list[_SpeechCandidate],
+        gain: float,
+        duration: float,
+    ) -> list[_RenderedTrack]:
+        rendered: list[_RenderedTrack] = []
+        unknown_number = 0
+        used_ids: set[str] = set()
+        for candidate in candidates:
+            if candidate.speaker_id:
+                base_id = f"speech.{candidate.speaker_id}"
+                label = f"Speech · {candidate.display_name or candidate.speaker_id}"
+                kind = TrackKind.SPEECH
+                track_speaker = candidate.speaker_id
+                display_name = candidate.display_name
+            else:
+                unknown_number += 1
+                base_id = f"speech.speaker_{unknown_number:02d}"
+                label = f"Speaker {unknown_number:02d}"
+                kind = TrackKind.SPEECH
+                track_speaker = None
+                display_name = None
+            track_id = base_id
+            suffix = 2
+            while track_id in used_ids:
+                track_id = f"{base_id}.{suffix}"
+                suffix += 1
+            used_ids.add(track_id)
+            clips = tuple(
+                TimelineClip(
+                    start_ms=max(0, round(start * 1000)),
+                    end_ms=min(round(duration * 1000), round(end * 1000)),
+                    labels=(
+                        "speech",
+                        "known_speaker" if candidate.speaker_id else "unknown_speaker",
+                    ),
+                    confidence=float(confidence),
+                )
+                for start, end, confidence in candidate.clips
+            )
+            notes = [f"origin={','.join(candidate.origins)}"]
+            if candidate.cluster_id is not None:
+                notes.append(f"speaker_cluster={candidate.cluster_id}")
+            if candidate.cluster_similarity is not None:
+                notes.append(f"cluster_similarity={candidate.cluster_similarity:.3f}")
+            if candidate.competitor_similarity is not None:
+                notes.append(
+                    f"competitor_similarity={candidate.competitor_similarity:.3f}"
+                )
+            if candidate.crosstalk_gated_seconds > 0.0:
+                notes.append(
+                    f"crosstalk_gated_seconds={candidate.crosstalk_gated_seconds:.3f}"
+                )
+            if candidate.identity_ambiguous:
+                notes.append("identity withheld: top candidates are too close")
+            if "accompaniment_projection" in candidate.origins:
+                notes.append("per-turn fitted accompaniment projection removed")
+            if "embedding_unavailable_conservative_group" in candidate.origins:
+                notes.append(
+                    "turn embedding unavailable; grouped conservatively to avoid extra speakers"
+                )
+            if candidate.audio is not None:
+                music_first_origin = any(
+                    item.startswith("spleeter:") for item in candidate.origins
+                )
+                notes.append(
+                    "music-first vocal stem; target-speaker isolated"
+                    if music_first_origin
+                    and any("voxlock" in item for item in candidate.origins)
+                    else "music-first vocal stem; overlap separated"
+                    if music_first_origin
+                    and any(item.startswith("sepformer:") for item in candidate.origins)
+                    else "music-first vocal stem grouped by turn embedding"
+                    if music_first_origin
+                    else "target-speaker isolated"
+                    if any("voxlock" in item for item in candidate.origins)
+                    else "blind source separated"
+                    if any(item.startswith("sepformer:") for item in candidate.origins)
+                    else "region slice"
+                )
+            models: list[str] = []
+            if any(item.startswith("diarization:") for item in candidate.origins):
+                models.extend(
+                    ("pyannote-segmentation-3.0", self.config.diarization_embedding)
+                )
+            if any("voxlock" in item for item in candidate.origins):
+                models.append("voxlock")
+            if any(item.startswith("sepformer:") for item in candidate.origins):
+                models.append("sepformer-libri3mix")
+            if any(item.startswith("spleeter:") for item in candidate.origins):
+                models.extend(("spleeter", "audio-tagger"))
+            # Candidate analysis always extracts a voiceprint for consistency,
+            # duplicate suppression, and optional gallery identity mapping.
+            models.append(self.config.voiceprint_model)
+            rendered.append(
+                _RenderedTrack(
+                    track_id=track_id,
+                    kind=kind,
+                    label=label,
+                    audio=np.ascontiguousarray(
+                        candidate.audio / gain, dtype=np.float32
+                    ),
+                    render_mode=(
+                        RenderMode.SEPARATED_STEM
+                        if any(
+                            "voxlock" in item
+                            or item.startswith(("sepformer:", "spleeter:"))
+                            for item in candidate.origins
+                        )
+                        else RenderMode.REGION_SLICE
+                    ),
+                    clips=clips,
+                    confidence=candidate.confidence,
+                    speaker_id=track_speaker,
+                    display_name=display_name,
+                    identity_score=candidate.identity_score,
+                    models=tuple(dict.fromkeys(models)),
+                    notes=tuple(notes),
+                )
+            )
+        return rendered

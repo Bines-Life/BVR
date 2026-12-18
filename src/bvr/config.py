@@ -103,9 +103,10 @@ class EngineConfig:
                 "match_threshold",
                 SPEAKER_MODEL_MATCH_THRESHOLDS[self.embedding_model],
             )
-        if self.full_context_max_rejected_ratio is not None and not 0.0 <= float(
-            self.full_context_max_rejected_ratio
-        ) <= 1.0:
+        if (
+            self.full_context_max_rejected_ratio is not None
+            and not 0.0 <= float(self.full_context_max_rejected_ratio) <= 1.0
+        ):
             raise ValueError("full_context_max_rejected_ratio must be between 0 and 1")
         if (
             self.full_context_max_rejected_region_seconds is not None
@@ -184,9 +185,7 @@ class EngineConfig:
             )
             rejected_ratio, rejected_seconds = self.full_context_rejection_limits
             if rejected_ratio > 0.0 or rejected_seconds > 0.0:
-                suffix += (
-                    f":rr{rejected_ratio:.2f}:rs{rejected_seconds:.2f}:agg3"
-                )
+                suffix += f":rr{rejected_ratio:.2f}:rs{rejected_seconds:.2f}:agg3"
             else:
                 suffix += ":agg2"
         return suffix

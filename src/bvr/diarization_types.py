@@ -115,6 +115,4 @@ def pad_diarization_segments(
             )
         else:
             merged.append(segment)
-    return tuple(
-        sorted(merged, key=lambda item: (item.start, item.end, item.speaker))
-    )
+    return tuple(sorted(merged, key=lambda item: (item.start, item.end, item.speaker)))
