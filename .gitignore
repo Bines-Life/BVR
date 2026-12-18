@@ -8,7 +8,7 @@ __pycache__/
 .coverage
 htmlcov/
 .bvr-cache/
-models/
+/models/
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal

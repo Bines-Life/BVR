@@ -1,0 +1,179 @@
+"""Offline verification and synchronized model installation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..errors import ModelChecksumError, ModelUnavailableError
+from .manifest import (
+    AUDIO_TAGGER_ARCHIVE,
+    AUDIO_TAGGER_LABELS,
+    AUDIO_TAGGER_MODEL,
+    CAMPPUS_MODEL,
+    ERES2NET_BASE_MODEL,
+    GTCRN_MODEL,
+    MODEL_ASSETS,
+    PYANNOTE_SEGMENTATION_ARCHIVE,
+    PYANNOTE_SEGMENTATION_MODEL,
+    SEPFORMER_DECODER,
+    SEPFORMER_ENCODER,
+    SEPFORMER_HYPERPARAMS,
+    SEPFORMER_MASKNET,
+    SILERO_VAD_MODEL,
+    SPLEETER_ACCOMPANIMENT_MODEL,
+    SPLEETER_ARCHIVE,
+    SPLEETER_VOCALS_MODEL,
+    VOXLOCK_ARCHIVE,
+    VOXLOCK_CHUNK_MODEL,
+    VOXLOCK_ENROLL_MODEL,
+    WESPEAKER_EN_R34_LM_MODEL,
+    ModelPaths,
+)
+from .storage import (
+    _download_asset,
+    _DownloadLock,
+    _ensure_archive,
+    _matches,
+    default_models_dir,
+)
+
+
+def ensure_models(
+    models_dir: Path | str | None = None,
+    *,
+    include_denoiser: bool = True,
+    include_semantic: bool = True,
+    include_diarization: bool = False,
+    include_target_extraction: bool = False,
+    include_blind_separation: bool = False,
+    include_music_separation: bool = False,
+    include_eres2net: bool = False,
+    include_wespeaker_en: bool = False,
+    download: bool = True,
+) -> ModelPaths:
+    """Verify local models and optionally download missing pinned assets."""
+    root = (
+        Path(models_dir).expanduser()
+        if models_dir is not None
+        else default_models_dir()
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
+    if include_eres2net:
+        required.append(ERES2NET_BASE_MODEL)
+    if include_wespeaker_en:
+        required.append(WESPEAKER_EN_R34_LM_MODEL)
+    if include_blind_separation:
+        required.extend(
+            (
+                SEPFORMER_HYPERPARAMS,
+                SEPFORMER_ENCODER,
+                SEPFORMER_DECODER,
+                SEPFORMER_MASKNET,
+            )
+        )
+    if include_denoiser:
+        required.append(GTCRN_MODEL)
+    with _DownloadLock(root / ".models.lock"):
+        for asset in required:
+            path = root / asset.filename
+            if _matches(path, asset):
+                continue
+            if not download:
+                if path.exists():
+                    raise ModelChecksumError(
+                        f"模型 {asset.key} 校验失败（{path}）；请重新运行 `bvr models download`"
+                    )
+                raise ModelUnavailableError(
+                    f"缺少模型 {asset.key}（{path}）；请运行 `bvr models download`"
+                )
+            _download_asset(asset, root)
+        if include_semantic:
+            _ensure_archive(
+                root,
+                AUDIO_TAGGER_ARCHIVE,
+                download=download,
+                display_name="音效标签模型",
+            )
+        if include_diarization:
+            _ensure_archive(
+                root,
+                PYANNOTE_SEGMENTATION_ARCHIVE,
+                download=download,
+                display_name="说话人分段模型",
+            )
+        if include_target_extraction:
+            _ensure_archive(
+                root,
+                VOXLOCK_ARCHIVE,
+                download=download,
+                display_name="目标说话人提取模型",
+            )
+        if include_music_separation:
+            _ensure_archive(
+                root,
+                SPLEETER_ARCHIVE,
+                download=download,
+                display_name="音乐分离模型",
+            )
+
+    return ModelPaths(
+        campplus=root / CAMPPUS_MODEL.filename,
+        silero_vad=root / SILERO_VAD_MODEL.filename,
+        gtcrn=(root / GTCRN_MODEL.filename) if include_denoiser else None,
+        audio_tagger_model=(root / AUDIO_TAGGER_MODEL.filename)
+        if include_semantic
+        else None,
+        audio_tagger_labels=(root / AUDIO_TAGGER_LABELS.filename)
+        if include_semantic
+        else None,
+        pyannote_segmentation=(root / PYANNOTE_SEGMENTATION_MODEL.filename)
+        if include_diarization
+        else None,
+        voxlock_enroll=(root / VOXLOCK_ENROLL_MODEL.filename)
+        if include_target_extraction
+        else None,
+        voxlock_chunk=(root / VOXLOCK_CHUNK_MODEL.filename)
+        if include_target_extraction
+        else None,
+        spleeter_vocals=(root / SPLEETER_VOCALS_MODEL.filename)
+        if include_music_separation
+        else None,
+        spleeter_accompaniment=(root / SPLEETER_ACCOMPANIMENT_MODEL.filename)
+        if include_music_separation
+        else None,
+        eres2net_base=(root / ERES2NET_BASE_MODEL.filename)
+        if include_eres2net
+        else None,
+        wespeaker_en_r34_lm=(root / WESPEAKER_EN_R34_LM_MODEL.filename)
+        if include_wespeaker_en
+        else None,
+        sepformer_libri3mix=(root / "sepformer_libri3mix")
+        if include_blind_separation
+        else None,
+    )
+
+
+def model_status(models_dir: Path | str | None = None) -> list[dict]:
+    root = (
+        Path(models_dir).expanduser()
+        if models_dir is not None
+        else default_models_dir()
+    )
+    rows = []
+    for asset in MODEL_ASSETS:
+        path = root / asset.filename
+        present = path.is_file()
+        rows.append(
+            {
+                "key": asset.key,
+                "path": str(path),
+                "present": present,
+                "valid": _matches(path, asset) if present else False,
+                "size": asset.size,
+                "sha256": asset.sha256,
+                "license": asset.license,
+                "source": asset.url,
+            }
+        )
+    return rows
