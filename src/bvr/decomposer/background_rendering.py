@@ -1,0 +1,382 @@
+"""Residual background classification, music/vocal separation, and rendering."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ..audio import (
+    rms_dbfs,
+)
+from ..errors import ModelError
+from ..soundscape import (
+    EventRegion,
+    SoundscapeAnalyzer,
+    SoundscapeFrame,
+    smooth_and_merge_frames,
+)
+from ..timeline import (
+    RenderMode,
+    TimelineClip,
+    TrackKind,
+    merge_intervals,
+)
+from .audio_ops import (
+    _active_rms_dbfs,
+    _fade_regions,
+)
+from .context import _DecomposerContext
+from .types import (
+    _RenderedTrack,
+)
+
+
+class BackgroundRenderingMixin(_DecomposerContext):
+    """Residual background classification, music/vocal separation, and rendering."""
+
+    def _background_tracks(
+        self,
+        residual_scaled: np.ndarray,
+        mixture_scaled: np.ndarray,
+        gain: float,
+        duration: float,
+    ) -> tuple[list[_RenderedTrack], list[str]]:
+        cfg = self.config
+        warnings: list[str] = []
+        music_first = getattr(self, "_music_first_state", None)
+        residual_level = rms_dbfs(residual_scaled)
+        has_background = residual_level is not None and residual_level >= -55.0
+        if not has_background and music_first is None:
+            return [], warnings
+        rendered: list[_RenderedTrack] = []
+        background_original = np.ascontiguousarray(
+            residual_scaled / gain, dtype=np.float32
+        )
+        frames: list[SoundscapeFrame] = []
+        mixture_frames: list[SoundscapeFrame] = []
+        regions: list[EventRegion] = []
+        vocals_scaled = accompaniment_scaled = None
+        if self._semantic is not None:
+            analyzer = SoundscapeAnalyzer(
+                self._semantic,
+                window_seconds=cfg.event_window_seconds,
+                hop_seconds=cfg.event_hop_seconds,
+                confidence_threshold=cfg.event_threshold,
+            )
+            mixture_frames = (
+                list(music_first.mixture_frames)
+                if music_first is not None
+                else analyzer.frames(mixture_scaled, self.sample_rate)
+            )
+            frames = (
+                analyzer.frames(residual_scaled, self.sample_rate)
+                if has_background
+                else []
+            )
+            regions = smooth_and_merge_frames(frames)
+            support_threshold = max(0.20, cfg.event_threshold * 0.8)
+            supported_regions: list[EventRegion] = []
+            for region in regions:
+                if region.family == "unknown":
+                    supported_regions.append(region)
+                    continue
+                families = (
+                    {"music", "singing"}
+                    if region.family in {"music", "singing"}
+                    else {region.family}
+                )
+                supported = False
+                for mixture_frame in mixture_frames:
+                    overlap = min(region.end, mixture_frame.end) - max(
+                        region.start, mixture_frame.start
+                    )
+                    if overlap <= 0.05:
+                        continue
+                    scores = dict(mixture_frame.scores)
+                    if any(
+                        scores.get(name, 0.0) >= support_threshold for name in families
+                    ):
+                        supported = True
+                        break
+                if supported:
+                    supported_regions.append(region)
+            regions = supported_regions
+        if music_first is not None:
+            vocals_scaled = music_first.vocals_scaled
+            accompaniment_scaled = music_first.accompaniment_scaled
+        elif self._music is not None:
+            try:
+                _, full_accompaniment = self._music.separate(
+                    mixture_scaled, self.sample_rate
+                )
+                residual_vocals, _ = self._music.separate(
+                    residual_scaled, self.sample_rate
+                )
+                vocals_scaled = residual_vocals
+                accompaniment_scaled = full_accompaniment
+            except (ModelError, OSError, RuntimeError, ValueError) as exc:
+                warnings.append(f"music_separation_failed:{type(exc).__name__}")
+        full_duration_ms = round(duration * 1000)
+        background_clips = (
+            tuple(
+                TimelineClip(
+                    start_ms=max(0, round(region.start * 1000)),
+                    end_ms=min(full_duration_ms, round(region.end * 1000)),
+                    labels=(region.family, *[label for label, _ in region.events[:2]]),
+                    confidence=region.confidence,
+                )
+                for region in regions
+            )
+            if regions
+            else (
+                TimelineClip(
+                    0, full_duration_ms, labels=("background",), confidence=1.0
+                ),
+            )
+        )
+        if has_background:
+            background_models = (
+                music_first.background_models
+                if music_first is not None
+                else tuple(
+                    ("voxlock",)
+                    if getattr(self, "_extractor", None) is not None
+                    else ()
+                )
+            )
+            background_notes = (
+                (
+                    (
+                        "music-first residual: master minus speech tracks and vocal music; "
+                        "fitted accompaniment remains intentionally"
+                    ),
+                )
+                if music_first is not None
+                else (
+                    "residual mixture; may contain overlapping unseparated background sources",
+                )
+            )
+            rendered.append(
+                _RenderedTrack(
+                    track_id="background",
+                    kind=TrackKind.BACKGROUND,
+                    label="Background residual after speech extraction",
+                    audio=background_original,
+                    render_mode=RenderMode.RESIDUAL_MIX,
+                    clips=background_clips,
+                    confidence=1.0,
+                    models=background_models,
+                    notes=background_notes,
+                )
+            )
+
+        def intervals_for(*families: str) -> list[tuple[float, float]]:
+            return [
+                (region.start, region.end)
+                for region in regions
+                if region.family in families
+                and region.duration >= cfg.min_event_track_seconds
+            ]
+
+        def region_conf(families: set[str]) -> float:
+            values = [
+                region.confidence
+                for region in regions
+                if region.family in families
+                and region.duration >= cfg.min_event_track_seconds
+            ]
+            return float(sum(values) / len(values)) if values else 0.0
+
+        def labels_for(families: set[str]) -> tuple[str, ...]:
+            values: list[str] = []
+            for region in regions:
+                if region.family in families:
+                    values.extend(label for label, _ in region.events[:2])
+            return tuple(dict.fromkeys(values))[:5]
+
+        music_intervals = intervals_for("music", "singing")
+        if music_first is not None:
+            music_intervals = merge_intervals(
+                [*music_intervals, *music_first.music_intervals],
+                max_gap_seconds=max(0.0, cfg.event_hop_seconds),
+            )
+        singing_intervals = (
+            list(music_first.vocal_music_intervals)
+            if music_first is not None
+            else intervals_for("singing")
+        )
+        animal_intervals = intervals_for("animal")
+        environment_intervals = intervals_for("environment")
+
+        def make_track(
+            track_id: str,
+            kind: TrackKind,
+            label: str,
+            intervals: list[tuple[float, float]],
+            source_scaled: np.ndarray | None,
+            families: set[str],
+            models: tuple[str, ...],
+            notes: tuple[str, ...] = (),
+            *,
+            label_names: tuple[str, ...] | None = None,
+            confidence_override: float | None = None,
+        ) -> None:
+            if not intervals:
+                return
+            source = source_scaled if source_scaled is not None else residual_scaled
+            merged = merge_intervals(intervals)
+            masked_scaled = _fade_regions(
+                source, self.sample_rate, merged, fade_ms=cfg.fade_ms
+            )
+            masked_level = _active_rms_dbfs(
+                masked_scaled,
+                self.sample_rate,
+                merged,
+            )
+            keep_subtracted_vocal_music = (
+                music_first is not None and track_id == "music.vocals"
+            )
+            if (
+                masked_level is None or masked_level < -52.0
+            ) and not keep_subtracted_vocal_music:
+                return
+            track_confidence = (
+                confidence_override
+                if confidence_override is not None
+                else region_conf(families)
+            )
+            clips = tuple(
+                TimelineClip(
+                    start_ms=max(0, round(start * 1000)),
+                    end_ms=min(full_duration_ms, round(end * 1000)),
+                    labels=(
+                        track_id,
+                        *(
+                            label_names
+                            if label_names is not None
+                            else labels_for(families)
+                        ),
+                    ),
+                    confidence=track_confidence,
+                )
+                for start, end in merged
+            )
+            rendered.append(
+                _RenderedTrack(
+                    track_id=track_id,
+                    kind=kind,
+                    label=label,
+                    audio=np.ascontiguousarray(masked_scaled / gain, dtype=np.float32),
+                    render_mode=(
+                        RenderMode.SEPARATED_STEM
+                        if source_scaled is not None
+                        else RenderMode.REGION_SLICE
+                    ),
+                    clips=clips,
+                    confidence=track_confidence,
+                    models=models,
+                    notes=notes,
+                )
+            )
+
+        music_models = (
+            ("audio-tagger", "spleeter")
+            if accompaniment_scaled is not None
+            else (("audio-tagger",) if self._semantic is not None else ())
+        )
+        music_notes = (
+            (
+                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum"
+                if music_first is not None
+                else "Spleeter accompaniment masked to music regions",
+            )
+            if accompaniment_scaled is not None
+            else (
+                "background region slice; music is not source-separated from overlapping events",
+            )
+        )
+        music_confidence = region_conf({"music", "singing"})
+        if music_first is not None and music_confidence <= 0.0:
+            music_confidence = music_first.music_confidence
+        make_track(
+            "music",
+            TrackKind.MUSIC,
+            "Music accompaniment",
+            music_intervals,
+            accompaniment_scaled,
+            {"music", "singing"},
+            music_models,
+            music_notes,
+            confidence_override=music_confidence,
+        )
+        make_track(
+            "music.vocals",
+            TrackKind.MUSIC_VOCALS,
+            "Singing / vocal music",
+            singing_intervals,
+            vocals_scaled,
+            {"singing"},
+            ("audio-tagger", "spleeter")
+            if vocals_scaled is not None
+            else ("audio-tagger",),
+            (
+                (
+                    (
+                        "music-first Spleeter vocal stem classified as singing; subtracted from background"
+                        if music_first is not None
+                        else "Spleeter vocal stem masked to singing regions"
+                    ),
+                )
+                if vocals_scaled is not None
+                else ("background region slice",)
+            ),
+            label_names=("vocal_music", "singing"),
+            confidence_override=(
+                music_first.vocal_music_confidence if music_first is not None else None
+            ),
+        )
+        make_track(
+            "animal",
+            TrackKind.ANIMAL,
+            "Animal calls",
+            animal_intervals,
+            None,
+            {"animal"},
+            ("audio-tagger",),
+            (
+                "region-isolated from background residual; not separated from overlapping sounds",
+            ),
+        )
+        make_track(
+            "environment",
+            TrackKind.ENVIRONMENT,
+            "Environment and effects",
+            environment_intervals,
+            None,
+            {"environment"},
+            ("audio-tagger",),
+            (
+                "region-isolated from background residual; not separated from overlapping sounds",
+            ),
+        )
+        safe_gain = gain if gain > 1e-12 else 1.0
+        speech_evidence_seconds = 0.0
+        for frame in frames:
+            if not (
+                frame.speech_probability >= 0.65
+                and frame.speech_probability > frame.confidence + 0.10
+            ):
+                continue
+            frame_level = _active_rms_dbfs(
+                residual_scaled / safe_gain,
+                self.sample_rate,
+                [(frame.start, frame.end)],
+            )
+            if frame_level is not None and frame_level >= -55.0:
+                speech_evidence_seconds += frame.end - frame.start
+        if speech_evidence_seconds >= max(1.5, cfg.min_speaker_track_seconds):
+            warnings.append("possible_unresolved_speech_in_background")
+        if music_first is not None and any(
+            end - start > 0.0 for start, end in music_first.unclassified_intervals
+        ):
+            warnings.append("possible_unresolved_vocal_activity_in_background")
+        return rendered, list(dict.fromkeys(warnings))

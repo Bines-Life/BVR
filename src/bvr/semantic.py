@@ -81,7 +81,7 @@ class SemanticAssessor:
             raise ModelError(f"音效标签模型不存在：{self.model_path}")
         if not self.labels_path.is_file():
             raise ModelError(f"音效标签表不存在：{self.labels_path}")
-        with self.labels_path.open("r", encoding="utf-8", newline="") as stream:
+        with self.labels_path.open("r", encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
         labels = [row["display_name"].strip().strip('"') for row in rows]
         if not labels:

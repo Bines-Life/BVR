@@ -12,6 +12,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
 | `diarization/pyannote_segmentation_3_0.onnx` | 说话人日志分段 | [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)，经 [sherpa-onnx speaker-segmentation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) 发布 | MIT |
 | `voxlock/enroll.onnx`、`voxlock/chunk_int8.onnx` | 目标说话人提取与重叠人声剥离 | [VoxLock](https://github.com/arbazsiddiqui/voxlock)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | Apache-2.0 |
+| `sepformer_libri3mix/*.ckpt`、`hyperparams.yaml` | 最多 3 路盲说话人分离（可选 PyTorch 前端） | [SpeechBrain SepFormer-Libri3Mix](https://huggingface.co/speechbrain/sepformer-libri3mix) | Apache-2.0 |
 | `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
 
 ## 固定校验值
@@ -29,6 +30,10 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `diarization/pyannote_segmentation_3_0.onnx` | 5,992,913 | `220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079` |
 | `voxlock/enroll.onnx` | 12,476,014 | `5d06048c156bb8cd422d29848e6d38fb26a7b39f6f7fd92eccf2a6ed1ce003c6` |
 | `voxlock/chunk_int8.onnx` | 66,608,910 | `df61a9d0062b0adbcf1182302b1eb8b815f15ac47ea4923e8e164c1aff64121d` |
+| `sepformer_libri3mix/hyperparams.yaml` | 1,473 | `4f0ae05600c66d7f8cf1269f54fd32dad576d4d473ad7169ef6ab26190658233` |
+| `sepformer_libri3mix/encoder.ckpt` | 17,272 | `e949e80c1a96965b723460209bb155eac1fdb2f6d2cf4e7b3e1d3152716f38d0` |
+| `sepformer_libri3mix/decoder.ckpt` | 17,272 | `9afdda4e4ecb9eefb5d49329193c7a9215ae7443aab206f2fe4eb0f50988ca53` |
+| `sepformer_libri3mix/masknet.ckpt` | 113,375,814 | `416af7b09d912c486261dd824788dd92d3b21373c8ec4d029209792522f4dbcb` |
 | `spleeter/vocals.int8.onnx` | 26,238,864 | `6e9721864c0c1a6d86eaae92de71637b2daeb3df769c9c536053b46be8dd10aa` |
 | `spleeter/accompaniment.int8.onnx` | 26,238,869 | `53a96a0d1520b45b8f3cc53262e3725defb686fc3a17490932f050721f4583f1` |
 | pyannote 分段模型压缩包（下载后解包并删除） | 6,958,444 | `24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488` |

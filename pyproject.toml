@@ -4,20 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bvr"
-version = "0.6.4"
+version = "0.7.0"
 description = "Local multitrack audio decomposition, speaker tracks, soundscape tracks, and voiceprint recognition."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
+  "av>=18.1.1,<19",
   "numpy>=1.26,<3",
   "scipy>=1.11,<2",
   "soundfile>=0.12,<1",
   "sherpa-onnx>=2.0.4,<3",
+  "onnxruntime>=1.17,<2",
 ]
 
 [project.optional-dependencies]
 dev = ["mypy>=1.10,<2", "pytest>=8,<10", "ruff>=0.8,<1"]
 eval = ["fast-bss-eval>=0.1,<1", "pesq>=0.0.4,<1", "pystoi>=0.4,<1"]
+sepformer = ["torch>=2.2", "speechbrain>=1.1,<2"]
 
 [project.scripts]
 bvr = "bvr.cli:main"

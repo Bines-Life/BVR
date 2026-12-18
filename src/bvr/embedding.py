@@ -17,10 +17,12 @@ from .models import SPEAKER_MODEL_IDS
 
 def l2_normalize(vector: np.ndarray) -> np.ndarray:
     array = np.asarray(vector, dtype=np.float32)
-    norm = float(np.linalg.norm(array))
+    # Compute the norm in float64: valid model outputs can contain large
+    # float32 values whose squared norm overflows in float32.
+    norm = float(np.linalg.norm(array.astype(np.float64)))
     if not np.isfinite(norm) or norm <= 1e-12:
         raise ValueError("无法归一化零向量或非有限向量")
-    return np.ascontiguousarray(array / norm, dtype=np.float32)
+    return np.ascontiguousarray(array.astype(np.float64) / norm, dtype=np.float32)
 
 
 def weighted_aggregate(

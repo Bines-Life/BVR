@@ -1,0 +1,69 @@
+"""CLI command for multitrack decomposition."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from ..decomposer import Decomposer, DecompositionConfig
+from ..timeline import TrackKind
+from .common import _emit
+
+
+def _cmd_decompose(args: argparse.Namespace) -> int:
+    config = DecompositionConfig(
+        num_threads=args.threads or 2,
+        auto_download=not args.offline,
+        num_speakers=args.num_speakers,
+        max_speakers=args.max_speakers,
+        cluster_threshold=args.cluster_threshold,
+        speaker_count_mode=args.speaker_count_mode,
+        min_speaker_eigengap=args.min_speaker_eigengap,
+        diarization_boundary_padding_seconds=args.diarization_boundary_padding,
+        music_first_speaker_similarity=args.music_first_speaker_similarity,
+        enable_diarization=not args.no_diarization,
+        enable_target_extraction=not args.no_target_extraction,
+        enable_blind_speaker_separation=not args.no_blind_separation,
+        continuous_sepformer_stems=args.continuous_sepformer_stems,
+        enable_blind_speaker_discovery=not args.no_blind_speakers,
+        enable_music_separation=not args.no_music,
+        enable_event_tracks=not args.no_events,
+        voiceprint_model=args.voiceprint_model,
+        diarization_embedding=args.diarization_embedding,
+        use_full_context_embedding=not args.no_full_context_embedding,
+        enforce_extraction_consistency=not args.no_extraction_consistency,
+        enable_crosstalk_gating=not args.no_crosstalk_gating,
+        overwrite=args.overwrite,
+    )
+    decomposer = Decomposer(
+        config,
+        models_dir=args.models_dir,
+        gallery_path=args.gallery,
+    )
+    project = decomposer.decompose(args.audio, args.out)
+    if args.json:
+        _emit(project.to_dict(), json_mode=True)
+        return 0
+    speech_tracks = [
+        track for track in project.tracks if track.kind is TrackKind.SPEECH
+    ]
+    background_tracks = [
+        track
+        for track in project.tracks
+        if track.kind
+        in {
+            TrackKind.BACKGROUND,
+            TrackKind.MUSIC,
+            TrackKind.MUSIC_VOCALS,
+            TrackKind.ANIMAL,
+            TrackKind.ENVIRONMENT,
+        }
+    ]
+    print(f"已生成时间线项目：{Path(args.out).expanduser()}")
+    print(f"时长：{project.duration_ms / 1000:.2f}s，采样率：{project.sample_rate} Hz")
+    print(f"语音轨道：{len(speech_tracks)}，背景/事件轨道：{len(background_tracks)}")
+    for track in project.tracks:
+        print(f"  {track.track_id:22s} {track.kind.value:14s} {track.file}")
+    for warning in project.warnings:
+        print(f"提示: {warning}")
+    return 0

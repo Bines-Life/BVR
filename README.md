@@ -11,20 +11,25 @@ project/
 └── tracks/
     ├── speech.speaker_01.wav  # 已对齐的独立说话人轨
     ├── speech.speaker_02.wav
-    ├── background.wav         # 去除已提取人声后的背景混合
-    ├── music.wav              # Spleeter 伴奏轨（检测到音乐时）
-    ├── music.vocals.wav       # 检测到歌声时的残余人声轨
+    ├── background.wav         # master - Σ speech - music.vocals 的残差混合
+    ├── music.wav              # Spleeter 伴奏平行视图（检测到音乐时）
+    ├── music.vocals.wav       # 检测到 Singing 时的独立歌声轨
     ├── animal.wav             # 动物声区域切片
     └── environment.wav        # 环境/机械/警报等区域切片
 ```
 
 所有派生轨都从 `t=0` 开始，并重采样到母带采样率、补齐或裁剪到母带总帧数，因此可以直接拖入视频剪辑器。`timeline.json` 中存在重叠片段是完全正常的：两个人同时说话时，两条语音轨在同一时间段都有内容。
 
+残差重建关系固定为 `master ≈ Σ speech.* + music.vocals + background`。`music.wav` 是用于试听和剪辑的伴奏平行视图，不加入这条重建和，因此它与 `background.wav` 可以在音乐段同时存在。
+
 ## 能做什么
 
-- 使用 pyannote 分段与 CAM++/ERes2Net-Base 聚类建立说话人日志，并默认向相邻空白扩展最多 0.25 秒说话人边界，减少词首词尾漏检；已有重叠和其他说话人的时间不会被覆盖。
+- 默认使用无参考 `adaptive` 聚类与 ERes2Net-Base 槽位嵌入：按 pyannote 的 10 秒窗口/1 秒步长提取本地槽位，优先用独白区间拼接声纹；有独白的槽位至少积累 1 秒有效证据才参与质心与人数选择，较短槽位不单独制造碎片簇，而是在聚类后按余弦与同窗一对一约束重新归属到已有可靠质心，极短录音仍回退到最长槽位并输出单人。分轨阶段继续只使用可靠槽位构成的原日志锚点，避免重归属改写声纹原型。只在重叠中出现的槽位使用重叠声纹，按重叠时长乘 0.20 加权；最小簇权重默认为 3%。局部缩放 kNN 图的邻居数随样本量缩放（默认最多 30、至少 8、约为槽位数的 1/6），谱特征值间隔取前 3 个候选人数（要求间隔不低于绝对门槛 0.01 且不低于最大间隔的 15%），再在 AHC 与谱聚类划分之间按轮廓质量择优；缺少合格谱间隔时回退到加权轮廓选择，谱划分的最佳轮廓低于 `min_silhouette` 时也回退单人。当谱候选选出大于 2 人时，会补评被谱间隔筛选跳过的更少人数；只有簇权重平衡、加权轮廓至少领先当前最佳 0.12 且达到 `min_silhouette` 时才允许覆盖，避免把声纹连续漂移的少数说话人过分裂。`--num-speakers` 可直接给定人数，`--speaker-count-mode threshold` 保留旧的固定阈值模式。
+- 使用独白日志生成匿名声纹簇原型。可选 SepFormer-Libri3Mix 盲分离前端先输出最多 3 路，按与混合波形的相关度过滤静音或伪 stream，再由日志人数与声纹独立性决定保留 1–3 路，并以最小二乘恢复到混合幅度；未知人数时，声纹余弦不低于 0.75 且 25–600 毫秒延迟互相关不低于 0.20 的两路会被视为同一人的直达声与回声并合并，显式 `--num-speakers` 不做这一步。日志只给出 0–1 人证据时，三路活跃 stem 只有在相关度均衡且最大两两声纹相似度低于 0.80 时才允许扩到三轨，否则保守保留单轨。前三路饱和或日志要求更多人数时，残差先运行第二遍 SepFormer，只有相对已有候选余弦低于 0.65 的声纹才会加入。未知人数、非连续混响模式的较长录音还会在 VoxLock 前运行 8 秒窗/6 秒步长窗口前端：每窗输出最多 3 路局部人声，先按与混合波形的有符号相关度统一极性，再以同窗不能合并为同一人的约束做声纹聚类与轮廓选人数，最后按重叠区波形相关和局部证据加权的 Tukey 窗拼接，来源记为 `sepformer:windowed_3mix`；仅当此前已有至少 4 个窗口且对齐后的 8 秒末窗相对前一窗只前进不足 0.75 秒时，才替换前一近重复窗，避免同一段局部分离被拆成额外说话人，又保留短录音里必要的过渡视图。每个局部 stem 在声纹分析前先裁到逐帧活动区；拼接后按实际逐帧活动生成 clips，并只保留通过低电平与最短时长检查的簇。随后按独占能量、共同活动区波形相关和对混合残差的投影做证据剪枝：近重复但波形正交的轻声说话人保留；同一说话人局部的互补窗口视图若声纹相近且能明显降低当前残差，按 50 毫秒块拟合并合；只有弱混合残响等缺少独立贡献的候选才删除。未知人数仍保留有独立证据的短说话人，显式 `--num-speakers` 才作为硬上限；剪枝后重新计算轮廓供短窗重试与多尺度选择。若 8 秒窗聚类轮廓低于 0.5 且簇数仍比 `min(max_speakers, 7)` 至少少 1 个，会再比较 6 秒/3 秒、4 秒/2 秒、3 秒/1.5 秒与 2.5 秒/1.25 秒步长窗口，并用带轮廓证据下限的“聚类轮廓 + 0.8 × 簇数/max_speakers”综合选择，避免仅靠多拆轨换取人数。如果这些尺度仍只得到不超过 5 簇，再尝试 4 秒窗/1 秒高重叠步长作为最后手段；该分支不会在已有 6 簇以上结果上继续扩簇。窗口候选更多时必须有不低于 0.10 的聚类轮廓，或候选不增加但聚类轮廓不低于 0.65 时，才采用窗口结果并跳过 VoxLock，否则继续全文件残差补人和 VoxLock 自动剥离/全时间线 VAD 锚点。补出至少 4 人且残余 RMS 已不高于混合 RMS 的 15% 时停止继续盲剥离。对于至少 24 秒、未知人数、常规模式且日志估计 2 人并形成两个原型的输入，会改用未做边界 padding 的 `raw_segments` 构造原型并直接调用 VoxLock 定向提取，跳过 SepFormer、窗口分离和盲剥离；短音频、显式人数与 `--continuous-sepformer-stems` 保持原路由。全文件来源记为 `sepformer:sepformer_3mix`、`sepformer:residual_pass`，其余为 `voxlock:blind_peel` 或 `voxlock:residual_anchor`。只对整轨相似度过低的定向提取记不一致；再用保守区块门控修剪串音。
+- 使用 pyannote 分段与 CAM++/ERes2Net-Base 聚类建立说话人日志，并默认向相邻空白扩展最多 0.25 秒说话人边界，减少词首词尾漏检；已有重叠和其他说话人的时间不会被覆盖。声纹库只负责给已分出的匿名轨附加姓名，不参与核心拆分。
+- 对持续音乐或演唱场景，当 AudioSet 证据足够且 Spleeter 两路回混误差不超过 15% 时，先运行 `music_first` 路由：在 Spleeter vocal 轨上检测活动，再按 AudioSet 分为 speech、vocal music 和 unclassified。speech 使用活动检测给出的紧凑边界，避免把常规日志的 0.25 秒空白扩展变成句首/句尾伴奏；与已有话轮至少相隔 0.15 秒、持续至少 0.15 秒且 AudioSet 语音概率不低于 0.60 的独立短弱 vocal 岛会被补回，不桥接已有话轮。短轮内对相关伴奏做有上限的局部投影。未知人数按话轮声纹聚类（`--music-first-speaker-similarity`，默认 `0.50`），对被残余伴奏桥接的长区间只在能量谷前后声纹确实不同才拆轮。话轮同时保留投影前后的声纹视图以稳定同一说话人的跨轮比较；提取失败的短轮保守并入已有组，不凭空增加人数或突破 `max_speakers`。原始日志边界有至少 0.15 秒真实重叠时回退到常规重叠分离，残差覆盖不足会记录 `possible_unresolved_overlap` 或 `possible_unresolved_speech_in_background`。
 - 使用 VoxLock 做目标说话人提取；已知参考声音时直接按声纹提取，也支持从混合音频中连续提取并相减，从而拆开没有停顿的重叠说话人。
-- 使用 Spleeter 2-stem 分离全混音伴奏与残余歌声，并使用 AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
+- 使用 Spleeter 2-stem 分离全混音伴奏与歌声，并在输出首尾 32 毫秒保护区中只清除超过邻域 95 分位 8 倍的图边界脉冲及其 1 毫秒邻域，保留接近时间边界的真实起音。AudioSet 音效模型标注 Music、Singing、Animal、环境噪声、警报等时间段。
 - 使用 Silero VAD 找出可能包含人声的时间段。
 - 只有在原始音频已经具有人声证据时，才按需调用 GTCRN 增强；降噪不会凭空“创造”一段人声来通过门控。
 - 默认使用 ERes2Net-Base（200k，Apache-2.0）处理中文及混合语种声纹，另提供 CAM++ 快速模式和 WeSpeaker 英文 ResNet34-LM；门控通过后优先使用整段自然上下文嵌入，不满足单说话人安全条件时回退到 2 秒窗口聚合。
@@ -36,11 +41,21 @@ project/
 
 需要 Python 3.11、3.12 或 3.13。
 
+媒体容器解码依赖安装 BVR 时自动安装的 PyAV（其 wheel 内置 FFmpeg 动态库），macOS、Linux、Windows 使用同一套实现，不需要另行安装系统 `ffmpeg` 或平台专用解码工具。CI 配置覆盖 Ubuntu、macOS、Windows 的 Python 3.11–3.13；具体系统版本下限以 PyAV 及各依赖的 wheel 标签为准。
+
 ```bash
 uv venv --python 3.12
 uv pip install -e '.[dev]'
-.venv/bin/bvr models download
+uv run bvr models download
 ```
+
+启用 SepFormer-Libri3Mix 盲三路分离前端需要可选依赖：
+
+```bash
+uv pip install -e '.[dev,sepformer]'
+```
+
+未安装 `torch`/`speechbrain` 时 BVR 继续使用日志、VoxLock 与残差锚点链路，不阻断基础功能。
 
 也可以使用普通 pip：
 
@@ -65,21 +80,31 @@ bvr decompose input.wav --out project/
 # 已知说话人数
 bvr decompose input.wav --out project/ --num-speakers 2
 
-# 未知人数时的最大提取数（默认 4）
-bvr decompose meeting.wav --out project/ --max-speakers 4
+# 无参考自动估计人数（默认 adaptive，最多按 8 人估计/提取）
+bvr decompose meeting.wav --out project/ --max-speakers 8
 
-# 使用已注册声纹给说话人轨命名
-bvr decompose input.wav --out project/ --gallery ~/.local/share/bvr/voices.sqlite3
-
-# 远场/混响会议的高精度日志预设（结合已知人数效果更稳定）
-bvr decompose meeting.wav --out project/ --num-speakers 4 \
+# 复用旧的固定阈值聚类；仅 threshold 模式读取 cluster-threshold
+bvr decompose meeting.wav --out project/ --speaker-count-mode threshold \
   --diarization-embedding eres2net_base --cluster-threshold 0.85
+
+# 可选地给匿名轨附加已注册姓名，不影响核心拆分
+bvr decompose input.wav --out project/ --gallery voiceprints.sqlite3
+
+# 调整谱间隔人数门槛和串音门控
+bvr decompose meeting.wav --out project/ --min-speaker-eigengap 0.01
+bvr decompose input.wav --out project/ --no-extraction-consistency --no-crosstalk-gating
 
 # 关闭日志边界扩展（默认 0.25 秒；也可传其他 0–1 秒值）
 bvr decompose meeting.wav --out project/ --diarization-boundary-padding 0
 
+# 调整音乐优先路由的话轮声纹归并阈值（默认 0.50）
+bvr decompose mixed_music.wav --out project/ --music-first-speaker-similarity 0.50
+
 # 关闭音乐分离或环境事件轨
 bvr decompose input.wav --out project/ --no-music --no-events
+
+# 混响或持续噪声场景：保留 SepFormer 完整连续 stem，不做 VAD/串音遮罩
+bvr decompose reverb_meeting.wav --out project/ --continuous-sepformer-stems
 
 # 允许覆盖已有的 BVR 输出文件
 bvr decompose input.wav --out project/ --overwrite --json
@@ -87,17 +112,20 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 轨道输出规则：
 
-- `speech.*.wav`：VoxLock 目标说话人提取轨；非重叠且未启用提取时会回退为原音区域切片。
+- `speech.*.wav`：常规路由下为 VoxLock 目标说话人提取轨；`music_first` 路由下来自 Spleeter vocal 轨、局部伴奏投影和话轮声纹分组，重叠检测命中时再回退到 SepFormer/VoxLock。
+- 默认对 SepFormer stem 做 VAD/原型门控，优先服务干净 4 人以上会议；`--continuous-sepformer-stems` 改为保留完整连续 stem，并按与混合相关度、响应响度和内部声纹一致性筛选，适合混响或持续杂音，代价是干净高人数场景的轨数与分数可能下降。
+- 默认 `adaptive` 模式按 `max_speakers=8` 运行：谱间隔先筛出最多 3 个候选人数，AHC 与谱聚类分别在各候选下生成划分，再按原嵌入空间的时长加权轮廓系数选择最终簇与人数；没有合格谱间隔时由加权轮廓选择人数。盲剥离最多运行 `min(max_speakers + 2, 10)` 次，估计人数作为保留基线，额外盲剥离候选达到最长轨 30% 时仍可保留，最终不超过 `max_speakers`。盲剥离从残差仅扣除最终接受的候选音频，保留串音门控剔除的其他声源供后续提取；区块门控仅在目标相似度过 `extraction_consistency_threshold` 且与竞争原型间隔过 `extraction_consistency_margin` 的片段上保留音频，如果会剔除超过 45% 的候选或没有任何片段达标，则保守回退为不修剪并记录 fallback。窗口化结果在最终化前先从各候选对其他候选至少领先 3 dB、总时长不低于 0.75 秒的区段重建干净声纹锚点，再用 1 秒窗/0.5 秒步长同时检查目标相似度和竞争者间隔；整条没有干净锚点或清理后不足最短时长时保守回退，有干净锚点时允许删除被确认的串音片段或严重混合候选。窗口结果替换全文件结果时会清除前一阶段已失效的 fallback 计数，只报告最终保留路径的统计。
 - 日志后处理只把说话人片段扩展到紧邻、未被原始片段占用的时间；两个说话人面向同一短空隙时都可能进入该空隙，因此保留重叠说话的可能性。可用 `--diarization-boundary-padding 0` 恢复 v0.5 的原始边界。
-- `bvr diarize meeting.wav --json` 的每个片段包含 `confidence`：它是聚类阶段基于余弦距离计算的 silhouette 均值，范围为 `-1` 到 `1`；`-2` 表示该片段无法计算置信度（例如只有一个聚类或没有可用的嵌入区间）。它是聚类诊断信号，不是说话人身份概率，当前不会自动丢弃低置信片段。
-- `background.wav`：始终保留去除已提取人声后的残差混合，避免未分类声音丢失。
-- `music.wav`：有音乐区域时，使用全混音 Spleeter 伴奏 stem 按音乐/歌声时间遮罩。
-- `music.vocals.wav`：有歌声区域时，使用去除说话人后的 Spleeter 人声 stem。
+- `bvr diarize meeting.wav --json` 在 `adaptive` 模式输出 `clustering` 诊断：`num_speakers`、被选划分的 `silhouette`、`eigengap`、`candidate_speaker_counts`、`method`（`spectral-eigengap+ahc`、`spectral-eigengap+spectral`、追加 `-lower-count-override` 的低人数覆盖结果，缺间隔证据时为 AHC 轮廓法）、AHC/谱划分的 `alternative_scores`、有效槽位嵌入数、`solo_embeddings`、`overlap_only_embeddings`，以及输入区块/槽位数量。每个片段的 `confidence` 是所属划分的点轮廓系数（`-1` 到 `1`；`-2` 表示单簇或嵌入不可用），不是身份概率。`threshold` 模式保留 Sherpa 原生的 silhouette 均值。
+- 语音轨 `notes` 会记录去重后的 `speaker_cluster`、可用的 `cluster_similarity`/`competitor_similarity`，以及区块修剪的 `crosstalk_gated_seconds`。定向提取与原型的整体相似度过低时记录 `extraction_cluster_mismatch:N`；区块门控不足以安全修剪时记录 `crosstalk_gate_fallbacks:N`。
+- `background.wav`：始终保留 `master - Σ speech.* - music.vocals` 的残差混合，避免未分类声音丢失，并为重建和闭环保留所有未被其他轨道解释的采样。
+- `music.wav`：有音乐区域时，使用全混音 Spleeter 伴奏 stem 按音乐/歌声时间遮罩；它是平行视图，不参与残差重建和。
+- `music.vocals.wav`：有歌声区域时，使用 Spleeter vocal stem 中分类为 singing 的部分；该轨已从 `background.wav` 扣除。
 - `animal.wav` / `environment.wav`：尚无通用源分离模型，所以是从背景残差中按置信时间段切片得到的估计轨，`render_mode=region_slice`，不会冒充已经完全分离的独立 stem。
 - `timeline.json` 会记录 `original_master`、`separated_stem`、`residual_mix`、`region_slice` 四种渲染方式。
 
 更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
-`timeline.json` 的 `models` 会忠实记录由日志参考触发的轨道实际使用的 CAM++ 或 ERes2Net-Base，也会记录每条语音轨用于一致性、去重和可选身份映射的声纹模型；`metadata` 同步保存日志开关、聚类模型、阈值、边界扩展秒数和 `voiceprint_model`。关闭日志时对应日志字段为 `null`。
+`timeline.json` 的 `models` 会忠实记录由日志参考触发的轨道实际使用的 CAM++ 或 ERes2Net-Base，也会记录每条语音轨用于一致性、去重和可选身份映射的声纹模型；`metadata` 同步保存日志开关、聚类模型、`speaker_count_mode`、`max_speakers`、`min_speaker_eigengap`、阈值、边界扩展秒数、一致性/串音门控开关、累计剔除秒数和 `voiceprint_model`。音乐优先路由还会记录 `separation_route`、话轮数、声纹阈值、重叠残差比例和保守嵌入回退数。关闭日志时对应日志字段为 `null`。
 声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。
 
 ### 基准评测
@@ -264,7 +292,7 @@ bvr profiles threshold alice 0.57
 
 ## 输入与隐私
 
-- 通过 soundfile 支持常见 WAV、FLAC、OGG 等格式；系统安装 ffmpeg 后还会回退解码 M4A、MP4、WebM 等容器中的音轨。
+- 通过 soundfile 支持常见 WAV、FLAC、OGG 等格式；M4A、MP4、WebM 等容器由随包安装的 PyAV（内置 FFmpeg）统一解码默认音轨，macOS、Linux、Windows 无需单独安装系统 `ffmpeg` 或平台工具。
 - 多声道输入会混合为单声道，并统一重采样到 16 kHz。
 - 默认最长处理 30 分钟音频；这是内存安全边界，不作为长音频流式处理接口。
 - 声纹库保存会话生成的声纹聚合向量、嵌入维度、模型 ID/哈希和质量元数据，不保存原始音频，也不保存语音转写。
@@ -278,6 +306,9 @@ BVR 是多轨音频分解与声纹模块，不是完整的安全认证系统：
 - 重叠说话人通过 VoxLock 连续提取并相减；`--max-speakers` 控制最大轨数。极端重叠、相似声线或混响较重时可能拆分不足或产生额外低能量轨。
 - 音乐伴奏与歌声由 Spleeter 分离；动物、环境噪声之间没有通用盲源分离模型，因此这些轨是背景残差上的高置信时间段切片，重叠事件仍保留在 `background.wav`。
 - 说话与演唱在部分混合音中可能相互接近；此时以置信度、`speech.*` 与 `music.vocals` 的实际波形和人工复核为准。
+- `possible_unresolved_speech_in_background` 会在背景帧仍具备足够响度和语音证据时告警；`possible_unresolved_vocal_activity_in_background` 表示还有未分类的 vocal 活动。`music_first_unresolved_overlap` 表示检测到真实重叠但常规分离残差超过 30%。
+- `unresolved_overlap` 与 `ambiguous_speakers` 只用于标识证据不足的区间，不会创建额外语音轨或伪说话人类别；未知人数仍由带轮廓与证据门槛的聚类决定。
+- 真实音乐视频可能只有交替说话而没有真正同时重叠。MP4 等视频容器会读取默认音频流并保留母带采样率与声道，视频画面不参与分析；macOS、Linux、Windows 使用同一解码链路。同时重叠说话人的能力仍需用带真实重叠标注的评测集单独验收。
 - 清唱、极端低于信噪比边界的音乐混音和 VAD 完全漏掉的人声会被保守拒绝；这优先保证不把非人声污染写入声纹库。
 - 阈值和语义过滤不替代实际部署评测。生产使用前应在目标设备和真实人群上校准。
 
