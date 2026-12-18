@@ -72,7 +72,7 @@ def _similarity_speaker_groups(
         left, right = best_pair
         combined = centroids[left] * totals[left] + centroids[right] * totals[right]
         totals[left] += totals[right]
-        centroids[left] = combined / max(1e-12, np.linalg.norm(combined))
+        centroids[left] = combined / max(1e-12, float(np.linalg.norm(combined)))
         members[left].extend(members[right])
         del members[right]
         del centroids[right]
