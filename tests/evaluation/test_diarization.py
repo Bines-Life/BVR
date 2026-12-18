@@ -15,7 +15,7 @@ def test_rttm_timeline_and_der_jer(tmp_path) -> None:
     rttm.write_text(
         "SPEAKER file 1 0.0 1.0 <NA> <NA> A <NA> <NA>\n"
         "SPEAKER file 1 1.0 1.0 <NA> <NA> B <NA> <NA>\n",
-        encoding="utf-8",
+        encoding="utf-8-sig",
     )
     reference = parse_rttm(rttm)
     swapped = [

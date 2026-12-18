@@ -114,7 +114,7 @@ def test_speaker_evaluation_reports_coverage_when_rejections_allowed(
 def test_trial_loader_and_eer_min_dcf(tmp_path) -> None:
     trial_file = tmp_path / "trials.txt"
     trial_file.write_text(
-        "a.wav b.wav 1\na.wav c.wav 0\nb.wav c.wav 0\n", encoding="utf-8"
+        "a.wav b.wav 1\na.wav c.wav 0\nb.wav c.wav 0\n", encoding="utf-8-sig"
     )
     trials = load_trial_list(trial_file, dataset_root=tmp_path)
     assert trials[0] == SpeakerTrial(tmp_path / "a.wav", tmp_path / "b.wav", True)

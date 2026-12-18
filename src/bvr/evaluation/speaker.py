@@ -65,7 +65,7 @@ def load_trial_list(
     source = Path(path)
     root = Path(dataset_root) if dataset_root is not None else None
     trials = []
-    text = source.read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8-sig")
     lines = [
         line.strip()
         for line in text.splitlines()

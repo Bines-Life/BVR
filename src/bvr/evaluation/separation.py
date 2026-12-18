@@ -192,7 +192,7 @@ def load_separation_manifest(
     manifest = Path(path)
     cases: list[SeparationCase] = []
     for line_number, raw in enumerate(
-        manifest.read_text(encoding="utf-8").splitlines(), 1
+        manifest.read_text(encoding="utf-8-sig").splitlines(), 1
     ):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue

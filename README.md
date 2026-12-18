@@ -41,10 +41,12 @@ project/
 
 需要 Python 3.11、3.12 或 3.13。
 
+媒体容器解码依赖安装 BVR 时自动安装的 PyAV（其 wheel 内置 FFmpeg 动态库），macOS、Linux、Windows 使用同一套实现，不需要另行安装系统 `ffmpeg` 或平台专用解码工具。CI 配置覆盖 Ubuntu、macOS、Windows 的 Python 3.11–3.13；具体系统版本下限以 PyAV 及各依赖的 wheel 标签为准。
+
 ```bash
 uv venv --python 3.12
 uv pip install -e '.[dev]'
-.venv/bin/bvr models download
+uv run bvr models download
 ```
 
 启用 SepFormer-Libri3Mix 盲三路分离前端需要可选依赖：
@@ -86,7 +88,7 @@ bvr decompose meeting.wav --out project/ --speaker-count-mode threshold \
   --diarization-embedding eres2net_base --cluster-threshold 0.85
 
 # 可选地给匿名轨附加已注册姓名，不影响核心拆分
-bvr decompose input.wav --out project/ --gallery ~/.local/share/bvr/voices.sqlite3
+bvr decompose input.wav --out project/ --gallery voiceprints.sqlite3
 
 # 调整谱间隔人数门槛和串音门控
 bvr decompose meeting.wav --out project/ --min-speaker-eigengap 0.01
@@ -290,7 +292,7 @@ bvr profiles threshold alice 0.57
 
 ## 输入与隐私
 
-- 通过 soundfile 支持常见 WAV、FLAC、OGG 等格式；系统安装 ffmpeg 后还会回退解码 M4A、MP4、WebM 等容器中的音轨。
+- 通过 soundfile 支持常见 WAV、FLAC、OGG 等格式；M4A、MP4、WebM 等容器由随包安装的 PyAV（内置 FFmpeg）统一解码默认音轨，macOS、Linux、Windows 无需单独安装系统 `ffmpeg` 或平台工具。
 - 多声道输入会混合为单声道，并统一重采样到 16 kHz。
 - 默认最长处理 30 分钟音频；这是内存安全边界，不作为长音频流式处理接口。
 - 声纹库保存会话生成的声纹聚合向量、嵌入维度、模型 ID/哈希和质量元数据，不保存原始音频，也不保存语音转写。
@@ -306,7 +308,7 @@ BVR 是多轨音频分解与声纹模块，不是完整的安全认证系统：
 - 说话与演唱在部分混合音中可能相互接近；此时以置信度、`speech.*` 与 `music.vocals` 的实际波形和人工复核为准。
 - `possible_unresolved_speech_in_background` 会在背景帧仍具备足够响度和语音证据时告警；`possible_unresolved_vocal_activity_in_background` 表示还有未分类的 vocal 活动。`music_first_unresolved_overlap` 表示检测到真实重叠但常规分离残差超过 30%。
 - `unresolved_overlap` 与 `ambiguous_speakers` 只用于标识证据不足的区间，不会创建额外语音轨或伪说话人类别；未知人数仍由带轮廓与证据门槛的聚类决定。
-- 真实音乐视频可能只有交替说话而没有真正同时重叠。MP4 等容器优先使用 macOS `afconvert` 解码以保留母带采样率与声道，失败时回退 `ffmpeg` 单声道 16 kHz 链路；同时重叠说话人的能力仍需用带真实重叠标注的评测集单独验收。
+- 真实音乐视频可能只有交替说话而没有真正同时重叠。MP4 等视频容器会读取默认音频流并保留母带采样率与声道，视频画面不参与分析；macOS、Linux、Windows 使用同一解码链路。同时重叠说话人的能力仍需用带真实重叠标注的评测集单独验收。
 - 清唱、极端低于信噪比边界的音乐混音和 VAD 完全漏掉的人声会被保守拒绝；这优先保证不把非人声污染写入声纹库。
 - 阈值和语义过滤不替代实际部署评测。生产使用前应在目标设备和真实人群上校准。
 

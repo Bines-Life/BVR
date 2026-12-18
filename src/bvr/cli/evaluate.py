@@ -265,7 +265,7 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
     if args.hypothesis:
         hypothesis = parse_rttm(args.hypothesis)
     else:
-        timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8"))
+        timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8-sig"))
         hypothesis = timeline_to_turns(timeline)
     metrics = diarization_metrics(
         reference,

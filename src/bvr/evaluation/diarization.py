@@ -15,7 +15,7 @@ from .models import DiarizationMetrics, DiarizationTurn
 
 def parse_rttm(path: Path | str) -> list[DiarizationTurn]:
     turns = []
-    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
         if not raw.strip() or raw.startswith("#"):
             continue
         parts = raw.split()

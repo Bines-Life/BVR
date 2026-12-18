@@ -25,7 +25,7 @@ BVR 的主目标是无参考地把混合音频按不同声纹拆成时间线多�
 ## 处理链路
 
 ```text
-母带解码（afconvert 优先保留原采样率/声道，失败回退 ffmpeg）
+母带解码（soundfile / PyAV 内置 FFmpeg，保留源采样率/声道，忽略视频画面）
   -> 16 kHz 分析单声道
   -> 持续音乐/演唱证据且 Spleeter 回混误差合格？
        -> 是：Spleeter vocal/伴奏 -> speech/vocal_music 分类

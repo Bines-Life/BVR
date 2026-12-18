@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-import tempfile
 from dataclasses import dataclass
 from io import BytesIO
 from math import gcd
@@ -16,6 +13,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from .errors import AudioLoadError
+from .media_decode import decode_media
 
 AudioInput = Union[str, Path, bytes, "AudioData", tuple[np.ndarray, int]]
 
@@ -85,98 +83,27 @@ def _resample(samples: np.ndarray, source_rate: int, target_rate: int) -> np.nda
 def _from_bytes(payload: bytes) -> tuple[np.ndarray, int]:
     try:
         data, sample_rate = sf.read(BytesIO(payload), dtype="float32", always_2d=True)
-    except Exception as exc:
-        raise AudioLoadError(
-            "无法解码音频字节；请使用 WAV、FLAC、OGG 等受支持格式"
-        ) from exc
-    return data, int(sample_rate)
-
-
-def _afconvert_decode(path: Path) -> tuple[np.ndarray, int] | None:
-    """Decode a media container with macOS afconvert without downmixing."""
-    executable = shutil.which("afconvert")
-    if executable is None:
-        return None
-    with tempfile.TemporaryDirectory(prefix="bvr-afconvert-") as directory:
-        decoded_path = Path(directory) / "decoded.wav"
+        return data, int(sample_rate)
+    except (sf.LibsndfileError, OSError, ValueError):
         try:
-            result = subprocess.run(
-                [
-                    executable,
-                    "-f",
-                    "WAVE",
-                    "-d",
-                    "LEI16",
-                    str(path),
-                    str(decoded_path),
-                ],
-                capture_output=True,
-                timeout=120,
-                check=False,
-            )
-            if result.returncode != 0 or not decoded_path.is_file():
-                return None
-            data, sample_rate = sf.read(
-                decoded_path,
-                dtype="float32",
-                always_2d=True,
-            )
-        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
-            return None
-    if data.shape[0] == 0:
-        return None
-    return np.ascontiguousarray(data, dtype=np.float32), int(sample_rate)
+            return decode_media(payload)
+        except AudioLoadError as decode_error:
+            raise AudioLoadError(f"无法解码音频字节：{decode_error}") from decode_error
 
 
-def _ffmpeg_decode(path: Path, target_rate: int) -> np.ndarray | None:
-    executable = shutil.which("ffmpeg")
-    if executable is None:
-        return None
-    try:
-        result = subprocess.run(
-            [
-                executable,
-                "-v",
-                "error",
-                "-nostdin",
-                "-i",
-                str(path),
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                str(target_rate),
-                "-f",
-                "f32le",
-                "pipe:1",
-            ],
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0 or not result.stdout:
-        return None
-    return np.frombuffer(result.stdout, dtype="<f4").astype(np.float32, copy=True)
-
-
-def _read_file(path: Path, target_rate: int) -> tuple[np.ndarray, int]:
+def _read_file(path: Path) -> tuple[np.ndarray, int]:
+    if not path.is_file():
+        raise AudioLoadError(f"音频文件不存在：{path}")
     try:
         data, sample_rate = sf.read(path, dtype="float32", always_2d=True)
         return data, int(sample_rate)
-    except Exception as exc:
-        afconvert_decoded = _afconvert_decode(path)
-        if afconvert_decoded is not None:
-            return afconvert_decoded
-        decoded = _ffmpeg_decode(path, target_rate)
-        if decoded is not None:
-            return decoded[:, None], target_rate
-        if not path.is_file():
-            raise AudioLoadError(f"音频文件不存在：{path}") from exc
-        raise AudioLoadError(
-            f"无法解码音频文件 {path.name}；请转换为 WAV/FLAC/OGG，或安装 ffmpeg"
-        ) from exc
+    except (sf.LibsndfileError, OSError, ValueError):
+        try:
+            return decode_media(path)
+        except AudioLoadError as decode_error:
+            raise AudioLoadError(
+                f"无法解码音频文件 {path.name}：{decode_error}"
+            ) from decode_error
 
 
 def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
@@ -213,7 +140,7 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
         data, source_rate = _from_bytes(source)
     elif isinstance(source, (str, Path)):
         path = Path(source).expanduser()
-        data, source_rate = _read_file(path, target_rate)
+        data, source_rate = _read_file(path)
     else:
         raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
 
@@ -241,7 +168,7 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
     )
 
 
-def load_master_audio(source: AudioInput, *, fallback_rate: int = 16000) -> MasterAudio:
+def load_master_audio(source: AudioInput) -> MasterAudio:
     """Decode the source without downmixing or resampling when possible."""
     if isinstance(source, AudioData):
         data = np.asarray(source.samples, dtype=np.float32)[:, None]
@@ -265,7 +192,7 @@ def load_master_audio(source: AudioInput, *, fallback_rate: int = 16000) -> Mast
     elif isinstance(source, bytes):
         data, sample_rate = _from_bytes(source)
     elif isinstance(source, (str, Path)):
-        data, sample_rate = _read_file(Path(source).expanduser(), fallback_rate)
+        data, sample_rate = _read_file(Path(source).expanduser())
     else:
         raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
     if data.ndim == 1:

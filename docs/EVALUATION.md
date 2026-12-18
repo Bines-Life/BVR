@@ -131,7 +131,9 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 
 ### 真实音乐视频与音乐优先话轮回归（2026-12-17）
 
-对用户提供的 29.118 秒、44.1 kHz 双声道 MP4（`飞书20261217-204231.mp4`）运行默认 `bvr decompose --offline`。`afconvert` 路径保留 44.1 kHz 双声道母带（1,284,096 帧），与独立参考解码的最大样本差约 `3.05e-05`；分析链再转为 16 kHz 单声道。
+对用户提供的 29.118 秒、44.1 kHz 双声道 MP4（`飞书20261217-204231.mp4`）运行默认 `bvr decompose --offline`。跨平台 PyAV（内置 FFmpeg）解码路径保留 44.1 kHz 双声道母带（1,284,096 帧），与独立参考解码（16-bit PCM）的最大样本差约 `1.54e-05`；分析链再转为 16 kHz 单声道。
+
+2026-12-18 使用统一 PyAV 路径复跑，仍得到 `music_first:turn_grouping`、3 条 speech 轨、7 个话轮且无告警。
 
 人工复核的输入结构为：大人 A 在约 0.03–1.95 秒和 5.63–6.55 秒说话，孩子 B 在约 4.26–5.35 秒和 6.88–7.58 秒说话，8.10–25.95 秒为男声演唱，27.15–27.70 秒为平台提示音。最终输出为 `music_first:turn_grouping`、3 条 speech 轨、7 个话轮、无告警：
 
@@ -155,6 +157,8 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 ### 真实中文长音频的未知人数恢复与日志定向路由（2026-12-17）
 
 对用户提供的 72.169 秒、48 kHz 单声道 AAC 录音运行默认未知人数 `bvr decompose --offline`。修复前，局部缩放谱间隔把 75 个可靠槽位簇分成 7 人（`silhouette=0.5748`），而同一批槽位的完整链接 AHC 在 K=2 时达到 `0.7711`；随后默认 SepFormer 长音频路由输出 4 条串音明显的轨。现在，当谱候选选出大于 2 人时，会补评被谱间隔筛选跳过的更少人数；只有簇权重平衡、加权轮廓至少领先 0.12 且达到 `min_silhouette` 才允许覆盖。该录音最终由 `spectral-eigengap+ahc-lower-count-override` 选择 K=2，`silhouette=0.771148`，`candidate_speaker_counts=[2, 4, 6, 7]`。缓存中的 AMI、NOTSOFAR、ICSI 样例预测人数均未被改变；最接近阈值的 `MTG_32185` 保持 K=6，与 K=2 的轮廓差为 0.0947，未触发 0.12 门槛。
+
+2026-12-18 使用统一 PyAV 路径复跑时，由于该 M4A 未写入 AAC priming/edit-list 元数据，PyAV 保留 3,466,240 帧（72.213 秒），比表中旧结果的 72.169 秒多 2,112 帧（44 毫秒）。结果仍为 2 条 speech 轨、`conventional` 路由和相同背景告警；clip 时间整体后移约 32–64 毫秒，旧版检出的 7.078–7.458 秒短回复未再切出。为保持各平台行为一致，不加入针对某个平台解码器的固定 2,112 帧裁剪。
 
 该录音还采用长音频未知两人路由：至少 24 秒、未知人数、非连续 SepFormer 模式、日志估计 2 人且形成两个原型时，用未做边界 padding 的 `raw_segments` 建立原型并直接调用 VoxLock，跳过 SepFormer、窗口分离和盲剥离。最终 `models` 只有 `pyannote-segmentation-3.0`、`eres2net_base` 和 `voxlock`；短音频、显式人数与 `--continuous-sepformer-stems` 保持原路由。
 

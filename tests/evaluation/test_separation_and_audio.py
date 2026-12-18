@@ -139,7 +139,7 @@ def test_load_jsonl_manifest_is_serializable(tmp_path) -> None:
             }
         )
         + "\n",
-        encoding="utf-8",
+        encoding="utf-8-sig",
     )
     from bvr.evaluation import load_separation_manifest
 
