@@ -7,7 +7,7 @@ import pytest
 
 from bvr.config import EngineConfig
 from bvr.decomposer import Decomposer, DecompositionConfig
-from bvr.decomposer.types import _SpeechCandidate
+from bvr.decomposer.types import _ConventionalState, _SpeechCandidate
 from bvr.separation import DiarizationResult, DiarizationSegment
 
 
@@ -146,6 +146,67 @@ def test_dense_overlap_window_only_runs_when_all_scales_remain_small(
     counts: list[int], expected: bool
 ) -> None:
     assert Decomposer._should_try_dense_overlap_window(counts) is expected
+
+
+def test_windowed_route_replaces_stale_frontend_fallback_count() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=8)
+    engine.sample_rate = 16000
+    engine._blind_separator = SimpleNamespace(num_sources=3)
+    length = 9 * 16000
+    time_axis = np.arange(length, dtype=np.float64) / 16000.0
+    mixture = (0.2 * np.sin(2.0 * np.pi * 220.0 * time_axis)).astype(np.float32)
+    candidates = [
+        _SpeechCandidate(
+            audio=mixture.copy(),
+            clips=((0.0, 9.0, 0.9),),
+            embedding=np.eye(3, dtype=np.float32)[index],
+            confidence=0.9,
+            origins=("sepformer:sepformer_3mix",),
+        )
+        for index in range(3)
+    ]
+    windowed = [
+        _SpeechCandidate(
+            audio=mixture.copy(),
+            clips=((0.0, 9.0, 0.9),),
+            embedding=np.eye(3, dtype=np.float32)[index],
+            confidence=0.9,
+            origins=("sepformer:windowed_3mix",),
+        )
+        for index in range(3)
+    ]
+    state = _ConventionalState(
+        mixture_scaled=mixture,
+        residual=mixture * 0.5,
+        candidates=candidates,
+        warnings=[],
+        diarization=None,
+        estimated_target=3,
+        target_count=3,
+        reference_diarization=None,
+        prototypes={},
+        diarization_cluster_ids=set(),
+        next_cluster_id=3,
+        covered_clusters=set(),
+        mismatch_rejections=0,
+        crosstalk_fallbacks=1,
+        frontend_candidates=list(candidates),
+        allow_voxlock_residual=True,
+        prefer_diarization_extraction=False,
+    )
+    engine._separate_speakers_in_windows = lambda audio: (windowed, 0.8)
+    engine._retry_windowed_variants = lambda audio, items, silhouette: (
+        items,
+        silhouette,
+    )
+
+    engine._maybe_switch_to_windowed_separation(state, engine._blind_separator)
+
+    assert state.using_windowed_separation is True
+    assert state.crosstalk_fallbacks == 0
+    assert state.candidates == windowed
+    assert state.allow_voxlock_residual is False
 
 
 @pytest.mark.parametrize("residual_scale", [0.0, 1.0])

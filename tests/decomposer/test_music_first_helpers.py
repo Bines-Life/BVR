@@ -241,6 +241,41 @@ def test_vocal_region_classification_and_midpoint_padding_prevent_overlap() -> N
     assert padded[1][2] == pytest.approx(2.25)
 
 
+def test_dialogue_over_music_stays_speech_when_singing_evidence_is_low() -> None:
+    frames = [
+        SoundscapeFrame(
+            start=0.0,
+            end=1.0,
+            family="music",
+            confidence=0.98,
+            speech_probability=0.96,
+            events=(("Speech", 0.96), ("Music", 0.98)),
+            scores=(("music", 0.98), ("singing", 0.004)),
+        ),
+        SoundscapeFrame(
+            start=1.0,
+            end=2.0,
+            family="music",
+            confidence=0.99,
+            speech_probability=0.94,
+            events=(("Music", 0.99), ("Speech", 0.94)),
+            scores=(("music", 0.99), ("singing", 0.008)),
+        ),
+    ]
+
+    classified = _classify_vocal_regions(
+        [(0.0, 2.0)],
+        frames,
+        speech_threshold=0.5,
+        event_threshold=0.35,
+    )
+
+    assert len(classified) == 1
+    assert classified[0].kind == "speech"
+    assert classified[0].music_probability > 0.98
+    assert classified[0].singing_probability < 0.01
+
+
 def test_similarity_speaker_groups_merge_same_voice_without_fabricating_count() -> None:
     first_a = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
     second_a = np.array([0.6, 0.8, 0.0, 0.0, 0.0], dtype=np.float32)

@@ -26,6 +26,10 @@ class _SpeechCandidate:
     cluster_similarity: float | None = None
     competitor_similarity: float | None = None
     crosstalk_gated_seconds: float = 0.0
+    window_evidence: float | None = None
+    window_support: int | None = None
+    cluster_silhouette: float | None = None
+    window_diagnostics: tuple[str, ...] = ()
 
     @property
     def start(self) -> float:
@@ -44,7 +48,10 @@ class _WindowedSpeakerStem:
     audio: np.ndarray
     embedding: np.ndarray
     score: float
+    relative_score: float
     confidence: float
+    active_intervals: tuple[tuple[float, float], ...]
+    active_seconds: float
 
 
 @dataclass(frozen=True)

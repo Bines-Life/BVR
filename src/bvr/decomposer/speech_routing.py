@@ -232,6 +232,10 @@ class SpeechRoutingMixin(_DecomposerContext):
                 state.allow_voxlock_residual = False
                 state.using_windowed_separation = True
                 state.frontend_candidates = list(state.candidates)
+                # Every earlier candidate has been replaced. Fallbacks from
+                # the full-file frontend therefore no longer describe the
+                # tracks that will reach finalization.
+                state.crosstalk_fallbacks = 0
         except (BvrError, RuntimeError, ValueError, OSError) as exc:
             state.warnings.append(f"windowed_speaker_separation_failed:{exc}")
 

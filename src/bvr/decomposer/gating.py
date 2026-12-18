@@ -36,6 +36,11 @@ class GatingMixin(_DecomposerContext):
         candidate: _SpeechCandidate,
         target: np.ndarray,
         rivals: Sequence[np.ndarray],
+        *,
+        similarity_threshold: float | None = None,
+        margin_threshold: float | None = None,
+        window_seconds: float | None = None,
+        hop_seconds: float | None = None,
     ) -> _SpeechCandidate | None:
         cfg = self.config
         if (
@@ -46,9 +51,28 @@ class GatingMixin(_DecomposerContext):
             return candidate
         normalized_target = l2_normalize(target)
         normalized_rivals = [l2_normalize(item) for item in rivals]
+        minimum_similarity = (
+            cfg.extraction_consistency_threshold
+            if similarity_threshold is None
+            else float(similarity_threshold)
+        )
+        minimum_margin = (
+            cfg.extraction_consistency_margin
+            if margin_threshold is None
+            else float(margin_threshold)
+        )
         gating_config = replace(
             self._engine_config,
-            embedding_hop_seconds=self._engine_config.embedding_window_seconds,
+            embedding_window_seconds=(
+                self._engine_config.embedding_window_seconds
+                if window_seconds is None
+                else float(window_seconds)
+            ),
+            embedding_hop_seconds=(
+                self._engine_config.embedding_window_seconds
+                if hop_seconds is None
+                else float(hop_seconds)
+            ),
         )
         accepted: list[tuple[float, float, float]] = []
         for start, end, speech_confidence in candidate.clips:
@@ -75,7 +99,9 @@ class GatingMixin(_DecomposerContext):
                     else None
                 )
                 margin = similarity - competitor if competitor is not None else None
-                if not self._match_passes_consistency(similarity, margin):
+                if similarity < minimum_similarity or (
+                    margin is not None and margin < minimum_margin
+                ):
                     continue
                 window_start = max(
                     start, (first + window.start_sample) / self.sample_rate

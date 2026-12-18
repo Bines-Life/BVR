@@ -63,6 +63,98 @@ def _fade_regions(
     return result
 
 
+def _frame_activity_intervals(
+    samples: np.ndarray,
+    sample_rate: int,
+    *,
+    frame_ms: float = 100.0,
+    hop_ms: float = 50.0,
+    relative_floor_db: float = 35.0,
+    absolute_floor_dbfs: float | None = None,
+    min_duration_seconds: float = 0.10,
+    merge_gap_seconds: float = 0.20,
+) -> tuple[tuple[float, float], ...]:
+    """Return energy-backed active intervals for one extracted stem.
+
+    The relative floor follows the loud part of the stem while the optional
+    absolute floor keeps quiet residual beds from turning into full-length
+    clips.  Merging short pauses keeps utterance-sized clips without retaining
+    long stretches of silence.
+    """
+    if len(samples) == 0 or sample_rate <= 0:
+        return ()
+    audio = remove_dc(samples).astype(np.float64)
+    if not np.any(np.abs(audio) > 1e-12):
+        return ()
+    frame_samples = min(
+        len(audio),
+        max(1, round(frame_ms * sample_rate / 1000.0)),
+    )
+    hop_samples = max(1, round(hop_ms * sample_rate / 1000.0))
+    starts = list(range(0, max(1, len(audio) - frame_samples + 1), hop_samples))
+    last_start = len(audio) - frame_samples
+    if starts[-1] != last_start:
+        starts.append(last_start)
+    starts_array = np.asarray(starts, dtype=np.int64)
+    cumulative = np.concatenate(([0.0], np.cumsum(audio)))
+    cumulative_square = np.concatenate(([0.0], np.cumsum(np.square(audio))))
+    sums = cumulative[starts_array + frame_samples] - cumulative[starts_array]
+    squared_sums = (
+        cumulative_square[starts_array + frame_samples]
+        - cumulative_square[starts_array]
+    )
+    # Subtract each frame's own mean so a sparse clip's global DC offset does
+    # not make every silent frame look active.
+    energies = np.maximum(
+        0.0,
+        squared_sums / float(frame_samples) - np.square(sums / float(frame_samples)),
+    )
+    levels = 10.0 * np.log10(np.maximum(energies, 1e-20))
+    # Follow the loudest frame while keeping the floor relative to that level.
+    # Taking an order statistic over several frames lets digital silence become
+    # the reference when a stem contains only a short boundary transient,
+    # which turns the entire padded tail into "activity".
+    reference_level = float(np.max(levels))
+    threshold = reference_level - relative_floor_db
+    if absolute_floor_dbfs is not None:
+        threshold = max(threshold, absolute_floor_dbfs)
+    active = levels >= threshold
+    if not np.any(active):
+        return ()
+
+    frame_intervals: list[tuple[float, float]] = []
+    active_indices = np.flatnonzero(active)
+    run_start = int(active_indices[0])
+    previous = run_start
+    for index in active_indices[1:].tolist():
+        if index != previous + 1:
+            frame_intervals.append(
+                (
+                    starts[run_start] / sample_rate,
+                    min(
+                        len(audio),
+                        starts[previous] + frame_samples,
+                    )
+                    / sample_rate,
+                )
+            )
+            run_start = index
+        previous = index
+    frame_intervals.append(
+        (
+            starts[run_start] / sample_rate,
+            min(len(audio), starts[previous] + frame_samples) / sample_rate,
+        )
+    )
+    return tuple(
+        merge_intervals(
+            frame_intervals,
+            max_gap_seconds=merge_gap_seconds,
+            min_duration_seconds=min_duration_seconds,
+        )
+    )
+
+
 def _active_rms_dbfs(
     samples: np.ndarray,
     sample_rate: int,

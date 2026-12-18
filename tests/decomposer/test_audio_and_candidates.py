@@ -3,16 +3,18 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from bvr.audio import MasterAudio
 from bvr.config import EngineConfig
 from bvr.decomposer import Decomposer, DecompositionConfig
 from bvr.decomposer.audio_ops import (
     _fade_regions,
+    _frame_activity_intervals,
     _normalized_with_gain,
     _resample_to_master,
 )
-from bvr.decomposer.types import _SpeechCandidate
+from bvr.decomposer.types import _ConventionalState, _SpeechCandidate
 from bvr.separation import DiarizationResult, DiarizationSegment
 
 
@@ -42,6 +44,67 @@ def test_resample_to_master_aligns_exact_length() -> None:
     aligned = _resample_to_master(np.ones(16000, dtype=np.float32), 16000, master)
     assert aligned.shape == (88200,)
     assert aligned.dtype == np.float32
+
+
+def test_frame_activity_keeps_continuous_quiet_speech_and_merges_turn_gaps() -> None:
+    sample_rate = 16000
+    quiet = (
+        np.full(sample_rate * 3, 0.003, dtype=np.float32)
+        + np.sin(np.linspace(0.0, 200.0, sample_rate * 3)).astype(np.float32) * 0.02
+    )
+    quiet_intervals = _frame_activity_intervals(
+        quiet,
+        sample_rate,
+        absolute_floor_dbfs=None,
+    )
+
+    sparse = np.zeros(sample_rate * 5, dtype=np.float32)
+    sparse[int(0.5 * sample_rate) : int(1.5 * sample_rate)] = quiet[:sample_rate]
+    sparse[int(2.0 * sample_rate) : int(3.0 * sample_rate)] = quiet[:sample_rate]
+    sparse_intervals = _frame_activity_intervals(
+        sparse,
+        sample_rate,
+        absolute_floor_dbfs=None,
+        merge_gap_seconds=0.20,
+    )
+    very_sparse = np.zeros(sample_rate * 8, dtype=np.float32)
+    very_sparse[4 * sample_rate : round(4.25 * sample_rate)] = quiet[
+        : round(0.25 * sample_rate)
+    ]
+    very_sparse_intervals = _frame_activity_intervals(
+        very_sparse,
+        sample_rate,
+        absolute_floor_dbfs=None,
+        merge_gap_seconds=0.20,
+    )
+
+    assert len(quiet_intervals) == 1
+    assert quiet_intervals[0] == pytest.approx((0.0, 3.0), abs=0.11)
+    assert len(sparse_intervals) == 2
+    assert sparse_intervals[0] == pytest.approx((0.5, 1.5), abs=0.11)
+    assert sparse_intervals[1] == pytest.approx((2.0, 3.0), abs=0.11)
+    assert len(very_sparse_intervals) == 1
+    assert very_sparse_intervals[0] == pytest.approx((4.0, 4.25), abs=0.11)
+
+
+def test_frame_activity_does_not_expand_boundary_impulse() -> None:
+    sample_rate = 16000
+    impulse = np.zeros(sample_rate * 3, dtype=np.float32)
+    impulse[0] = 1.0
+
+    intervals = _frame_activity_intervals(
+        impulse,
+        sample_rate,
+        absolute_floor_dbfs=None,
+    )
+    floored = _frame_activity_intervals(
+        impulse,
+        sample_rate,
+        absolute_floor_dbfs=-10.0,
+    )
+
+    assert intervals == ((0.0, 0.1),)
+    assert floored == ()
 
 
 def test_duplicate_detection_prefers_aligned_waveform_over_blended_embedding() -> None:
@@ -142,6 +205,274 @@ def test_final_candidate_selection_uses_count_hint_but_keeps_strong_blind_pair()
     assert [item.duration for item in explicit_one] == [6.8]
     assert [item.duration for item in undercounted] == [5.2, 4.1, 2.2]
     assert empty == []
+
+
+def _windowed_state(
+    mixture: np.ndarray,
+    candidates: list[_SpeechCandidate],
+    *,
+    estimated_target: int,
+) -> _ConventionalState:
+    return _ConventionalState(
+        mixture_scaled=mixture,
+        residual=mixture.copy(),
+        candidates=candidates,
+        warnings=[],
+        diarization=None,
+        estimated_target=estimated_target,
+        target_count=estimated_target,
+        reference_diarization=None,
+        prototypes={},
+        diarization_cluster_ids=set(),
+        next_cluster_id=len(candidates),
+        covered_clusters=set(),
+        mismatch_rejections=0,
+        crosstalk_fallbacks=0,
+        frontend_candidates=[],
+        allow_voxlock_residual=False,
+        prefer_diarization_extraction=False,
+        using_windowed_separation=True,
+    )
+
+
+def test_windowed_finalization_uses_clean_anchor_and_keeps_short_independent_track() -> (
+    None
+):
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+    engine.sample_rate = 16000
+    engine._extractor = object()
+    engine._gallery = None
+    duration = 7.0
+    time = np.arange(round(duration * 16000), dtype=np.float64) / 16000.0
+    first_audio = (0.05 * np.sin(2.0 * np.pi * 220.0 * time)).astype(np.float32)
+    second_audio = (0.03 * np.sin(2.0 * np.pi * 440.0 * time)).astype(np.float32)
+    mixture = first_audio + second_audio
+
+    def candidate(
+        index: int,
+        track_duration: float,
+        audio: np.ndarray,
+    ) -> _SpeechCandidate:
+        masked = audio.copy()
+        masked[round(track_duration * 16000) :] = 0.0
+        return _SpeechCandidate(
+            audio=masked,
+            clips=((0.0, track_duration, 0.9),),
+            embedding=np.eye(2, dtype=np.float32)[index],
+            confidence=0.9,
+            origins=("sepformer:windowed_3mix",),
+            cluster_id=index,
+            window_evidence=0.6 + 0.4 * index,
+            window_support=2,
+            cluster_silhouette=0.4,
+            window_diagnostics=("windowed_short_clusters_dropped:1",),
+        )
+
+    state = _windowed_state(
+        mixture,
+        [candidate(0, 6.0, first_audio), candidate(1, 5.0, second_audio)],
+        estimated_target=1,
+    )
+    gate_calls: list[tuple[int | None, dict[str, float | None]]] = []
+
+    def gate(
+        proposal: _SpeechCandidate,
+        target: np.ndarray,
+        rivals: list[np.ndarray],
+        **kwargs: float | None,
+    ) -> _SpeechCandidate | None:
+        gate_calls.append((proposal.cluster_id, kwargs))
+        kept_duration = 3.0 if proposal.cluster_id == 0 else 5.0
+        gated_audio = proposal.audio.copy()
+        gated_audio[round(kept_duration * 16000) :] = 0.0
+        return _SpeechCandidate(
+            audio=gated_audio,
+            clips=((0.0, kept_duration, 0.9),),
+            embedding=target,
+            confidence=0.9,
+            origins=proposal.origins,
+            cluster_id=proposal.cluster_id,
+            crosstalk_gated_seconds=proposal.duration - kept_duration,
+        )
+
+    engine._build_window_gating_anchors = lambda items: [
+        (item.embedding.copy(), True) for item in items
+    ]
+    engine._gate_candidate_regions = gate
+    candidates, residual, warnings = engine._finalize_conventional_candidates(state)
+
+    assert [call[0] for call in gate_calls] == [0, 1]
+    assert all(call[1]["window_seconds"] == 1.0 for call in gate_calls)
+    assert len(candidates) == 2
+    assert sorted(candidate.duration for candidate in candidates) == pytest.approx(
+        [3.0, 5.0]
+    )
+    np.testing.assert_allclose(
+        residual,
+        mixture - candidates[0].audio - candidates[1].audio,
+        atol=1e-6,
+    )
+    assert "windowed_short_clusters_dropped:1" in warnings
+    assert "windowed_clean_gating_anchors:2" in warnings
+    assert "windowed_final_candidates_pruned" not in " ".join(warnings)
+    assert "crosstalk_gate_fallbacks" not in " ".join(warnings)
+
+
+def test_windowed_finalization_restores_unanchored_candidate_on_gate_failure() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+    engine.sample_rate = 16000
+    engine._extractor = object()
+    engine._gallery = None
+    duration = 7.0
+    mixture = np.full(round(duration * 16000), 0.05, dtype=np.float32)
+
+    def candidate(index: int, track_duration: float) -> _SpeechCandidate:
+        audio = np.zeros_like(mixture)
+        audio[: round(track_duration * 16000)] = 0.05
+        return _SpeechCandidate(
+            audio=audio,
+            clips=((0.0, track_duration, 0.9),),
+            embedding=np.eye(4, dtype=np.float32)[index],
+            confidence=0.9,
+            origins=("sepformer:windowed_3mix",),
+            cluster_id=index,
+            window_support=2,
+            cluster_silhouette=0.4,
+        )
+
+    state = _windowed_state(
+        mixture,
+        [candidate(0, 6.0), candidate(1, 5.0)],
+        estimated_target=2,
+    )
+
+    def gate(
+        proposal: _SpeechCandidate,
+        target: np.ndarray,
+        rivals: list[np.ndarray],
+        **kwargs: float | None,
+    ) -> _SpeechCandidate | None:
+        if proposal.cluster_id == 0:
+            return None
+        return _SpeechCandidate(
+            audio=proposal.audio * 0.5,
+            clips=((0.0, 5.0, 0.9),),
+            embedding=target,
+            confidence=0.9,
+            origins=proposal.origins,
+            cluster_id=proposal.cluster_id,
+            crosstalk_gated_seconds=0.0,
+        )
+
+    engine._build_window_gating_anchors = lambda items: [
+        (item.embedding.copy(), False) for item in items
+    ]
+    engine._gate_candidate_regions = gate
+
+    candidates, _, warnings = engine._finalize_conventional_candidates(state)
+
+    assert len(candidates) == 2
+    assert candidates[0].audio[: 6 * 16000].max() == pytest.approx(0.05)
+    assert candidates[1].audio.max() == pytest.approx(0.025)
+    assert "crosstalk_gate_fallbacks:1" in warnings
+
+
+def test_single_windowed_candidate_skips_crosstalk_gating() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+    engine.sample_rate = 16000
+    engine._extractor = object()
+    engine._gallery = None
+    mixture = np.full(16000, 0.05, dtype=np.float32)
+    candidate = _SpeechCandidate(
+        audio=mixture.copy(),
+        clips=((0.0, 1.0, 0.9),),
+        embedding=np.ones(2, dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:windowed_3mix",),
+        cluster_id=0,
+    )
+    state = _windowed_state(mixture, [candidate], estimated_target=1)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("single-speaker windowed candidates must not be gated")
+
+    engine._build_window_gating_anchors = unexpected
+    engine._gate_candidate_regions = unexpected
+    candidates, _, warnings = engine._finalize_conventional_candidates(state)
+
+    assert candidates == [candidate]
+    assert "crosstalk_gate_fallbacks" not in " ".join(warnings)
+
+
+def test_windowed_final_selection_drops_correlated_weak_extra() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+    engine.sample_rate = 16000
+    duration = 10.0
+    time = np.arange(round(duration * 16000), dtype=np.float64) / 16000.0
+    main_audio = (0.2 * np.cos(2.0 * np.pi * 220.0 * time)).astype(np.float32)
+    extra_audio = np.zeros_like(main_audio)
+    extra_audio[4 * 16000 : 7 * 16000] = 0.8 * main_audio[4 * 16000 : 7 * 16000]
+    main = _SpeechCandidate(
+        audio=main_audio,
+        clips=((0.0, duration, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:windowed_3mix",),
+        window_evidence=1.0,
+        cluster_silhouette=0.5,
+    )
+    extra = _SpeechCandidate(
+        audio=extra_audio,
+        clips=((4.0, 7.0, 0.9),),
+        embedding=np.array([0.99, 0.14], dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:windowed_3mix",),
+        window_evidence=0.8,
+        cluster_silhouette=0.03,
+    )
+
+    selected = engine._select_windowed_final_candidates([extra, main], 1)
+
+    assert selected == [main]
+
+
+def test_window_gating_anchor_falls_back_when_candidate_never_dominates() -> None:
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=4)
+    engine.sample_rate = 16000
+    time = np.arange(10 * 16000, dtype=np.float64) / 16000.0
+    loud = _SpeechCandidate(
+        audio=(0.2 * np.cos(2.0 * np.pi * 220.0 * time)).astype(np.float32),
+        clips=((0.0, 10.0, 0.9),),
+        embedding=np.array([1.0, 0.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:windowed_3mix",),
+    )
+    quiet = _SpeechCandidate(
+        audio=(0.05 * np.cos(2.0 * np.pi * 440.0 * time)).astype(np.float32),
+        clips=((0.0, 10.0, 0.9),),
+        embedding=np.array([0.0, 1.0], dtype=np.float32),
+        confidence=0.9,
+        origins=("sepformer:windowed_3mix",),
+    )
+    calls: list[tuple[tuple[float, float], ...]] = []
+
+    def embed(audio: np.ndarray, intervals: tuple[tuple[float, float], ...]):
+        calls.append(intervals)
+        return loud.embedding.copy()
+
+    engine._embed_track = embed
+    anchors = engine._build_window_gating_anchors([loud, quiet])
+
+    assert [clean for _, clean in anchors] == [True, False]
+    np.testing.assert_allclose(anchors[1][0], quiet.embedding)
+    assert len(calls) == 1
+    assert calls[0][0][0] == pytest.approx(0.0, abs=0.11)
+    assert calls[0][-1][1] == pytest.approx(10.0, abs=0.11)
 
 
 def test_blind_discovery_can_exceed_diarization_count_with_strong_tracks() -> None:

@@ -112,3 +112,51 @@ def test_overlapping_speakers_are_separated_and_known_identity_is_mapped(
     assert len(speech) == 2
     assert sum(track.speaker_id == "alice" for track in speech) == 1
     assert any(track.identity_score and track.identity_score > 0.55 for track in speech)
+
+
+@pytest.mark.integration
+def test_real_dialogue_over_music_keeps_two_active_speech_tracks(tmp_path) -> None:
+    if os.environ.get("BVR_RUN_INTEGRATION") != "1":
+        pytest.skip("set BVR_RUN_INTEGRATION=1 to run decomposition integration tests")
+    audio_value = os.environ.get("BVR_REAL_CASE_AUDIO", "")
+    if not audio_value:
+        pytest.skip(
+            "set BVR_REAL_CASE_AUDIO to run the real overlaid-dialogue regression"
+        )
+    audio_path = Path(audio_value)
+    if not audio_path.is_file():
+        pytest.skip(f"real-case audio is unavailable: {audio_path}")
+    models_dir = Path(os.environ["BVR_MODELS_DIR"])
+
+    output = tmp_path / "project"
+    project = Decomposer(
+        DecompositionConfig(
+            auto_download=False,
+            num_threads=2,
+            max_speakers=8,
+        ),
+        models_dir=models_dir,
+    ).decompose(audio_path, output)
+    speech = [track for track in project.tracks if track.kind is TrackKind.SPEECH]
+
+    assert len(speech) == 2
+    assert project.metadata["separation_route"] == "music_first:overlap_separation"
+    assert project.metadata["max_speakers"] == 8
+    assert project.metadata["speakers_extracted"] == 2
+    assert project.metadata["music_first_overlap_residual_ratio"] <= 0.30
+    assert "crosstalk_gate_fallbacks" not in " ".join(project.warnings)
+    for track in speech:
+        clip_duration = sum(
+            (clip.end_ms - clip.start_ms) / 1000.0 for clip in track.clips
+        )
+        assert 0.6 <= clip_duration < 0.98 * (project.duration_ms / 1000.0)
+        samples, sample_rate = sf.read(output / track.file, dtype="float32")
+        if samples.ndim > 1:
+            samples = samples.mean(axis=1)
+        mask = np.zeros(len(samples), dtype=bool)
+        for clip in track.clips:
+            first = round(clip.start_ms * sample_rate / 1000.0)
+            last = round(clip.end_ms * sample_rate / 1000.0)
+            mask[first:last] = True
+        active_rms = float(np.sqrt(np.mean(np.square(samples[mask]))))
+        assert active_rms > 0.01

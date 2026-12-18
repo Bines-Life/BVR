@@ -65,6 +65,7 @@ from .types import (
     _MusicFirstState,
     _RenderedTrack,
 )
+from .window_candidate_pruning import WindowCandidatePruningMixin
 
 
 class Decomposer(
@@ -82,6 +83,7 @@ class Decomposer(
     CandidateMixin,
     GatingMixin,
     PrototypeMixin,
+    WindowCandidatePruningMixin,
     _DecomposerContext,
 ):
     """Convert one mixed audio input into an aligned, labeled multitrack project."""
