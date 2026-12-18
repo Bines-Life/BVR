@@ -14,6 +14,7 @@ from .constants import (
     _WINDOWED_GATING_WINDOW_SECONDS,
 )
 from .context import _DecomposerContext
+from .turn_refinement import split_recurrent_voices
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -47,6 +48,8 @@ class SpeechFinalizationMixin(_DecomposerContext):
             state.candidates = self._select_final_candidates(
                 state.candidates, state.estimated_target
             )
+            if state.prefer_diarization_extraction:
+                self._refine_diarization_tracks(state)
         self._assign_unique_cluster_ids(state)
         state.warnings.extend(dict.fromkeys(windowed_diagnostics))
         if state.mismatch_rejections:
@@ -71,6 +74,31 @@ class SpeechFinalizationMixin(_DecomposerContext):
             self._refresh_windowed_residual(state)
         candidates.sort(key=lambda item: item.start)
         return candidates, state.residual, state.warnings
+
+    def _refine_diarization_tracks(self, state: _ConventionalState) -> None:
+        cfg = self.config
+        if (
+            cfg.num_speakers > 0
+            or not cfg.enable_blind_speaker_discovery
+            or not cfg.enforce_extraction_consistency
+        ):
+            return
+        for index, candidate in enumerate(list(state.candidates)):
+            if len(state.candidates) >= cfg.max_speakers:
+                break
+            if len(candidate.clips) < 2 or not any(
+                origin.endswith("+voxlock") for origin in candidate.origins
+            ):
+                continue
+            rivals = [
+                other.embedding for other in state.candidates if other is not candidate
+            ]
+            pieces = split_recurrent_voices(
+                candidate, rivals, self._embedder.embed, self._engine_config, cfg
+            )
+            if len(pieces) > 1:
+                state.candidates[index] = pieces[0]
+                state.candidates.extend(pieces[1:])
 
     def _gate_windowed_candidates(self, state: _ConventionalState) -> list[str]:
         cfg = self.config
