@@ -311,7 +311,30 @@ def test_ambiguous_identity_is_visible_in_track_notes() -> None:
 
     assert tracks[0].speaker_id is None
     assert tracks[0].identity_score is None
-    assert "identity withheld: top candidates are too close" in tracks[0].notes
+    assert "identity withheld: ambiguous gallery assignment" in tracks[0].notes
+
+
+def test_near_tied_tracks_claiming_one_profile_both_stay_anonymous() -> None:
+    engine = object.__new__(Decomposer)
+    engine._engine_config = EngineConfig()
+    engine._gallery = SimpleNamespace(
+        search=lambda vector, top_k: [
+            {
+                "speaker_id": "alice",
+                "display_name": "Alice",
+                "threshold": None,
+                "score": float(vector[0]),
+            }
+        ]
+    )
+    candidates = [
+        _SpeechCandidate(np.zeros(1600), ((0, 0.1, 0.9),), np.array([score]), 0.9, ())
+        for score in (0.87, 0.89)
+    ]
+    assert engine._assign_known_identities(candidates) == [
+        "ambiguous_speaker_identities:2"
+    ]
+    assert all(c.speaker_id is None and c.identity_ambiguous for c in candidates)
 
 
 def test_blind_extraction_records_voiceprint_model_used_for_analysis() -> None:

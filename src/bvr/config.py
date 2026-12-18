@@ -89,6 +89,9 @@ class EngineConfig:
     provider: str = "cpu"
     auto_download: bool = True
 
+    legacy_raw_context: bool = False
+    min_enrollment_sample_similarity: float | None = None
+
     def __post_init__(self) -> None:
         if self.sample_rate != 16000:
             raise ValueError("BVR models require sample_rate=16000")
@@ -103,6 +106,10 @@ class EngineConfig:
                 "match_threshold",
                 SPEAKER_MODEL_MATCH_THRESHOLDS[self.embedding_model],
             )
+        if self.min_enrollment_sample_similarity is not None and not (
+            0.0 <= self.min_enrollment_sample_similarity <= 1.0
+        ):
+            raise ValueError("min_enrollment_sample_similarity must be between 0 and 1")
         if (
             self.full_context_max_rejected_ratio is not None
             and not 0.0 <= float(self.full_context_max_rejected_ratio) <= 1.0
@@ -188,6 +195,8 @@ class EngineConfig:
                 suffix += f":rr{rejected_ratio:.2f}:rs{rejected_seconds:.2f}:agg3"
             else:
                 suffix += ":agg2"
+            if not self.legacy_raw_context:
+                suffix += ":gated-enhancement"
         return suffix
 
     @property

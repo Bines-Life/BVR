@@ -7,7 +7,7 @@ import argparse
 from .. import __version__
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
-from .common import _add_runtime_options
+from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
 from .diarize import _cmd_diarize
 from .evaluate import (
@@ -117,11 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")
-    decompose.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，以兼容 v0.3.0 声纹库",
-    )
+    _add_context_options(decompose)
     decompose.add_argument(
         "--no-extraction-consistency",
         action="store_true",
@@ -205,11 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("--models-dir", metavar="DIR")
     speaker_eval.add_argument("--offline", action="store_true")
     speaker_eval.add_argument("--threads", type=int, default=None)
-    speaker_eval.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，仅用逐段固定窗口评测",
-    )
+    _add_context_options(speaker_eval)
     speaker_eval.add_argument(
         "--room-responses",
         metavar="DIR",

@@ -126,7 +126,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
 `timeline.json` 的 `models` 会忠实记录由日志参考触发的轨道实际使用的 CAM++ 或 ERes2Net-Base，也会记录每条语音轨用于一致性、去重和可选身份映射的声纹模型；`metadata` 同步保存日志开关、聚类模型、`speaker_count_mode`、`max_speakers`、`min_speaker_eigengap`、阈值、边界扩展秒数、一致性/串音门控开关、累计剔除秒数和 `voiceprint_model`。音乐优先路由还会记录 `separation_route`、话轮数、声纹阈值、重叠残差比例和保守嵌入回退数。关闭日志时对应日志字段为 `null`。
-声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。
+声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。多轨竞争同一姓名时，只有领先其他轨至少 `match_margin` 的唯一最高分轨能获得该姓名。所有匿名轨保留各自的波形和时间线。
 
 ### 基准评测
 
@@ -248,7 +248,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 4. 原始片段已有足够 Speech、干扰低于 `high_interference_threshold` 时，直接使用原始人声提取嵌入。这一步很重要，较强的增强有时会改变说话人特征，因此不应无条件降噪。
 5. 原始 Speech 足够但干扰较高时，尝试 GTCRN；增强后还需要再次通过 Speech 和残余干扰检查，否则回到原始片段或拒绝。
 6. 有效片段先做响度和峰值归一化，并保留 2 秒固定窗口向量，用于质量检查、说话人一致性和逐区域匹配。
-7. 如果有效人声占比不低于 40%、时长不超过 60 秒，并且窗口一致性检查通过，再对归一化后的完整录音提取一次当前嵌入模型的上下文向量。ERes2Net-Base 与 CAM++ 要求所有 VAD 区域都通过门控；英文 WeSpeaker 额外允许每个不超过 0.60 秒、合计不超过全部候选区时长 15% 的拒绝片段，避免混响尾音或短噪声误触发使整段录音退回短窗口。至少一个区域通过的要求不变，其他模型仍采用严格边界。否则继续使用门控后的窗口聚合，避免长音乐/噪声或远距离非人声片段稀释声纹。注册时按样本有效时长和质量聚合这些样本向量。
+7. 如果有效人声占比不低于 40%、时长不超过 60 秒，并且窗口一致性检查通过，再提取整段上下文向量。通过增强门控的片段会按原位置和响度写回用于提取的波形。仅当所有原始区域本身也通过门控，且原声与增强声纹达到模型的同人阈值时，才等权融合两者。ERes2Net-Base 与 CAM++ 要求所有 VAD 区域都通过门控；英文 WeSpeaker 额外允许每个不超过 0.60 秒、合计不超过全部候选区时长 15% 的拒绝片段，避免混响尾音或短噪声误触发使整段录音退回短窗口。至少一个区域通过的要求不变，其他模型仍采用严格边界。否则继续使用门控后的窗口聚合，避免长音乐/噪声或远距离非人声片段稀释声纹。多文件注册先检查每段录音与其余录音的平均余弦，均达到模型默认同人阈值后，再按样本有效时长和质量聚合。可用 `EngineConfig(min_enrollment_sample_similarity=...)` 单独校准文件间门槛。
 
 `bvr analyze` 的结果会显示每个区域的原始 Speech 概率、最终 Speech 概率、原始/残余干扰概率、是否启用降噪和拒绝原因。
 
@@ -257,19 +257,20 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 - `--no-semantic`：关闭语义音效过滤，只依赖 VAD。这个模式会把更多纯音乐或动物声误当成人声，不建议用于自动注册。
 - `--denoise off`：始终只使用原始人声；适合声纹模型在目标噪声下已足够稳健时。
 - `--denoise always`：对通过原始人声证据门控的片段都尝试增强；增强后仍要满足质量条件。
+- 新默认整段配方使用 `:gated-enhancement` 指纹。使用新配方请在新库重新注册。已有 `agg2` / `agg3` 库可在原配置下指定 `--legacy-raw-context`，Python 对应 `legacy_raw_context=True`。
 - `--no-full-context-embedding`：关闭整段上下文嵌入，恢复 v0.3.0 的逐段固定窗口算法和声纹库指纹。v0.3.1 默认算法会拒绝直接打开 v0.3.0 声纹库，避免混用两种向量；请注册到新库，或评估期间显式使用该开关。
-- `EngineConfig(full_context_max_rejected_ratio=..., full_context_max_rejected_region_seconds=...)`：同时设置两个值可覆盖整段上下文的拒绝片段容忍度。v0.5.0 的 WeSpeaker 默认使用 `0.15 / 0.60 s`，配方指纹升级为 `agg3`，旧英文声纹库需重新注册；把两个值都显式设为 `0` 可恢复严格策略和 `agg2` 指纹，继续打开旧英文库。
+- `EngineConfig(full_context_max_rejected_ratio=..., full_context_max_rejected_region_seconds=...)`：同时设置两个值可覆盖整段上下文的拒绝片段容忍度。v0.5.0 的 WeSpeaker 默认使用 `0.15 / 0.60 s`，配方指纹升级为 `agg3`，旧英文声纹库需重新注册；打开严格策略的旧英文 `agg2` 库时，将两个值设为 `0` 并启用 `legacy_raw_context`。
 - `EngineConfig(min_raw_speech_evidence=..., high_interference_threshold=..., residual_interference_threshold=...)`：用于在目标麦克风和噪声环境中调参。
 
 ## 默认阈值与校准
 
 `match_threshold` 会按模型选择起点：ERes2Net-Base 为 `0.525`，CAM++ 为 `0.50`，WeSpeaker 英文 ResNet34-LM 为 `0.42`；`match_margin=0.05`。显式传入 `--threshold` 或 `EngineConfig(match_threshold=...)` 会覆盖预设。所有阈值都必须按真实麦克风、语言、距离和噪声环境重新校准。
 
-如果已有旧版 CAM++ 声纹库，可继续使用：
+已有使用整段上下文的旧版 CAM++ 声纹库可按以下方式读取。
 
 ```bash
-bvr identify question.wav --embedding-model campplus
-bvr decompose input.wav --out project/ --voiceprint-model campplus --gallery <旧声纹库>
+bvr identify question.wav --embedding-model campplus --legacy-raw-context
+bvr decompose input.wav --out project/ --voiceprint-model campplus --legacy-raw-context --gallery voices.sqlite3
 ```
 
 准备一个 CSV，列名为 `file_a,file_b,same`，`same` 可用 `true/false` 或 `1/0`。相对路径按 CSV 所在目录解析：

@@ -119,6 +119,7 @@ def _cmd_evaluate_speaker(
             num_threads=args.threads or 2,
             embedding_model=args.embedding_model,
             use_full_context_embedding=not args.no_full_context_embedding,
+            legacy_raw_context=args.legacy_raw_context,
         ),
         models_dir=args.models_dir,
     )

@@ -8,20 +8,53 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 
+from .config import EngineConfig
+from .embedding import l2_normalize
 from .errors import (
     GalleryError,
     ModelMismatchError,
     ProfileExistsError,
     ProfileNotFoundError,
 )
-from .types import ProfileSummary
+from .types import ProfileSummary, RecognitionStatus
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class GalleryDecision:
+    status: RecognitionStatus
+    reason: str
+    threshold: float
+    margin: float | None
+
+
+def decide_match(
+    ranked: list[dict], config: EngineConfig, threshold: float | None = None
+) -> GalleryDecision:
+    """Apply the same open-set decision to recordings, regions and tracks."""
+    cutoff = config.match_threshold if threshold is None else threshold
+    if not ranked:
+        return GalleryDecision(RecognitionStatus.UNKNOWN, "gallery_empty", cutoff, None)
+    top = ranked[0]
+    if threshold is None and top["threshold"] is not None:
+        cutoff = top["threshold"]
+    margin = float(top["score"] - ranked[1]["score"]) if len(ranked) > 1 else None
+    if top["score"] < cutoff:
+        return GalleryDecision(
+            RecognitionStatus.UNKNOWN, "below_threshold", cutoff, margin
+        )
+    if margin is not None and margin < config.match_margin:
+        return GalleryDecision(
+            RecognitionStatus.AMBIGUOUS, "candidate_margin_too_small", cutoff, margin
+        )
+    return GalleryDecision(RecognitionStatus.IDENTIFIED, "matched", cutoff, margin)
 
 
 def _utc_now() -> str:
@@ -34,7 +67,7 @@ def _embedding_to_blob(embedding: np.ndarray, dim: int) -> bytes:
         raise ValueError(f"嵌入维度应为 {dim}，实际为 {vector.shape}")
     if not np.all(np.isfinite(vector)):
         raise ValueError("嵌入包含非有限值")
-    return vector.tobytes()
+    return l2_normalize(vector).astype("<f4", copy=False).tobytes()
 
 
 def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
@@ -157,6 +190,14 @@ class Gallery:
                         for key, value in expected.items():
                             actual = existing.get(key)
                             if actual != value:
+                                if (
+                                    key == "model_id"
+                                    and value == f"{actual}:gated-enhancement"
+                                ):
+                                    raise ModelMismatchError(
+                                        "此库使用旧版整段原声配方。使用 --legacy-raw-context "
+                                        "（Python: legacy_raw_context=True）读取，或在新库重新注册。"
+                                    )
                                 raise ModelMismatchError(
                                     f"声纹库与当前模型不兼容：{key} 期望 {value!r}，实际 {actual!r}。"
                                     "请使用新声纹库重新注册说话人。"
@@ -356,10 +397,7 @@ class Gallery:
         query = np.asarray(embedding, dtype=np.float32).reshape(-1)
         if query.shape != (self.embedding_dim,):
             raise ValueError(f"查询嵌入维度应为 {self.embedding_dim}")
-        norm = float(np.linalg.norm(query))
-        if not np.isfinite(norm) or norm <= 1e-12:
-            raise ValueError("查询嵌入无效")
-        query = query / norm
+        query = l2_normalize(query)
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT id, display_name, embedding, threshold, metadata FROM profiles"
@@ -367,7 +405,12 @@ class Gallery:
         scored = []
         for row in rows:
             vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
-            score = float(np.dot(query, vector))
+            # Older galleries also accepted unnormalized and zero prototypes.
+            try:
+                unit = l2_normalize(vector)
+            except ValueError:
+                continue
+            score = float(np.clip(np.dot(query, unit), -1.0, 1.0))
             scored.append(
                 {
                     "speaker_id": row["id"],

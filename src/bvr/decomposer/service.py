@@ -131,6 +131,7 @@ class Decomposer(
             enable_semantic_filter=cfg.enable_event_tracks,
             embedding_model=cfg.voiceprint_model,
             use_full_context_embedding=cfg.use_full_context_embedding,
+            legacy_raw_context=cfg.legacy_raw_context,
         )
         embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
             self.models.speaker_model(cfg.voiceprint_model)

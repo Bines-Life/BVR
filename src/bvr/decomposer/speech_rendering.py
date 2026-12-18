@@ -109,7 +109,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                     f"crosstalk_gated_seconds={candidate.crosstalk_gated_seconds:.3f}"
                 )
             if candidate.identity_ambiguous:
-                notes.append("identity withheld: top candidates are too close")
+                notes.append("identity withheld: ambiguous gallery assignment")
             if "accompaniment_projection" in candidate.origins:
                 notes.append("per-turn fitted accompaniment projection removed")
             if "embedding_unavailable_conservative_group" in candidate.origins:

@@ -43,19 +43,20 @@ def weighted_aggregate(
     return l2_normalize(accumulated.astype(np.float32))
 
 
+def mean_cosines_to_others(embeddings: list[np.ndarray]) -> np.ndarray:
+    """Each vector's mean cosine to all other vectors, in linear time."""
+    if len(embeddings) < 2:
+        return np.ones(len(embeddings), dtype=np.float64)
+    unit = np.stack([l2_normalize(item) for item in embeddings]).astype(np.float64)
+    # Dot with the sum of all vectors, then subtract each vector's self-dot.
+    others = unit @ unit.sum(axis=0) - np.einsum("ij,ij->i", unit, unit)
+    return np.clip(others / (len(unit) - 1), -1.0, 1.0)
+
+
 def mean_pairwise_cosine(embeddings: list[np.ndarray]) -> float:
     if len(embeddings) < 2:
         return 1.0
-    normalized = [l2_normalize(item) for item in embeddings]
-    if len(normalized) > 24:
-        indices = np.linspace(0, len(normalized) - 1, 24, dtype=int)
-        normalized = [normalized[int(index)] for index in indices]
-    similarities = [
-        float(np.dot(normalized[i], normalized[j]))
-        for i in range(len(normalized))
-        for j in range(i + 1, len(normalized))
-    ]
-    return float(np.mean(similarities))
+    return float(np.mean(mean_cosines_to_others(embeddings)))
 
 
 @dataclass(frozen=True)

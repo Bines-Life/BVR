@@ -16,6 +16,7 @@ from ..embedding import (
     weighted_aggregate,
 )
 from ..errors import BvrError
+from ..gallery import decide_match
 from ..separation import (
     DiarizationResult,
     DiarizationSegment,
@@ -27,6 +28,7 @@ from ..speaker_clustering import (
 from ..timeline import (
     merge_intervals,
 )
+from ..types import RecognitionStatus
 from .context import _DecomposerContext
 from .types import (
     _SpeechCandidate,
@@ -240,41 +242,40 @@ class PrototypeMixin(_DecomposerContext):
         )
         return similarity, rival_similarity, similarity - rival_similarity
 
-    def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> None:
+    def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> list[str]:
         if self._gallery is None:
-            return
+            return []
+        claims: dict[str, list[tuple[float, str, _SpeechCandidate]]] = {}
         for candidate in candidates:
+            candidate.speaker_id = candidate.display_name = None
+            candidate.identity_score = None
+            candidate.identity_ambiguous = False
+            if not candidate.embedding.size:
+                continue
             rows = self._gallery.search(candidate.embedding, top_k=2)
-            if not rows:
-                continue
-            top = rows[0]
-            threshold = (
-                top["threshold"]
-                if top["threshold"] is not None
-                else self._engine_config.match_threshold
-            )
-            if top["score"] < threshold:
-                continue
-            if len(rows) >= 2:
-                margin = float(top["score"] - rows[1]["score"])
-                if margin < self._engine_config.match_margin:
-                    candidate.identity_ambiguous = True
-                    continue
-            candidate.speaker_id = top["speaker_id"]
-            candidate.display_name = top["display_name"]
-            candidate.identity_score = float(top["score"])
+            decision = decide_match(rows, self._engine_config)
+            if decision.status is RecognitionStatus.IDENTIFIED:
+                top = rows[0]
+                claims.setdefault(top["speaker_id"], []).append(
+                    (float(top["score"]), top["display_name"], candidate)
+                )
+            elif decision.status is RecognitionStatus.AMBIGUOUS:
+                candidate.identity_ambiguous = True
 
-    def _deduplicate_known(
-        self, candidates: list[_SpeechCandidate]
-    ) -> list[_SpeechCandidate]:
-        result: list[_SpeechCandidate] = []
-        known_index: dict[str, int] = {}
-        for candidate in candidates:
-            if candidate.speaker_id and candidate.speaker_id in known_index:
-                index = known_index[candidate.speaker_id]
-                result[index] = self._merge_candidates(result[index], candidate)
-            else:
-                if candidate.speaker_id:
-                    known_index[candidate.speaker_id] = len(result)
-                result.append(candidate)
-        return result
+        # Anonymous separation has already finished. Resolve competing names
+        # without discarding any audio or changing the cluster assignments.
+        for speaker_id, matches in claims.items():
+            matches.sort(key=lambda item: item[0], reverse=True)
+            score, name, best = matches[0]
+            if len(matches) == 1 or (
+                score > matches[1][0]
+                and score - matches[1][0] >= self._engine_config.match_margin
+            ):
+                best.speaker_id = speaker_id
+                best.display_name = name
+                best.identity_score = score
+                matches = matches[1:]
+            for _, _, candidate in matches:
+                candidate.identity_ambiguous = True
+        ambiguous = sum(candidate.identity_ambiguous for candidate in candidates)
+        return [f"ambiguous_speaker_identities:{ambiguous}"] if ambiguous else []
