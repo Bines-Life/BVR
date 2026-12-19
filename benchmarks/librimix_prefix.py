@@ -21,8 +21,15 @@ RECIPES = {
 }
 
 
-def cases(root, fetch, *, next_ten=False):
-    name = "librimix_next_sources.json" if next_ten else "librimix_sources.json"
+_BATCHES = {
+    "first": (0, 5, "librimix_sources.json"),
+    "next": (5, 15, "librimix_next_sources.json"),
+    "holdout": (15, 25, "librimix_holdout_sources.json"),
+}
+
+
+def cases(root, fetch, *, batch="first"):
+    start, stop, name = _BATCHES[batch]
     manifest = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sources = {k + ".flac": v for k, v in manifest.items()}
     if fetch:
@@ -42,7 +49,6 @@ def cases(root, fetch, *, next_ten=False):
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Invalid manifest: {path}")
         with path.open(newline="") as f:
-            start, stop = (5, 15) if next_ten else (0, 5)
             for j, row in enumerate(islice(csv.DictReader(f), start, stop), start + 1):
                 refs = []
                 for i in range(1, count + 1):
@@ -66,14 +72,25 @@ if __name__ == "__main__":
     p.add_argument("output", type=Path)
     p.add_argument("--fetch", action="store_true")
     p.add_argument("--models-dir", type=Path)
-    p.add_argument(
+    batches = p.add_mutually_exclusive_group()
+    batches.add_argument(
         "--next-ten",
-        action="store_true",
+        action="store_const",
+        const="next",
+        dest="batch",
         help="use test recipes 6–15 and two single controls",
     )
+    batches.add_argument(
+        "--holdout",
+        action="store_const",
+        const="holdout",
+        dest="batch",
+        help="use test recipes 16–25 and two single controls",
+    )
+    p.set_defaults(batch="first")
     args = p.parse_args()
     score_mixtures(
-        cases(args.sources, args.fetch, next_ten=args.next_ten),
+        cases(args.sources, args.fetch, batch=args.batch),
         args.output,
         args.models_dir,
     )

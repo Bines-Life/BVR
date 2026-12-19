@@ -14,16 +14,19 @@ from bvr.evaluation.separation import permutation_metrics, si_sdr
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("mode", ["mono", "across-windows", "stereo"])
+@pytest.mark.parametrize("mode", ["mono", "across-windows", "stereo", "mix-witness"])
 def test_music_tag_cannot_hide_three_overlapping_talkers(tmp_path, mode):
-    root = os.environ.get("BVR_LIBRIMIX_TEST_SOURCES")
+    witness = mode == "mix-witness"
+    root = os.environ.get(
+        "BVR_LIBRIMIX_NEXT_TEST_SOURCES" if witness else "BVR_LIBRIMIX_TEST_SOURCES"
+    )
     if os.environ.get("BVR_RUN_INTEGRATION") != "1" or not root:
         pytest.skip(
             "requires the public fixtures from benchmarks/librimix_prefix.py and local models"
         )
     path = Path(root)
     with (path / "libri3mix_test-clean.csv").open(newline="") as f:
-        row = next(islice(csv.DictReader(f), 4, None))
+        row = next(islice(csv.DictReader(f), 8 if witness else 4, None))
     refs = []
     for i in (1, 2, 3):
         x, sr = sf.read(path / Path(row[f"source_{i}_path"]).name, dtype="float32")
@@ -69,6 +72,21 @@ def test_music_tag_cannot_hide_three_overlapping_talkers(tmp_path, mode):
                 for start in range(0, len(ref), n)
             )
             > 9
+        )
+    if witness:
+        # One global assignment; assess the quiet recovered talker against
+        # their own speech while both previously exported talkers are active.
+        width = 320
+        power = np.pad(refs, ((0, 0), (0, -n % width))).reshape(3, -1, width)
+        level = np.mean(power**2, axis=2)
+        active = level > np.maximum(
+            10 ** (-55 / 10), level.max(axis=1, keepdims=True) * 10 ** (-35 / 10)
+        )
+        together = active.all(axis=0).repeat(width)[:n]
+        assert together.sum() >= 2.5 * 16000
+        assert all(
+            si_sdr(speech[k][together], ref[together]) > 9
+            for k, ref in zip(order, refs, strict=True)
         )
     total = sum([*speech, *audio(TrackKind.MUSIC_VOCALS), *audio(TrackKind.BACKGROUND)])
     assert np.linalg.norm(mid - total) < 0.005 * np.linalg.norm(mid)

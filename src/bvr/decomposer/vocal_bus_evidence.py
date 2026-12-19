@@ -50,24 +50,42 @@ def missing_activity(
 def matches_observation(
     mix: np.ndarray, tracks: list[_SpeechCandidate], views: list[np.ndarray], rate: int
 ) -> bool:
-    # The mixture and the accompaniment-subtracted signal must agree which
-    # person owns each word. No per-tile reassignment of the best speaker.
     wave = np.stack([c.audio for c in tracks])
-    norm = np.linalg.norm(wave, axis=1)
-    for observed in stable_groups(views, mix, len(tracks), rate):
-        other = np.stack(project_speech(mix, list(observed), rate))
-        den = norm[:, None] * np.linalg.norm(other, axis=1)
-        aff = (wave @ other.T) / np.maximum(1e-12, den)
-        for seq in permutations(range(len(wave))):
-            match = aff[:, list(seq)]
-            if (
-                np.min(np.diag(match)) < 0.92
-                or np.max(abs(match[~np.eye(len(wave), dtype=bool)])) > 0.20
-            ):
-                continue
-            if not np.any(disputed_tiles(wave, other[list(seq)], rate)):
-                return True
-    return False
+    return any(
+        speaker_order(wave, np.stack(project_speech(mix, list(group), rate)), rate)
+        is not None
+        for group in stable_groups(views, mix, len(tracks), rate)
+    )
+
+
+def speaker_order(
+    wave: np.ndarray, other: np.ndarray, rate: int
+) -> tuple[int, ...] | None:
+    # One assignment for every phrase: changing speakers midway is a veto.
+    if wave.shape != other.shape or len(wave) < 2:
+        return None
+    den = np.outer(np.linalg.norm(wave, axis=1), np.linalg.norm(other, axis=1))
+    aff = (wave @ other.T) / np.maximum(1e-12, den)
+    for seq in permutations(range(len(wave))):
+        match = aff[:, list(seq)]
+        if (
+            np.min(np.diag(match)) >= 0.92
+            and np.max(abs(match[~np.eye(len(wave), dtype=bool)])) <= 0.20
+            and not np.any(disputed_tiles(wave, other[list(seq)], rate))
+        ):
+            return seq
+    return None
+
+
+def quiet_mask(source: np.ndarray, rendered: np.ndarray, rate: int) -> bool:
+    """A speech decision may survive trimming noise, never removal of a phrase."""
+    signal = _power(source, rate, 0.04)
+    removed = _power(source - rendered, rate, 0.04)
+    return bool(
+        signal.sum() > 1e-9
+        and removed.sum() <= 0.05**2 * signal.sum()
+        and np.all(removed <= np.maximum(0.15**2 * signal, 0.03**2 * signal.max()))
+    )
 
 
 def side_explained(

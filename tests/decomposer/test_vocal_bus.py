@@ -8,6 +8,7 @@ from bvr.decomposer.types import _SpeechCandidate
 from bvr.decomposer.vocal_bus_evidence import (
     matches_observation,
     missing_activity,
+    quiet_mask,
     side_explained,
     weak_bed,
 )
@@ -54,6 +55,18 @@ def test_cross_observation_cannot_swap_words_within_a_single_global_assignment()
     sl = slice(3 * 5120, 4 * 5120)
     mixup[[0, 1], sl] = s[[1, 0], sl]
     assert not matches_observation(x, tracks(mixup), views, rate)
+
+
+def test_changing_a_role_cannot_hide_a_short_word_in_a_long_quiet_mask():
+    rate = 1000
+    rendered = np.ones(4000)
+    rendered[2000:2040] = 0
+    source = rendered.copy()
+    source[2000:2040] = 0.02
+    assert quiet_mask(source, rendered, rate)
+    source[2000:2040] = 0.35
+    assert np.linalg.norm(source - rendered) < 0.05 * np.linalg.norm(source)
+    assert not quiet_mask(source, rendered, rate)
 
 
 def test_stereo_keeps_the_mid_sum_and_cannot_explain_an_unrelated_side_source():

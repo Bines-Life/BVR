@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
+from itertools import combinations
 from math import ceil
 
 import numpy as np
@@ -68,3 +70,20 @@ def verify_retained(
         ):
             return False
     return True
+
+
+def guide_combinations(
+    old: list[_SpeechCandidate], parts: list[_SpeechCandidate], rate: int
+) -> Iterator[tuple[list[_SpeechCandidate], bool]]:
+    """Prefer the most intact tracks; tied subsets keep the closest waveforms first."""
+    saved, _ = retained_guides(old, parts, rate)
+    matched = [i for i, c in enumerate(saved) if c is not parts[i]]
+    affinity = {i: correlation(saved[i].audio, parts[i].audio) for i in matched}
+    # At most three old tracks qualify. If none can be kept together safely,
+    # the original independently separated group still deserves a check.
+    for size in range(len(matched), 0, -1):
+        for group in sorted(
+            combinations(matched, size), key=lambda g: -sum(affinity[i] for i in g)
+        ):
+            yield [saved[i] if i in group else c for i, c in enumerate(parts)], True
+    yield parts, False
