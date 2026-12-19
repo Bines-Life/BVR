@@ -10,7 +10,7 @@ from ..audio import AudioInput
 from ..calibration import compute_calibration
 from ..embedding import l2_normalize
 from ..errors import EnrollmentError
-from ..gallery import decide_match
+from ..gallery import decide_match, match_cutoff
 from ..types import (
     AnalysisStatus,
     CalibrationReport,
@@ -142,12 +142,8 @@ class _EngineMatchingMixin(_EngineState):
     ) -> VerificationResult:
         threshold = _validated_threshold(threshold)
         profile = self.gallery.get_profile(speaker_id)
-        effective_threshold = (
-            float(threshold)
-            if threshold is not None
-            else float(profile["threshold"])
-            if profile["threshold"] is not None
-            else self.config.match_threshold
+        effective_threshold = match_cutoff(
+            profile, self.config.match_threshold, threshold
         )
         internal = self._analyze_internal(source)
         report = internal.report

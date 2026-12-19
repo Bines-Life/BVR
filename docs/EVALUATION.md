@@ -38,6 +38,33 @@ bvr evaluate speaker trials.txt \
 
 输出 AUC、EER、EER 阈值和归一化 minDCF。官方 Vox1-O/E/H 使用对应 trial 列表；中文场景应增加 CN-Celeb trial。
 
+### 相似声线与最终音轨命名
+
+本轮基线为 `aa409c6`。样本来自 LibriSpeech 的 16 kHz FLAC，数据版本为 `71cacbfb7e2354c4226d01e70d77d5fca3d04ba1`。测试集取 clean/test 行号 0 到 2200，每隔 100 行取一人。复验取 clean/validation 行号 0 到 1800，每隔 120 行取一人。两组共 23 和 16 位说话人，身份无交集。[LibriSpeech 数据集](https://huggingface.co/datasets/openslr/librispeech_asr/tree/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1)
+
+**相似声音的验证。** 对每人用后续两句注册，用起始行和再下一句查询。按 ERes2Net 注册原型的余弦选出最相似的 8 对不同人。在两个方向分别验证同人和异人，每组各 32 次。每次从校准库移除异人探针的真实身份及其全部录音。校准仅使用剩余库中已有的注册向量，按每位说话人对其他档案的最高分选择阈值。借鉴了 WeSpeaker 用参考人群衡量异人得分分布的做法。以下整库阈值使用同一预设 `target_far=0.05`。[WeSpeaker 参考实现](https://github.com/wenet-e2e/wespeaker/blob/master/wespeaker/bin/score_norm.py)
+
+| 分组与模型 | 异人误接受，默认 → 校准 | 同人通过，默认 → 校准 |
+| --- | ---: | ---: |
+| test，ERes2Net-Base | 25 → 1 | 32 → 31 |
+| test，CAM++ | 25 → 4 | 32 → 31 |
+| test，WeSpeaker 英文 | 5 → 3 | 32 → 32 |
+| validation，ERes2Net-Base | 26 → 2 | 31 → 31 |
+
+复验的同人和异人试验中各有一次被音质门控拒绝，计入分母。测试难例按 ERes2Net 排序，同一说话人可出现在多对中。数字描述干净朗读语音下的定向压力测试。注册和查询来自同一数据集，实际设备上的误接受率仍需另测。
+
+**分轨后的身份。** 在 test 子集按起始句文件名排序，索引 `i % 4 != 3` 的 18 人入库，其他 5 人作为库外人。用不同于查询的后续录音注册。构造 14 段二至三人重叠混音、10 段含分段入场和重复话轮的混音，经完整 `Decomposer.decompose` 输出音轨。对每条导出轨在活动区与各参考源计算 SI-SDR，第一名至少 0 dB 且领先第二名至少 3 dB 才标注参考身份，其他轨列为“归属不清”。活动区按 20 ms 块选取，均方能量须超过该轨峰值功率的 0.01% 且大于 `1e-9`。
+
+| 分轨 / 命名模型 | 已注册者正确 | 库外人误命名 | 归属不清的轨被命名 |
+| --- | ---: | ---: | ---: |
+| 基线 ERes2Net / ERes2Net | 32/39 | 2/8 | 0/5 |
+| ERes2Net / WeSpeaker，最终 clips | 34/39 | 0/8 | 0/5 |
+| 同上，应用整库校准 | 33/39 | 0/8 | 0/5 |
+| 基线 WeSpeaker / WeSpeaker | 21/35 | 1/7 | 2/5 |
+| WeSpeaker / WeSpeaker，最终 clips | 30/35 | 0/7 | 1/5 |
+
+同一分轨模型的 24 份项目在基线和新实现之间，所有输出 WAV 按内容哈希比对均相同。两种分轨模型各有 6/24 段人数正确。比较同一行组可以检验命名对固定波形的影响。参考 pyannote 在有效说话帧上取声纹的做法，本轮还试验了只保留相对其他轨高 6 dB 的片段。在固定的 52 条 ERes2Net 分轨上，WeSpeaker 正确命名从使用全部 clips 的 34/39 降至 32/39，因此采用全部有效 clips。[pyannote 的有效帧与重叠处理](https://github.com/pyannote/pyannote-audio/blob/develop/src/pyannote/audio/pipelines/speaker_diarization.py)
+
 ### 声纹注册及开放集归属回归（2026-12-18）
 
 对照为远端 `main` 的 `d98717d`。两个版本分别用 ERes2Net-Base、默认门控和阈值建立新库。取 AISHELL 中文子集 S0002–S0021，前 12 人各用 `04.wav` 和 `05.wav` 注册，每人另取 `00.wav` 和 `01.wav` 做查询。0 dB 使用同一批语句的加噪版本。

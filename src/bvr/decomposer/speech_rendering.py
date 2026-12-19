@@ -149,6 +149,8 @@ class SpeechRenderingMixin(_DecomposerContext):
             # Candidate analysis always extracts a voiceprint for consistency,
             # duplicate suppression, and optional gallery identity mapping.
             models.append(self.config.voiceprint_model)
+            if candidate.identity_model is not None:
+                models.append(candidate.identity_model)
             rendered.append(
                 _RenderedTrack(
                     track_id=track_id,

@@ -112,6 +112,23 @@ def test_long_sample_cannot_hide_another_speaker_on_replace(engine):
     )
 
 
+def test_gallery_cutoff_reaches_verify_identify_and_regional_decisions(engine):
+    # A third enrollment profile close to Alice sets a high cohort cutoff.
+    engine.gallery.upsert_profile("similar", np.array([0.96, -0.28]))
+    query = (tone(0.9, np.sqrt(1 - 0.9**2), 4), 16000)
+    assert engine.verify("alice", query).verified
+    assert engine.identify(query).speaker_id == "alice"
+    report = engine.gallery.calibrate_threshold(minimum=0.525, target_far=0, apply=True)
+    check = engine.verify("alice", query)
+    assert not check.verified and check.threshold == report["threshold"]
+    identified = engine.identify(query)
+    assert identified.status is RecognitionStatus.UNKNOWN
+    assert all(row.speaker_id is None for row in identified.region_matches)
+    assert engine.verify("alice", query, threshold=0.8).verified
+    engine.gallery.set_threshold("alice", 0.8)
+    assert engine.identify(query).speaker_id == "alice"
+
+
 def test_cross_recording_threshold_is_independent_of_identification_cutoff(engine):
     sources = [(tone(1, 0, 4), 16000), (tone(0.4, 0.9165, 4), 16000)]
     engine.config = replace(engine.config, match_threshold=0.1)

@@ -19,6 +19,8 @@ from .helpers import (
 def test_known_identity_mapping_uses_selected_model_threshold() -> None:
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    engine._identity_config = engine._engine_config
+    engine._track_identity_embedding = lambda c: c.embedding
     engine._gallery = SimpleNamespace(
         search=lambda embedding, top_k=1: [
             {
@@ -225,6 +227,8 @@ def test_sepformer_route_remains_for_short_or_explicit_two_speaker_inputs(
 def test_known_identity_mapping_withholds_close_candidates() -> None:
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    engine._identity_config = engine._engine_config
+    engine._track_identity_embedding = lambda c: c.embedding
     engine._gallery = SimpleNamespace(
         search=lambda embedding, top_k=2: [
             {
@@ -298,6 +302,7 @@ def test_sepformer_tracks_are_reported_as_blind_separated_stems() -> None:
 def test_ambiguous_identity_is_visible_in_track_notes() -> None:
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig()
+    decomposer._identity_config = EngineConfig()
     candidate = _SpeechCandidate(
         audio=np.ones(1600, dtype=np.float32) * 0.1,
         clips=((0.0, 0.1, 0.9),),
@@ -317,6 +322,8 @@ def test_ambiguous_identity_is_visible_in_track_notes() -> None:
 def test_near_tied_tracks_claiming_one_profile_both_stay_anonymous() -> None:
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig()
+    engine._identity_config = engine._engine_config
+    engine._track_identity_embedding = lambda c: c.embedding
     engine._gallery = SimpleNamespace(
         search=lambda vector, top_k: [
             {

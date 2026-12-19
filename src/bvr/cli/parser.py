@@ -262,6 +262,16 @@ def build_parser() -> argparse.ArgumentParser:
     profile_list.add_argument("--json", action="store_true")
     _add_runtime_options(profile_list)
     profile_list.set_defaults(func=_cmd_profiles)
+    profile_calibrate = profiles_sub.add_parser(
+        "calibrate", help="用留一说话人试验校准整库阈值"
+    )
+    profile_calibrate.add_argument("--target-far", type=float, default=0.05)
+    action = profile_calibrate.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true", help="保存到当前声纹库")
+    action.add_argument("--reset", action="store_true", help="清除整库校准阈值")
+    profile_calibrate.add_argument("--json", action="store_true")
+    _add_runtime_options(profile_calibrate)
+    profile_calibrate.set_defaults(func=_cmd_profiles)
     profile_remove = profiles_sub.add_parser("remove")
     profile_remove.add_argument("speaker")
     profile_remove.add_argument("--json", action="store_true")

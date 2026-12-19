@@ -97,4 +97,7 @@ class ProjectMetadataMixin(_DecomposerContext):
                 3,
             ),
             "voiceprint_model": cfg.voiceprint_model,
+            "gallery_model": self._identity_config.embedding_model
+            if self._gallery is not None
+            else None,
         }

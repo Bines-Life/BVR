@@ -5,8 +5,13 @@ import sqlite3
 import numpy as np
 import pytest
 
-from bvr.errors import ModelMismatchError, ProfileExistsError, ProfileNotFoundError
-from bvr.gallery import Gallery
+from bvr.errors import (
+    GalleryError,
+    ModelMismatchError,
+    ProfileExistsError,
+    ProfileNotFoundError,
+)
+from bvr.gallery import Gallery, match_cutoff
 
 
 def make_gallery(path) -> Gallery:
@@ -95,3 +100,40 @@ def test_cosine_search_handles_preexisting_unnormalized_profiles(tmp_path) -> No
     assert [row["score"] for row in ranked] == pytest.approx([1, 0.6])
     with pytest.raises(ValueError):
         gallery.upsert_profile("empty", np.zeros(3))
+
+
+def test_cohort_threshold_counts_speakers_ties_and_legacy_profiles(tmp_path) -> None:
+    gallery = make_gallery(tmp_path / "voices.sqlite3")
+    hard = np.array([0.8, 0.6, 0])
+    sample = {"embedding": hard, "quality_score": 0.9, "duration_seconds": 2}
+    gallery.upsert_profile("a", np.array([1.0, 0, 0]))
+    gallery.upsert_profile(
+        "b", np.array([0, 1.0, 0]), threshold=0.6, enrollments=[sample] * 8
+    )
+    gallery.upsert_profile("c", np.array([0, 0, 1.0]), enrollments=[sample])
+    report = gallery.calibrate_threshold(minimum=0.5, target_far=0.4)
+    assert report["cohort_speakers"] == 3 and report["cohort_false_accepts"] == 0
+    assert gallery.get_profile("a")["gallery_threshold"] is None
+    gallery.calibrate_threshold(minimum=0.5, target_far=0.4, apply=True)
+    rows = gallery.search(hard)
+    assert rows[0]["score"] < match_cutoff(rows[0], 0.5) == report["threshold"]
+    assert match_cutoff(gallery.get_profile("b"), 0.5) == 0.6
+    assert match_cutoff(rows[0], 0.5, 0.4) == 0.4
+    reopened = make_gallery(gallery.path)
+    assert reopened.get_profile("a")["gallery_threshold"] == report["threshold"]
+    reopened.clear_calibrated_threshold()
+    assert gallery.get_profile("a")["gallery_threshold"] is None
+    assert gallery.get_profile("b")["threshold"] == 0.6
+
+
+def test_impossible_cohort_calibration_leaves_threshold_intact(tmp_path) -> None:
+    gallery = make_gallery(tmp_path / "voices.sqlite3")
+    target = np.array([1.0, 0, 0])
+    gallery.upsert_profile("a", target)
+    with pytest.raises(GalleryError, match="不同的说话人"):
+        gallery.calibrate_threshold(minimum=0.5)
+    gallery.upsert_profile("b", target)
+    gallery.calibrate_threshold(minimum=0.7, target_far=1, apply=True)
+    with pytest.raises(GalleryError, match="相同声纹"):
+        gallery.calibrate_threshold(minimum=0.5, apply=True)
+    assert gallery.get_profile("a")["gallery_threshold"] == 0.7

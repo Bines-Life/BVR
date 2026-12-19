@@ -101,6 +101,8 @@ def test_music_first_route_groups_alternating_turns_and_reconstructs_exactly(
     assert [len(candidate.clips) for candidate in candidates] == [2, 1, 1]
     # All final clusters clear one profile's threshold. Only its strongest
     # claimant gets the name; the anonymous stems and residual stay intact.
+    engine._identity_config = engine._engine_config
+    engine._identity_embedder = engine._embedder
     engine._gallery = SimpleNamespace(
         search=lambda embedding, top_k: [
             {

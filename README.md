@@ -126,6 +126,8 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 更完整的项目格式和能力边界见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
 `timeline.json` 的 `models` 会忠实记录由日志参考触发的轨道实际使用的 CAM++ 或 ERes2Net-Base，也会记录每条语音轨用于一致性、去重和可选身份映射的声纹模型；`metadata` 同步保存日志开关、聚类模型、`speaker_count_mode`、`max_speakers`、`min_speaker_eigengap`、阈值、边界扩展秒数、一致性/串音门控开关、累计剔除秒数和 `voiceprint_model`。音乐优先路由还会记录 `separation_route`、话轮数、声纹阈值、重叠残差比例和保守嵌入回退数。关闭日志时对应日志字段为 `null`。
+分轨时，`--voiceprint-model` 选择匿名轨分析模型。指定 `--gallery` 后，BVR 读取库内模型标识，按该模型提取最终音轨有效 clips 的声纹。例如，使用默认 ERes2Net 分轨时，可以直接挂载 WeSpeaker 英文声纹库。时间线中的 `metadata.gallery_model` 记录命名模型。离线环境缺少该模型时，仍输出匿名轨并记录原因。
+
 声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。多轨竞争同一姓名时，只有领先其他轨至少 `match_margin` 的唯一最高分轨能获得该姓名。所有匿名轨保留各自的波形和时间线。
 
 ### 基准评测
@@ -273,6 +275,16 @@ bvr identify question.wav --embedding-model campplus --legacy-raw-context
 bvr decompose input.wav --out project/ --voiceprint-model campplus --legacy-raw-context --gallery voices.sqlite3
 ```
 
+已有多人声纹库时，可以逐人留出，估计库外人被库内任意身份接收的阈值。命令默认只输出结果。下面以英文库为例。
+
+```bash
+bvr profiles calibrate --gallery voices.sqlite3 --embedding-model wespeaker_en_r34_lm --target-far 0.05
+bvr profiles calibrate --gallery voices.sqlite3 --embedding-model wespeaker_en_r34_lm --target-far 0.05 --apply
+bvr profiles calibrate --gallery voices.sqlite3 --embedding-model wespeaker_en_r34_lm --reset
+```
+
+每人的注册录音与其他人的档案比对，取最高异人分。每人贡献一个分数。结果给出样本人数、在建议阈值下被接受的人数及阈值。应用后，调用时指定的阈值、个人阈值、整库校准值、模型默认值依次生效。目标 FAR 描述这批库内留出试验；请用独立录音检查实际误接受和拒真率。添加或替换档案后可以重新校准。
+
 准备一个 CSV，列名为 `file_a,file_b,same`，`same` 可用 `true/false` 或 `1/0`。相对路径按 CSV 所在目录解析：
 
 ```csv
@@ -289,7 +301,7 @@ bvr calibrate pairs.csv --target-far 0.01
 bvr profiles threshold alice 0.57
 ```
 
-建议至少准备几十对同人和不同人样本，覆盖真实麦克风、距离、语速、环境噪声和常见背景音乐。`profiles threshold` 保存的是该说话人的阈值覆盖值；其他说话人仍使用全局默认值。
+建议至少准备几十对同人和不同人样本，覆盖真实麦克风、距离、语速、环境噪声和常见背景音乐。`profiles threshold` 保存的是该说话人的阈值覆盖值；其他说话人继承整库校准值或模型默认阈值。
 
 ## 输入与隐私
 

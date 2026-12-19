@@ -242,18 +242,68 @@ class PrototypeMixin(_DecomposerContext):
         )
         return similarity, rival_similarity, similarity - rival_similarity
 
+    def _track_identity_embedding(
+        self, candidate: _SpeechCandidate
+    ) -> np.ndarray | None:
+        """Use the audio that will actually be exported, in the gallery's space."""
+        cfg = self._identity_config
+        same_model = self._identity_embedder is self._embedder
+        if same_model and (
+            not cfg.use_full_context_embedding or cfg.legacy_raw_context
+        ):
+            return candidate.embedding
+        intervals = merge_intervals((s, e) for s, e, _ in candidate.clips)
+        pieces = []
+        for start, end in intervals:
+            first = max(0, round(start * self.sample_rate))
+            last = min(len(candidate.audio), round(end * self.sample_rate))
+            if last > first:
+                pieces.append(candidate.audio[first:last])
+        count = sum(len(piece) for piece in pieces)
+        if count < round(cfg.min_speech_seconds * self.sample_rate):
+            return candidate.embedding if same_model and count else None
+        if cfg.use_full_context_embedding and count <= round(
+            cfg.full_context_max_seconds * self.sample_rate
+        ):
+            speech = normalize_level(
+                np.concatenate(pieces),
+                target_rms_dbfs=cfg.target_rms_dbfs,
+                peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
+            )
+            return self._identity_embedder.embed(speech, self.sample_rate)
+        # Long recordings and window-only galleries retain the individual
+        # clip boundaries. Do not put two unrelated clip edges in one window.
+        windows = [
+            win
+            for piece in pieces
+            for win in extract_windows(self._identity_embedder, piece, cfg)
+        ]
+        return weighted_aggregate(
+            [win.embedding for win in windows], [win.weight for win in windows]
+        )
+
     def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> list[str]:
         if self._gallery is None:
             return []
         claims: dict[str, list[tuple[float, str, _SpeechCandidate]]] = {}
+        unavailable = 0
         for candidate in candidates:
             candidate.speaker_id = candidate.display_name = None
             candidate.identity_score = None
+            candidate.identity_model = None
             candidate.identity_ambiguous = False
             if not candidate.embedding.size:
                 continue
-            rows = self._gallery.search(candidate.embedding, top_k=2)
-            decision = decide_match(rows, self._engine_config)
+            try:
+                embedding = self._track_identity_embedding(candidate)
+            except (BvrError, RuntimeError, ValueError):
+                embedding = None
+            if embedding is None:
+                unavailable += 1
+                continue
+            rows = self._gallery.search(embedding, top_k=2)
+            candidate.identity_model = self._identity_config.embedding_model
+            decision = decide_match(rows, self._identity_config)
             if decision.status is RecognitionStatus.IDENTIFIED:
                 top = rows[0]
                 claims.setdefault(top["speaker_id"], []).append(
@@ -269,7 +319,7 @@ class PrototypeMixin(_DecomposerContext):
             score, name, best = matches[0]
             if len(matches) == 1 or (
                 score > matches[1][0]
-                and score - matches[1][0] >= self._engine_config.match_margin
+                and score - matches[1][0] >= self._identity_config.match_margin
             ):
                 best.speaker_id = speaker_id
                 best.display_name = name
@@ -278,4 +328,7 @@ class PrototypeMixin(_DecomposerContext):
             for _, _, candidate in matches:
                 candidate.identity_ambiguous = True
         ambiguous = sum(candidate.identity_ambiguous for candidate in candidates)
-        return [f"ambiguous_speaker_identities:{ambiguous}"] if ambiguous else []
+        warnings = [f"ambiguous_speaker_identities:{ambiguous}"] if ambiguous else []
+        if unavailable:
+            warnings.append(f"track_identity_embedding_unavailable:{unavailable}")
+        return warnings

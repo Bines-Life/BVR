@@ -48,11 +48,9 @@ class _DecomposerContext:
     _music: SpleeterSeparator | None
     _music_first_state: _MusicFirstState | None
     _gallery: Gallery | None
+    _identity_config: EngineConfig
+    _identity_embedder: CamPlusEmbedder
     _gallery_warning: str
-
-    @property
-    def _embedding_recipe_id(self) -> str:
-        raise NotImplementedError
 
     def __getattr__(self, name: str) -> Any:
         raise AttributeError(name)
