@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from itertools import combinations
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -312,6 +313,57 @@ def _next_voice(
     return owner, choices[owner][1]
 
 
+def _anonymous_tail(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    residual: np.ndarray,
+    native: list[_SpeechCandidate],
+    alternate: list[_SpeechCandidate],
+    mixture_level: float,
+) -> _SpeechCandidate | None:
+    """Verify one remaining voice against the two masks and the rendered stem."""
+    direction = residual / max(float(np.linalg.norm(residual)), 1e-12)
+    estimates = []
+    for group in (native, alternate):
+        if not group:
+            return None
+        corr = _matrix(group, voice=False) @ direction
+        best = int(np.argmax(corr))
+        if corr[best] < np.sqrt(0.5) or (
+            len(corr) > 1
+            and corr[best] - max(np.delete(corr, best))
+            < engine._engine_config.match_margin
+        ):
+            return None
+        estimates.append(group[best])
+    wave = _matrix(estimates, voice=False)
+    if wave[0] @ wave[1] < np.sqrt(0.5):
+        return None
+    audio = (estimates[0].audio + estimates[1].audio) * 0.5
+    track = _analyze_local_track(engine, audio, "sepformer:gallery_rate_recursive")
+    if track is None or np.linalg.norm(residual - track.audio) > 0.18 * mixture_level:
+        return None
+    cfg = engine._identity_config
+    vectors = []
+    impostor = -1.0
+    for probe in (*estimates, track):
+        vector = engine._track_identity_embedding(probe)
+        if vector is None or (
+            probe is not track and engine._stem_identity_views(probe) is None
+        ):
+            return None
+        ranked = profiles.search(vector, top_k=2)
+        if decide_match(ranked, cfg).status is RecognitionStatus.IDENTIFIED:
+            return None
+        impostor = max(impostor, ranked[0]["score"])
+        vectors.append(l2_normalize(vector))
+    same = min(float(a @ b) for a, b in combinations(vectors, 2))
+    if same < max(cfg.match_threshold, impostor + cfg.match_margin):
+        return None
+    track.origins += ("gallery:anonymous_remainder",)
+    return track
+
+
 def recover_rate_crowd(
     engine: _DecomposerContext,
     profiles: GallerySearchSnapshot,
@@ -327,12 +379,21 @@ def recover_rate_crowd(
     residual = speech
     remaining = mixture_level
     sources: dict[str, np.ndarray] = {}
+    tail = None
     while len(sources) < limit and remaining > 0.13 * mixture_level:
         if sources:
             native = rate_masks(engine, residual, band, alternate=False)
         alternate = rate_masks(engine, residual, band, alternate=True)
         chosen = _next_voice(engine, cohort, native, alternate, sources, mixture_level)
         if chosen is None:
+            if len(sources) >= initial and (
+                len(sources) == initial
+                or engine.config.num_speakers > 0
+                or remaining > 0.18 * mixture_level
+            ):
+                tail = _anonymous_tail(
+                    engine, profiles, residual, native, alternate, mixture_level
+                )
             break
         owner, estimate = chosen
         rest = residual - estimate
@@ -341,10 +402,11 @@ def recover_rate_crowd(
             break
         sources[owner] = estimate
         residual, remaining = rest, level
+    count = len(sources) + int(tail is not None)
     if (
-        len(sources) <= initial
-        or remaining > 0.18 * mixture_level
-        or (engine.config.num_speakers > 0 and len(sources) != limit)
+        count <= initial
+        or (tail is None and remaining > 0.18 * mixture_level)
+        or (engine.config.num_speakers > 0 and count != limit)
         or any(
             c.speaker_id is not None and c.speaker_id not in sources for c in previous
         )
@@ -360,13 +422,25 @@ def recover_rate_crowd(
             return None
         tracks.append(track)
         residual -= track.audio
+    owners: list[str | None] = list(sources)
+    if tail is not None:
+        views = engine._stem_identity_views(tail)
+        if views is None:
+            return None
+        same = views @ l2_normalize(tail.embedding)
+        rival = np.max(views @ _matrix(tracks, voice=True).T, axis=1)
+        cfg = engine._engine_config
+        if min(same) < cfg.match_threshold or min(same - rival) < cfg.match_margin:
+            return None
+        tracks.append(tail)
+        owners.append(None)
+        residual -= tail.audio
     engine._assign_known_identities(tracks, snapshot=profiles)
     if any(
-        track.speaker_id != name for track, name in zip(tracks, sources, strict=True)
+        track.speaker_id != name for track, name in zip(tracks, owners, strict=True)
     ):
         return None
     rendered = _matrix(tracks, voice=False)
-    owners = list(sources)
     for old in previous:
         if old.speaker_id is None:
             continue

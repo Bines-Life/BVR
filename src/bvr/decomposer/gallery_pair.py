@@ -142,7 +142,7 @@ def recover_short_gallery_tracks(
     try_crowd = (
         allow_dense
         and limit > separator.num_sources
-        and len(profiles) > separator.num_sources
+        and len(profiles) >= separator.num_sources
         and len(previous) <= separator.num_sources
     )
     if not (try_pair or try_crowd):

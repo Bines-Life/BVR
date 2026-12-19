@@ -513,6 +513,25 @@ def test_rate_recursion_removes_only_voices_confirmed_in_both_renders(
     assert recover_rate_crowd(engine, snap, mix, initial, [protected], band, 4) is None
     swapped = replace(tracks[0], speaker_id=tracks[1].speaker_id)
     assert recover_rate_crowd(engine, snap, mix, initial, [swapped], band, 4) is None
+    held = type(snap)(4, tuple((r, v) for r, v in snap.profiles if r["id"] != "d"))
+    engine._stem_identity_views = lambda c: np.stack([c.embedding, c.embedding])
+    # The c+d mask can claim c when d is absent. Retirement of this mixed
+    # channel leaves too few independently verified voices to accept a tail.
+    assert recover_rate_crowd(engine, held, mix, initial, [], band, 4) is None
+    open_mix = mix + refs[0]
+    open_masks = masks(engine, open_mix, band, alternate=False)
+    result = recover_rate_crowd(engine, held, open_mix, open_masks, [], band, 4)
+    assert result is not None
+    tracks, residual = result
+    anonymous = next(c for c in tracks if c.speaker_id is None)
+    assert {c.speaker_id for c in tracks} == {"a", "b", "c", None}
+    assert "gallery:anonymous_remainder" in anonymous.origins
+    assert np.corrcoef(anonymous.audio, refs[3])[0, 1] > 0.999
+    np.testing.assert_allclose(
+        sum(c.audio for c in tracks) + residual, open_mix, atol=1e-7
+    )
+    engine._stem_identity_views = lambda c: np.stack([c.embedding, np.eye(4)[0]])
+    assert recover_rate_crowd(engine, held, open_mix, open_masks, [], band, 4) is None
     monkeypatch.setattr(
         "bvr.decomposer.gallery_rate.rate_masks", lambda *a, **k: [track(mix, "failed")]
     )
