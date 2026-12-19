@@ -15,6 +15,7 @@ from ..timeline import (
 from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
+from .crowded_dialogue import ORIGIN as AUDITION_ORIGIN
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
@@ -157,6 +158,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "three voices checked in the original mixture and after removing one speaker"
                 )
+            elif AUDITION_ORIGIN in candidate.origins:
+                notes.append(
+                    "every pair followed the same two isolated voice cues on unheard speech in both directions"
+                )
             elif FOUR_ORIGIN in candidate.origins:
                 notes.append(
                     "four speech images verified after withholding each speaker in turn"
@@ -222,7 +227,9 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(
                     ("silero-vad", "audio-tagger", "pyannote-segmentation-3.0")
                 )
-            if FOUR_ORIGIN in candidate.origins:
+            if AUDITION_ORIGIN in candidate.origins:
+                models.append("convtasnet-libri2mix-16k")
+            if FOUR_ORIGIN in candidate.origins or AUDITION_ORIGIN in candidate.origins:
                 models.extend(
                     (
                         "silero-vad",

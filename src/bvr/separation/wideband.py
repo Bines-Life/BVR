@@ -1,4 +1,4 @@
-"""Lazy 16 kHz Libri3Mix witness, using the TorchAudio Conv-TasNet masking network."""
+"""Lazy 16 kHz LibriMix witnesses, using the TorchAudio Conv-TasNet masking network."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ from threading import RLock
 import numpy as np
 
 from ..errors import ModelError
-from ..models.manifest import CONVTASNET_LIBRI3MIX
+from ..models.manifest import CONVTASNET_LIBRI2MIX, CONVTASNET_LIBRI3MIX
 from ..models.sync import wideband_checkpoint
 
 
-def _load(checkpoint: Path):
+def _load(checkpoint: Path, sources: int = 3):
     import torch
     from torchaudio.models import ConvTasNet
 
-    net = ConvTasNet(num_sources=3, enc_kernel_size=32, msk_activate="relu")
+    net = ConvTasNet(num_sources=sources, enc_kernel_size=32, msk_activate="relu")
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
     # Same noncausal architecture. Only the parameter names and the encoder /
     # decoder padding differ from Asteroid's published training implementation.
@@ -47,7 +47,11 @@ def _load(checkpoint: Path):
 
 
 class WidebandSeparator:
-    def __init__(self, root: Path, download: bool):
+    def __init__(self, root: Path, download: bool, *, sources: int = 3):
+        if sources not in (2, 3):
+            raise ValueError("Expected a two- or three-speaker checkpoint")
+        self.sources = sources
+        self.asset = CONVTASNET_LIBRI2MIX if sources == 2 else CONVTASNET_LIBRI3MIX
         self.root = root
         self.download = download
         self._attempted = False
@@ -58,16 +62,18 @@ class WidebandSeparator:
     def available(self) -> bool:
         if self._attempted:
             return self._net is not None
-        return self.download or (self.root / CONVTASNET_LIBRI3MIX.filename).is_file()
+        return self.download or (self.root / self.asset.filename).is_file()
 
     def separate(self, audio: np.ndarray) -> np.ndarray | None:
         with self._lock:
             if not self._attempted:
                 self._attempted = True
                 try:
-                    path = wideband_checkpoint(self.root, download=self.download)
+                    path = wideband_checkpoint(
+                        self.root, download=self.download, asset=self.asset
+                    )
                     if path is not None:
-                        self._net = _load(path)
+                        self._net = _load(path, self.sources)
                 except (ImportError, OSError, RuntimeError, ValueError, ModelError):
                     return None
             if self._net is None:
@@ -88,6 +94,6 @@ class WidebandSeparator:
         # Training is scale invariant. Restore the actual input level without
         # assigning the reconstruction residual to any of the proposed speakers.
         gains, _, rank, _ = np.linalg.lstsq(raw.T.astype(float), audio, rcond=None)
-        if rank != 3 or not np.isfinite(gains).all():
+        if rank != self.sources or not np.isfinite(gains).all():
             return None
         return (raw * gains[:, None]).astype(np.float32)

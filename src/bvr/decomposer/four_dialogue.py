@@ -4,8 +4,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .context import _DecomposerContext
-from .four_activity import explains, supports_four
-from .recursive_four import affinity, four_images
+from .four_activity import explains, supports_activity
+from .recursive_four import affinity, recursive_images
 from .stereo_recovery import _restore_turn_edges
 from .sung_evidence import consistent_role
 from .types import _SpeechCandidate
@@ -31,7 +31,7 @@ def recover_four(
     ):
         return None
     guides = np.stack([c.audio for c in old])
-    signals = four_images(mix, guides, wide, engine._blind_separator, rate)
+    signals = recursive_images(mix, guides, wide, engine._blind_separator, rate)
     if signals is None or not explains(mix, signals, rate):
         return None
     corr = affinity(guides, signals)
@@ -49,7 +49,7 @@ def recover_four(
             return None
         result.append(c)
     actual = np.stack([c.audio for c in result])
-    if not explains(mix, actual, rate) or not supports_four(engine, mix, result):
+    if not explains(mix, actual, rate) or not supports_activity(engine, mix, result):
         return None
     engine._assign_known_identities(result)
     known = [c.speaker_id for c in result if c.speaker_id]

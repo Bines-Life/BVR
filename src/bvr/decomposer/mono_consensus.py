@@ -12,6 +12,7 @@ from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .contextual_dialogue import contextual_dialogue
+from .crowded_dialogue import crowded_dialogue
 from .direct_sources import source_proposals
 from .four_dialogue import recover_four
 from .fragment_groups import reassemble
@@ -139,7 +140,8 @@ def _recover_sources(
                     engine, x, accepted[0], old
                 ):
                     return accepted
-        return recover_four(engine, x, old)
+        four = recover_four(engine, x, old)
+        return four if four is not None else crowded_dialogue(engine, x, old)
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None
 

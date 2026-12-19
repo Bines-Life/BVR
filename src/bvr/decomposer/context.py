@@ -45,6 +45,7 @@ class _DecomposerContext:
     _diarizer: SherpaDiarizer | None
     _extractor: TargetSpeakerExtractor | None
     _blind_separator: SepFormerSeparator | None
+    _pair_separator: WidebandSeparator | None
     _wideband: WidebandSeparator | None
     _blind_separation_warning: str
     _music: SpleeterSeparator | None

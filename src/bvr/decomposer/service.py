@@ -221,6 +221,11 @@ class Decomposer(
             if self._blind_separator is not None
             else None
         )
+        self._pair_separator = (
+            WidebandSeparator(self.models.campplus.parent, cfg.auto_download, sources=2)
+            if self._wideband is not None
+            else None
+        )
         self._music = (
             SpleeterSeparator(
                 self.models.spleeter_vocals,

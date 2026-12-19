@@ -10,6 +10,7 @@ from .manifest import (
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
     CAMPPUS_MODEL,
+    CONVTASNET_LIBRI2MIX,
     CONVTASNET_LIBRI3MIX,
     ERES2NET_BASE_MODEL,
     GTCRN_MODEL,
@@ -28,6 +29,7 @@ from .manifest import (
     VOXLOCK_CHUNK_MODEL,
     VOXLOCK_ENROLL_MODEL,
     WESPEAKER_EN_R34_LM_MODEL,
+    ModelAsset,
     ModelPaths,
 )
 from .storage import (
@@ -75,7 +77,7 @@ def ensure_models(
             )
         )
     if include_wideband:
-        required.append(CONVTASNET_LIBRI3MIX)
+        required.extend((CONVTASNET_LIBRI3MIX, CONVTASNET_LIBRI2MIX))
     if include_denoiser:
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
@@ -122,6 +124,9 @@ def ensure_models(
             )
 
     return ModelPaths(
+        convtasnet_libri2mix_16k=(root / CONVTASNET_LIBRI2MIX.filename)
+        if include_wideband
+        else None,
         convtasnet_libri3mix_16k=(root / CONVTASNET_LIBRI3MIX.filename)
         if include_wideband
         else None,
@@ -161,9 +166,10 @@ def ensure_models(
     )
 
 
-def wideband_checkpoint(root: Path, *, download: bool) -> Path | None:
+def wideband_checkpoint(
+    root: Path, *, download: bool, asset: ModelAsset = CONVTASNET_LIBRI3MIX
+) -> Path | None:
     """Do not require new weights to process an input with an older offline cache."""
-    asset = CONVTASNET_LIBRI3MIX
     path = root / asset.filename
     if _matches(path, asset):
         return path

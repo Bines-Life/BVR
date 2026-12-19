@@ -1,8 +1,9 @@
-"""Test a four-source hypothesis using two independently trained three-output separators."""
+"""Test four or five sources by independently recovering all of their three-person subsets."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from itertools import combinations
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -33,11 +34,12 @@ def _exclusions(
     compare: Callable[[np.ndarray], np.ndarray],
     minimum: float,
 ) -> np.ndarray | None:
-    """Withhold each speaker in turn; each remaining speaker receives three estimates."""
+    """Re-estimate every triple from the original mixture minus its competitors."""
     rows: list[list[np.ndarray]] = [[] for _ in sources]
-    for i, source in enumerate(sources):
-        others = [k for k in range(4) if k != i]
-        raw = separate(x - source)
+    count = len(sources)
+    for excluded in combinations(range(count), count - 3):
+        others = [k for k in range(count) if k not in excluded]
+        raw = separate(x - sources[list(excluded)].sum(axis=0))
         if raw is None or raw.shape != (3, len(x)) or not np.isfinite(raw).all():
             return None
         corr = affinity(compare(sources[others]), compare(raw))
@@ -49,12 +51,14 @@ def _exclusions(
     return np.asarray(rows)
 
 
-def four_images(
+def recursive_images(
     x: np.ndarray,
     guides: np.ndarray,
     wide: WidebandSeparator,
     narrow: SepFormerSeparator,
     rate: int,
+    *,
+    count: int = 4,
 ) -> np.ndarray | None:
     sos = butter(5, 3300, fs=rate, output="sos")
 
@@ -64,26 +68,37 @@ def four_images(
     def independent(a: np.ndarray) -> np.ndarray | None:
         return _narrow(narrow, a)
 
-    primary = wide.separate(x)
-    witness = independent(x)
-    if primary is None or witness is None:
+    if count not in (4, 5):
         return None
-    old = low(guides)
-    # Start with a guide that both models independently find in the unmodified mix.
-    strength = np.minimum(
-        affinity(old, low(primary)).max(1), affinity(old, low(witness)).max(1)
-    )
-    if strength.max() < 0.85:
-        return None
-    anchor = guides[int(np.argmax(strength))]
-    rest = wide.separate(x - anchor)
+    remaining = x
+    seeds: list[np.ndarray] = []
+    for k in range(count - 3):
+        primary, witness = wide.separate(remaining), independent(remaining)
+        if primary is None or witness is None:
+            return None
+        pool = guides if not seeds else np.concatenate((guides, primary))
+        if seeds:
+            pool = pool[abs(affinity(pool, np.stack(seeds))).max(1) < 0.28]
+        if not len(pool):
+            return None
+        old = low(pool)
+        strength = np.minimum(
+            affinity(old, low(primary)).max(1), affinity(old, low(witness)).max(1)
+        )
+        if strength.max() < (0.80 if count == 5 and k == 0 else 0.85):
+            return None
+        anchor = pool[int(np.argmax(strength))]
+        seeds.append(anchor)
+        remaining = remaining - anchor
+    rest = wide.separate(remaining)
     if rest is None:
         return None
-    y = np.stack([anchor, *rest])
+    y = np.stack([*seeds, *rest])
     norm = np.linalg.norm
     # A silent spare slot or a badly matched residual is not another speaker.
     # Require progressively stronger waveform matches as the estimates settle.
-    for minimum in (0.50, 0.75, 0.88, 0.93):
+    minima = (0.50, 0.75, 0.88, 0.93) if count == 4 else (0.30, 0.55, 0.80, 0.85)
+    for minimum in minima:
         if np.min(norm(y, axis=1)) < 0.08 * norm(x):
             return None
         views = _exclusions(x, y, wide.separate, lambda a: a, minimum)
@@ -92,14 +107,16 @@ def four_images(
         y = np.median(views, axis=1)
 
     # The separate model never sees the proposed target in isolation. It must
-    # recover that target alongside two competitors under all three exclusions.
+    # recover that target alongside every combination of two competitors.
     views = _exclusions(x, y, independent, low, 0.90)
     if views is None:
         return None
     base = low(y)
-    for v in views.transpose(1, 0, 2):
-        if np.any(disputed_tiles(base, low(v), rate)):
-            return None
+    disputes = [disputed_tiles(base, low(v), rate) for v in views.transpose(1, 0, 2)]
+    # Six different triples contain each voice in the five-person hypothesis.
+    # Repeated disagreement on even one local tile vetoes it.
+    if np.any(np.sum(disputes, axis=0) > (1 if count == 5 else 0)):
+        return None
     # Use the independent median only in its measured band. All higher frequencies
     # come from the 16 kHz separator. Unaccounted energy remains in the background.
     return y + low(np.median(views, axis=1) - y)
