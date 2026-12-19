@@ -23,6 +23,7 @@ from .manifest import (
     SPLEETER_ACCOMPANIMENT_MODEL,
     SPLEETER_ARCHIVE,
     SPLEETER_VOCALS_MODEL,
+    TITANET_LARGE_MODEL,
     VOXLOCK_ARCHIVE,
     VOXLOCK_CHUNK_MODEL,
     VOXLOCK_ENROLL_MODEL,
@@ -49,6 +50,7 @@ def ensure_models(
     include_music_separation: bool = False,
     include_eres2net: bool = False,
     include_wespeaker_en: bool = False,
+    include_titanet: bool = False,
     download: bool = True,
 ) -> ModelPaths:
     """Verify local models and optionally download missing pinned assets."""
@@ -63,6 +65,8 @@ def ensure_models(
         required.append(ERES2NET_BASE_MODEL)
     if include_wespeaker_en:
         required.append(WESPEAKER_EN_R34_LM_MODEL)
+    if include_titanet:
+        required.append(TITANET_LARGE_MODEL)
     if include_blind_separation:
         required.extend(
             (
@@ -147,6 +151,9 @@ def ensure_models(
         else None,
         wespeaker_en_r34_lm=(root / WESPEAKER_EN_R34_LM_MODEL.filename)
         if include_wespeaker_en
+        else None,
+        titanet_large=(root / TITANET_LARGE_MODEL.filename)
+        if include_titanet
         else None,
         sepformer_libri3mix=(root / "sepformer_libri3mix")
         if include_blind_separation

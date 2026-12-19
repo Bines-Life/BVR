@@ -18,6 +18,7 @@ SPEAKER_MODEL_MATCH_THRESHOLDS = {
     "campplus": 0.50,
     "eres2net_base": 0.525,
     "wespeaker_en_r34_lm": 0.42,
+    "titanet_large": 0.40,
     "eres2net_wespeaker": (3 * 0.525 + 0.42) / 4,
 }
 

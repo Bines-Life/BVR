@@ -8,6 +8,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `eres2net_base_200k_zh-cn_16k.onnx` | 默认说话人嵌入/可选高质量日志嵌入 | [3D-Speaker ERes2Net-Base 200k](https://github.com/modelscope/3D-Speaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
 | `wespeaker_en_voxceleb_resnet34_LM.onnx` | 英文说话人嵌入与英文声纹验证 | [WeSpeaker](https://github.com/wenet-e2e/wespeaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
 | `silero_vad.onnx` | 神经语音活动检测 | [Silero VAD](https://github.com/snakers4/silero-vad)，经 [sherpa-onnx asr-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) 发布 | MIT |
+| `nemo_en_titanet_large.onnx` | 可选的 192 维说话人嵌入 | [NVIDIA TitaNet-Large](https://huggingface.co/nvidia/speakerverification_en_titanet_large)，由 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 转为 ONNX | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `gtcrn_simple.onnx` | 条件语音增强 | [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | MIT |
 | `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
 | `diarization/pyannote_segmentation_3_0.onnx` | 说话人日志分段 | [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)，经 [sherpa-onnx speaker-segmentation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) 发布 | MIT |
@@ -23,6 +24,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `eres2net_base_200k_zh-cn_16k.onnx` | 39,593,766 | `78d4730ad5a6dc1ed86914e2d76c796c6bfc6852f558dd1cbb9b16abd3c3f672` |
 | `wespeaker_en_voxceleb_resnet34_LM.onnx` | 26,530,589 | `ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b` |
 | `silero_vad.onnx` | 643,854 | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` |
+| `nemo_en_titanet_large.onnx` | 101,405,493 | `d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77` |
 | `gtcrn_simple.onnx` | 535,638 | `e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534` |
 | `audio_tagger/model.int8.onnx` | 27,038,066 | `69304b8a1b96bbe6b7d16c24079f0732c65faf3568a14cb82a8238c709afe76c` |
 | `audio_tagger/class_labels_indices.csv` | 14,675 | `cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429` |
@@ -52,6 +54,11 @@ AudioSet 标签输出是公开数据集的类别概率，不等同于声纹身�
 | `eres2net_wespeaker` | 可选的双模型声纹库 | 0.49875 | 同一段语音各推理一次，对 ERes2Net-Base 和 WeSpeaker ResNet34-LM 的单位向量分别乘以 √3 和 1，拼接并归一化。单次嵌入之间的余弦等于两模型余弦的 3:1 加权平均 |
 | `wespeaker_en_r34_lm` | 英文语音消息、英文会议、VoxCeleb 风格素材 | 0.42 | VoxCeleb 训练；Mini VoxCeleb1 300 trial 的 EER 为 0.67% |
 | `campplus` | 快速模式、兼容旧 CAM++ 声纹库 | 0.50 | 体积小、推理快；复杂噪声下精度低于默认模型 |
+| `titanet_large` | 英文朗读声纹与音轨命名 | 0.40 | NeMo 将原始余弦加一再除以二，验证阈值 0.70 对应 BVR 原始余弦 0.40。[NeMo 验证实现](https://github.com/NVIDIA/NeMo/blob/v2.2.1/nemo/collections/asr/models/label_models.py) |
+
+用 `bvr models download --titanet` 预下载权重，注册时选择 `--embedding-model titanet_large` 和独立的 `--gallery` 路径。分轨时传入该库，BVR 会按库内指纹加载命名模型。NVIDIA 将 LibriSpeech 列入训练语料，针对该语料的结果应与其他语料分开评估。[NVIDIA 训练数据说明](https://huggingface.co/nvidia/speakerverification_en_titanet_large#datasets)
+
+在 LibriSpeech 426、8238 的两段三人混音上，TitaNet 在各自全员注册和移除本人的四次导出中均通过波形和姓名验收。声纹模型的表现随录音域变化。在另一组 12 人的 VCTK 干声上，使用初始预设并逐一移除查询者，72 次查询中 TitaNet 误认 30 次，ERes2Net 与 WeSpeaker 融合库误认 4 次。
 
 模型不是自动语言检测器：调用方需按已知语言选择，或在目标数据上实测后固定配置。不同模型及嵌入配方使用不同 SQLite gallery 指纹，切换模型时应使用对应声纹库重新注册。WeSpeaker 英文模型目前只用于声纹验证、辨认和已注册说话人映射，不用于日志聚类；日志聚类继续使用 CAM++ 或 ERes2Net-Base。
 

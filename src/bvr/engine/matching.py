@@ -175,7 +175,8 @@ class _EngineMatchingMixin(_EngineState):
         # calibrated cutoffs retain their original score space.
         corroborate = (
             threshold is None
-            and self.config.embedding_model in ("eres2net_base", "eres2net_wespeaker")
+            and self.config.embedding_model
+            in ("eres2net_base", "eres2net_wespeaker", "titanet_large")
             and self.config.use_full_context_embedding
             and not self.config.legacy_raw_context
             and self.config.match_threshold

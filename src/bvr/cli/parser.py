@@ -44,6 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--no-denoiser", action="store_true")
     download.add_argument("--no-semantic", action="store_true")
     download.add_argument(
+        "--titanet", action="store_true", help="同时下载 NVIDIA TitaNet-Large 声纹模型"
+    )
+    download.add_argument(
         "--voiceprint-only",
         action="store_true",
         help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",

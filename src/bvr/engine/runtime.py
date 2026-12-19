@@ -53,6 +53,7 @@ class _EngineRuntimeMixin(_EngineState):
             include_semantic=include_semantic,
             include_eres2net="eres2net_base" in components,
             include_wespeaker_en="wespeaker_en_r34_lm" in components,
+            include_titanet="titanet_large" in components,
             download=self.config.auto_download,
         )
         self._segmenter = SileroSegmenter(self.model_paths.silero_vad, self.config)

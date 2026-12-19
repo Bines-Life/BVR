@@ -202,11 +202,18 @@ def test_real_dialogue_over_music_keeps_two_active_speech_tracks(tmp_path) -> No
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("model", ["wespeaker_en_r34_lm", "eres2net_wespeaker"])
+@pytest.mark.parametrize(
+    "model", ["wespeaker_en_r34_lm", "eres2net_wespeaker", "titanet_large"]
+)
 def test_gallery_naming_model_is_independent_of_separation(tmp_path, model) -> None:
     if os.environ.get("BVR_RUN_INTEGRATION") != "1":
         pytest.skip("set BVR_RUN_INTEGRATION=1 to run model integration tests")
     models = Path(os.environ["BVR_MODELS_DIR"])
+    if (
+        model == "titanet_large"
+        and not (models / "nemo_en_titanet_large.onnx").is_file()
+    ):
+        pytest.skip("optional TitaNet-Large weights are unavailable")
     sources = Path(os.environ["BVR_TEST_AUDIO_DIR"])
     first = sources / "speaker1_a_cn_16k.wav"
     query = sources / "speaker1_b_cn_16k.wav"

@@ -128,6 +128,7 @@ class Decomposer(
                 )
             ),
             include_wespeaker_en="wespeaker_en_r34_lm" in components,
+            include_titanet="titanet_large" in components,
             download=cfg.auto_download,
         )
         self._engine_config = EngineConfig(
@@ -269,6 +270,7 @@ class Decomposer(
                 include_semantic=False,
                 include_eres2net="eres2net_base" in components,
                 include_wespeaker_en="wespeaker_en_r34_lm" in components,
+                include_titanet="titanet_large" in components,
                 download=self.config.auto_download,
             )
             embedder, fingerprint = load_speaker_embedder(paths, config)

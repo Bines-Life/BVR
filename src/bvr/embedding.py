@@ -70,7 +70,7 @@ class EmbeddingWindow:
 
 
 class CamPlusEmbedder:
-    """sherpa-onnx speaker embedding extractor (CAM++, ERes2Net, or WeSpeaker)."""
+    """Unit-length speaker embeddings from a sherpa-onnx extractor."""
 
     def __init__(
         self,

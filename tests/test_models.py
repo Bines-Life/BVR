@@ -8,6 +8,7 @@ from bvr.models import (
     GTCRN_MODEL,
     MODEL_ASSETS,
     SILERO_VAD_MODEL,
+    TITANET_LARGE_MODEL,
     WESPEAKER_EN_R34_LM_MODEL,
     ensure_models,
     model_status,
@@ -18,6 +19,7 @@ def test_manifest_pins_checksums_and_sizes() -> None:
     assert {
         CAMPPUS_MODEL,
         SILERO_VAD_MODEL,
+        TITANET_LARGE_MODEL,
         GTCRN_MODEL,
         WESPEAKER_EN_R34_LM_MODEL,
     }.issubset(MODEL_ASSETS)
@@ -29,7 +31,7 @@ def test_manifest_pins_checksums_and_sizes() -> None:
 
 def test_status_reports_missing_models_without_network(tmp_path) -> None:
     rows = model_status(tmp_path)
-    assert len(rows) == 16
+    assert len(rows) == len(MODEL_ASSETS)
     assert all(not row["present"] and not row["valid"] for row in rows)
 
 
