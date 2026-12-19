@@ -8,6 +8,7 @@ from itertools import permutations
 import numpy as np
 
 from ..errors import BvrError
+from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .direct_sources import source_proposals
@@ -130,7 +131,8 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
                 if k != j
             ]
             if (
-                affinity[j, i] > 0.955
+                EDGE_ORIGIN not in c.origins
+                and affinity[j, i] > 0.955
                 and max(others, default=0) < 0.13
                 and _signal_residual_ratio(c.audio, g.audio) < 0.30
                 and g.speaker_id == c.speaker_id

@@ -6,9 +6,9 @@ from itertools import combinations
 
 import numpy as np
 
-from .activity_evidence import activity_window
+from .activity_evidence import activity_window, checked_edges
 from .context import _DecomposerContext
-from .shift_consensus import one_dominant_stream, separation_views, stable_groups
+from .shift_consensus import one_dominant_stream, separation_views, stable_observations
 from .speech_projection import project_speech
 from .stereo_recovery import _restore_turn_edges
 from .stereo_validation import _distinct_voices, _speech_excerpts
@@ -32,13 +32,15 @@ def independent_window(
     margin = engine.config.extraction_consistency_margin
     for count in range(min(3, engine.config.max_speakers), 0, -1):
         if count == 1:
-            options = [x[None, :]] if one_dominant_stream(views, x) else []
+            options = [[x[None, :]]] if one_dominant_stream(views, x) else []
         else:
-            options = stable_groups(views, x, count, engine.sample_rate)
-        for signals in options:
+            options = stable_observations(views, x, count, engine.sample_rate)
+        for observations in options:
+            signals = observations[0] if count == 1 else np.mean(observations, axis=0)
             candidates = []
             anchors = []
-            for z in project_speech(x, list(signals), engine.sample_rate):
+            sources = project_speech(x, list(signals), engine.sample_rate)
+            for z in sources:
                 c = engine._analyze_candidate(z, ORIGIN)
                 if c is None:
                     break
@@ -66,5 +68,5 @@ def independent_window(
                 extra = activity_window(engine, x, views, count + 1)
                 if extra is not None:
                     return extra
-            return candidates
+            return checked_edges(engine, x, sources, candidates, observations)
     return activity_window(engine, x, views, 2) if check_activity else None

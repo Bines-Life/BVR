@@ -50,6 +50,8 @@ def test_optional_overlap_check_cannot_erase_an_already_verified_pair(monkeypatc
     def unavailable(*args):
         raise ModelError("unavailable inference")
 
-    monkeypatch.setattr("bvr.decomposer.activity_evidence.stable_groups", unavailable)
+    monkeypatch.setattr(
+        "bvr.decomposer.activity_evidence.stable_observations", unavailable
+    )
     selected, _ = direct.direct_sources(engine, mix, [], 2)
     assert selected is pair

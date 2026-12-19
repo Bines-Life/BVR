@@ -8,9 +8,10 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..errors import BvrError
+from .activity_edges import propose_edges
 from .activity_identity import holds_identity, retained_voice_with_interjection
 from .context import _DecomposerContext
-from .shift_consensus import stable_groups
+from .shift_consensus import stable_observations
 from .speech_projection import project_speech
 from .stereo_recovery import _restore_turn_edges
 from .stereo_validation import _simultaneous
@@ -71,8 +72,9 @@ def _supported_candidates(
     if diarizer is None or not views or len(x) < 2 * rate:
         return None
     for count in range(min(3, engine.config.max_speakers), max(2, minimum) - 1, -1):
-        options = stable_groups(views, x, count, rate)
-        for images in options:
+        options = stable_observations(views, x, count, rate)
+        for observations in options:
+            images = np.mean(observations, axis=0)
             sources = project_speech(x, list(images), rate)
             pairs = list(combinations(range(count), 2))
             if not all(_simultaneous(sources[i], sources[j], rate) for i, j in pairs):
@@ -91,10 +93,25 @@ def _supported_candidates(
                 engine._assign_known_identities(candidates)
                 known = [c.speaker_id for c in candidates if c.speaker_id]
                 if len(known) == len(set(known)):
-                    return candidates
+                    return checked_edges(
+                        engine, x, sources, candidates, observations, guides
+                    )
         if options:
             break
     return None
+
+
+def checked_edges(engine, x, sources, candidates, observations, guides=None):
+    # An optional failed measurement must not discard the already verified group.
+    try:
+        repaired = propose_edges(engine, x, sources, candidates, observations)
+        if repaired and confirms_activity(
+            engine, x, [c.audio for c in repaired], repaired, guides
+        ):
+            return repaired
+    except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+        pass
+    return candidates
 
 
 def confirms_activity(engine, x, sources, candidates, guides=None) -> bool:

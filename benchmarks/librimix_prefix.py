@@ -25,6 +25,7 @@ _BATCHES = {
     "first": (0, 5, "librimix_sources.json"),
     "next": (5, 15, "librimix_next_sources.json"),
     "holdout": (15, 25, "librimix_holdout_sources.json"),
+    "26-35": (25, 35, "librimix_26_35_sources.json"),
 }
 
 
@@ -73,6 +74,7 @@ if __name__ == "__main__":
     p.add_argument("--fetch", action="store_true")
     p.add_argument("--models-dir", type=Path)
     batches = p.add_mutually_exclusive_group()
+    batches.add_argument("--batch", choices=tuple(_BATCHES), help="fixed recipe range")
     batches.add_argument(
         "--next-ten",
         action="store_const",

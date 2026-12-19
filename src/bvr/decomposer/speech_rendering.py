@@ -12,6 +12,7 @@ from ..timeline import (
     TimelineClip,
     TrackKind,
 )
+from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
@@ -131,6 +132,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "turn embedding unavailable; grouped conservatively to avoid extra speakers"
                 )
+            if EDGE_ORIGIN in candidate.origins:
+                notes.append("verified speech restored at a crop boundary")
             if VOCAL_BUS_ORIGIN in candidate.origins:
                 notes.append(
                     "speaker checked on the mixture and after subtracting the retained accompaniment"
@@ -198,7 +201,8 @@ class SpeechRenderingMixin(_DecomposerContext):
             ):
                 models.extend(("silero-vad", "audio-tagger"))
             if (
-                PHRASE_ORIGIN in candidate.origins
+                EDGE_ORIGIN in candidate.origins
+                or PHRASE_ORIGIN in candidate.origins
                 or RESIDUAL_ORIGIN in candidate.origins
                 or ACTIVITY_ORIGIN in candidate.origins
                 or FRAGMENT_ORIGIN in candidate.origins

@@ -73,6 +73,15 @@ def stable_groups(
     views: list[np.ndarray], x: np.ndarray, count: int, rate: int
 ) -> list[np.ndarray]:
     """Return aligned average images, best worst-source agreement first."""
+    return [
+        np.mean(group, axis=0) for group in stable_observations(views, x, count, rate)
+    ]
+
+
+def stable_observations(
+    views: list[np.ndarray], x: np.ndarray, count: int, rate: int
+) -> list[list[np.ndarray]]:
+    """Retain the individual aligned estimates for checking short events."""
     if len(views) < 2:
         return []
     norm = float(np.linalg.norm(x))
@@ -106,7 +115,7 @@ def stable_groups(
             matches.append(best)
             weakest = min(weakest, best_score)
         if len(matches) == len(views):
-            options.append((weakest, np.mean(matches, axis=0)))
+            options.append((weakest, matches))
     return [arr for _, arr in sorted(options, key=lambda item: -item[0])]
 
 
