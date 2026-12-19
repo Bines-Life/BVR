@@ -155,6 +155,26 @@ def _attribute_residual(
     return candidate
 
 
+def _window_layout(length: int, win: int) -> tuple[list[int], np.ndarray]:
+    hop = max(1, win // 2)
+    starts = list(range(0, length - win + 1, hop))
+    if starts[-1] + win < length:
+        starts.append(length - win)
+    taper = np.maximum(0.04, np.sin(np.pi * (np.arange(win) + 0.5) / win) ** 2).astype(
+        np.float32
+    )
+    return starts, taper
+
+
+def _fit_stems(
+    separator: SepFormerSeparator, chunk: np.ndarray, rcond: float
+) -> np.ndarray:
+    """Fit all channels jointly to the input's gain and polarity."""
+    raw = np.stack(separator.separate(chunk), axis=1)
+    gains, *_ = np.linalg.lstsq(raw.astype(np.float64), chunk, rcond=rcond)
+    return (raw * gains.astype(np.float32)).T
+
+
 def _local_pieces(
     engine: _DecomposerContext,
     separator: SepFormerSeparator,
@@ -162,13 +182,7 @@ def _local_pieces(
     mixture: np.ndarray,
     win: int,
 ) -> tuple[dict[str, list[tuple[int, np.ndarray]]], np.ndarray]:
-    hop = win // 2
-    starts = list(range(0, len(mixture) - win + 1, hop))
-    if starts[-1] + win < len(mixture):
-        starts.append(len(mixture) - win)
-    taper = np.maximum(0.04, np.sin(np.pi * (np.arange(win) + 0.5) / win) ** 2).astype(
-        np.float32
-    )
+    starts, taper = _window_layout(len(mixture), win)
     weights = np.zeros_like(mixture)
     pieces: dict[str, list[tuple[int, np.ndarray]]] = defaultdict(list)
     for start in starts:
@@ -177,10 +191,7 @@ def _local_pieces(
         chunk_norm = np.linalg.norm(chunk)
         if chunk_norm <= 1e-8:
             continue
-        raw = np.stack(separator.separate(chunk), axis=1)
-        gains, *_ = np.linalg.lstsq(raw.astype(np.float64), chunk, rcond=1e-5)
-        for channel, gain in zip(raw.T, gains, strict=True):
-            stem = channel * np.float32(gain)
+        for stem in _fit_stems(separator, chunk, rcond=1e-5):
             if np.linalg.norm(stem) < 0.045 * chunk_norm:
                 continue
             owner = _local_owner(engine, profiles, stem)
@@ -191,10 +202,10 @@ def _local_pieces(
 
 
 def _analyze_local_track(
-    engine: _DecomposerContext, audio: np.ndarray
+    engine: _DecomposerContext, audio: np.ndarray, origin: str = _ORIGIN
 ) -> _SpeechCandidate | None:
     rate = engine.sample_rate
-    candidate = engine._analyze_candidate(audio, _ORIGIN)
+    candidate = engine._analyze_candidate(audio, origin)
     if candidate is None:
         return None
     # A VAD boundary can cut a word in a locally identified mask. Retain
@@ -214,7 +225,10 @@ def _analyze_local_track(
 
 
 def recover_gallery_tracks(
-    engine: _DecomposerContext, mixture: np.ndarray, previous: list[_SpeechCandidate]
+    engine: _DecomposerContext,
+    mixture: np.ndarray,
+    previous: list[_SpeechCandidate],
+    profiles: GallerySearchSnapshot,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     gallery, separator = engine._gallery, engine._blind_separator
     rate = engine.sample_rate
@@ -232,7 +246,6 @@ def recover_gallery_tracks(
     ):
         return None
 
-    profiles = gallery.search_snapshot()
     if len(profiles) < 2 or len(profiles) + 1 <= len(previous):
         return None
 

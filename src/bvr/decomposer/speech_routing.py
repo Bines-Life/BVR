@@ -17,6 +17,7 @@ from .constants import (
 )
 from .context import _DecomposerContext
 from .gallery_guidance import recover_gallery_tracks
+from .gallery_overlap import recover_overlapping_tracks
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -35,9 +36,25 @@ class SpeechRoutingMixin(_DecomposerContext):
         previous, residual, warnings = self._extract_conventional_speech_tracks(
             mixture_scaled
         )
-        if self.config.gallery_guided:
+        if (
+            self.config.gallery_guided
+            and self._gallery is not None
+            and self._blind_separator is not None
+        ):
             try:
-                guided = recover_gallery_tracks(self, mixture_scaled, previous)
+                profiles = self._gallery.search_snapshot()
+                for recover in (recover_gallery_tracks, recover_overlapping_tracks):
+                    guided = recover(self, mixture_scaled, previous, profiles)
+                    if guided is None:
+                        continue
+                    previous, residual = guided
+                    # The conventional track diagnostics no longer apply.
+                    warnings = [
+                        w for w in warnings if w.partition(":")[0].endswith("_failed")
+                    ]
+                    ambiguous = sum(c.identity_ambiguous for c in previous)
+                    if ambiguous:
+                        warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
             except (
                 BvrError,
                 RuntimeError,
@@ -47,13 +64,6 @@ class SpeechRoutingMixin(_DecomposerContext):
                 np.linalg.LinAlgError,
             ) as exc:
                 warnings.append(f"gallery_guidance_unavailable:{exc}")
-            else:
-                if guided is not None:
-                    # Track-specific diagnostics describe the replaced estimates.
-                    failures = [
-                        w for w in warnings if w.partition(":")[0].endswith("_failed")
-                    ]
-                    return guided[0], guided[1], failures
         return previous, residual, warnings
 
     def _extract_conventional_speech_tracks(

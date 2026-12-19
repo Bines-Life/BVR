@@ -27,6 +27,11 @@ def _engine(tmp_path, *, all_enrolled=True):
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(gallery_guided=True)
     engine._engine_config = engine._identity_config = EngineConfig()
+    engine._segmenter = SimpleNamespace(
+        segments=lambda audio, _: [
+            SimpleNamespace(start_sample=0, end_sample=len(audio))
+        ]
+    )
     embedder = _ThreeBandEmbedder()
     engine._embedder = engine._identity_embedder = embedder
     gallery = Gallery(
@@ -151,3 +156,91 @@ def test_short_residual_only_rejoins_an_independently_confirmed_track(tmp_path):
         _attribute_residual(engine, profiles, short, {"a": anchor, "b": rival}) is short
     )
     assert short.speaker_id == "a"
+
+
+def test_recursive_attribution_finds_four_overlapping_voices_and_protects_prior_tracks(
+    tmp_path,
+):
+    engine = _engine(tmp_path)
+    rate = engine.sample_rate
+    frequencies = np.array([220, 440, 660, 880])
+    names = ("a", "b", "c", "d")
+    refs = [_tone(f, 0.1, 2.5) for f in frequencies]
+
+    def embed(chunk, sample_rate=16000):
+        spec = np.abs(np.fft.rfft(chunk * np.hanning(len(chunk))))
+        scores = spec[np.round(frequencies * len(chunk) / sample_rate).astype(int)]
+        return (scores / max(1e-12, np.linalg.norm(scores))).astype(np.float32)
+
+    # Three channels can expose two individual voices plus a composite. The
+    # third channel's voices split only after another pass on the residual.
+    def separate(chunk):
+        spec = np.fft.rfft(chunk)
+        bins = np.round(frequencies * len(chunk) / rate).astype(int)
+        a, b = bins[np.argsort(np.abs(spec[bins]))[-2:]]
+        left, right = np.zeros_like(spec), np.zeros_like(spec)
+        left[a], right[b] = spec[a], spec[b]
+        return [
+            np.fft.irfft(y, n=len(chunk)).astype(np.float32) * gain
+            for y, gain in zip((left, right, spec - left - right), (-1, 2, 0.5))
+        ]
+
+    model = SimpleNamespace(embed=embed)
+    engine._embedder = engine._identity_embedder = model
+    engine._gallery = Gallery(
+        tmp_path / "four.sqlite", model_id="tones", model_sha256="test", embedding_dim=4
+    )
+    for name, vector in zip(names, np.eye(4), strict=True):
+        engine._gallery.upsert_profile(name, vector)
+    engine._blind_separator = SimpleNamespace(separate=separate, num_sources=3)
+    engine._embed_track = lambda y, _: embed(y)
+    engine._analyze_candidate = lambda y, origin: _candidate(y, origin, model)
+    prior = [_candidate(refs[0], "prior", model)]
+    engine._extract_conventional_speech_tracks = lambda mix: (
+        prior,
+        mix - prior[0].audio,
+        [],
+    )
+    tracks, residual, warnings = engine._extract_speech_tracks(sum(refs))
+    assert warnings == []
+    assert {c.speaker_id for c in tracks} == set(names)
+    assert all("sepformer:gallery_recursive" in c.origins for c in tracks)
+    for track in tracks:
+        assert (
+            np.corrcoef(track.audio, refs[names.index(track.speaker_id)])[0, 1] > 0.99
+        )
+    np.testing.assert_allclose(
+        sum(c.audio for c in tracks) + residual, sum(refs), atol=1e-7
+    )
+    # A sparse scene must preserve the previous result. With a perfect
+    # four-speaker solution the equal-count alternative cannot improve it.
+    assert engine._extract_speech_tracks(refs[0] + refs[1])[0] is prior
+    prior[:] = [_candidate(ref, "prior", model) for ref in refs]
+    assert engine._extract_speech_tracks(sum(refs))[0] is prior
+
+
+def test_recursive_name_requires_support_from_the_separated_band(tmp_path):
+    from bvr.decomposer.gallery_overlap import _verify_claims
+
+    engine = _engine(tmp_path)
+    profiles = engine._gallery.search_snapshot()
+    tracks = {
+        name: _candidate(_tone(f, 0.1, 3), "test", engine._embedder)
+        for name, f in zip("abc", (220, 440, 660))
+    }
+    outsider = tracks["c"]
+    # The output high band suggests C, while the actual separator output
+    # has no unique winner. Test both paths through the real gallery lookup.
+    extract = engine._track_identity_embedding
+    engine._track_identity_embedding = lambda track: (
+        np.ones(3)
+        if track is not outsider and np.argmax(track.embedding) == 2
+        else extract(track)
+    )
+    assert _verify_claims(engine, profiles, tracks)
+    assert outsider.speaker_id is None and outsider.identity_ambiguous
+    assert [tracks[name].speaker_id for name in "ab"] == ["a", "b"]
+    engine._stem_identity_views = lambda _: None
+    assert not _verify_claims(engine, profiles, tracks)
+    engine._track_identity_embedding = lambda _: None
+    assert not _verify_claims(engine, profiles, tracks)

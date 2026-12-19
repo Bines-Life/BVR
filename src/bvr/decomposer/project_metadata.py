@@ -21,7 +21,11 @@ class ProjectMetadataMixin(_DecomposerContext):
         route = "conventional"
         if music_first is not None:
             route = f"music_first:{music_first.route}"
-        elif any("sepformer:gallery_guided" in c.origins for c in candidates):
+        elif any(
+            origin.startswith("sepformer:gallery_")
+            for c in candidates
+            for origin in c.origins
+        ):
             route = "gallery_guided"
         return {
             "analysis_sample_rate": self.sample_rate,
@@ -99,6 +103,9 @@ class ProjectMetadataMixin(_DecomposerContext):
             ),
             "voiceprint_model": cfg.voiceprint_model,
             "gallery_guided_requested": cfg.gallery_guided,
+            "gallery_recursive_separation": any(
+                "sepformer:gallery_recursive" in c.origins for c in candidates
+            ),
             "gallery_model": self._identity_config.embedding_model
             if self._gallery is not None
             else None,
