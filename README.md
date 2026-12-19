@@ -142,6 +142,8 @@ BVR 用注册声纹把各时间窗里属于同一人的语音拼成一条轨。�
 
 不超过 8 秒的录音还可以用两个输入速率复核。BVR 分别对原速和 5/4 倍重采样的输入运行 SepFormer，恢复到原时轴后比较波形和声纹。同一位注册者被拆进两个通道时，另一速率的单条轨可以帮助合并这两部分。多人占满三个通道时，常规路径可以逐人扣除已确认的注册者，再把有独立波形和声纹证据的最后一人导出为匿名轨。实际采用的双人或递归估计分别记录 `sepformer:gallery_rate_pair` 和 `sepformer:gallery_rate_recursive`。额外的分离调用受 `--gallery-guided` 控制。[相似声线与四五人实测](docs/EVALUATION.md#用两种输入速率复核声纹归属)
 
+当已有音轨只覆盖了两人中的一部分时，BVR 还可以从混音减去两次分离都支持的一条人声，再对余音提取声纹。同一姓名在两次估计中都需优先匹配同一条轨。通过复核的轨会记录 `sepformer:gallery_complement`。[双人补轨实测](docs/EVALUATION.md#用已确认的人声恢复另一条轨)
+
 ### 基准评测
 
 安装可选评测指标依赖：
@@ -191,6 +193,8 @@ bvr enroll alice samples/alice_01.wav samples/alice_02.wav samples/alice_03.wav 
 ```bash
 bvr identify question.wav --top-k 5
 ```
+
+使用默认 ERes2Net-Base 声纹库时，至少三人且录音估计信噪比达到 15 dB，`identify` 会再检查候选人在减去库内声纹均值后能否与其他人区分开。证据不足时返回 `ambiguous`，原始候选分数仍可在结果中查看。调用时指定阈值、设置个人或整库阈值、采用非默认模型阈值时，使用对应的原始余弦判定。[开放集逐句实测](docs/EVALUATION.md#干声查询中的库外误认)
 
 英文声纹场景可显式选择在 VoxCeleb 上训练的 WeSpeaker ResNet34-LM；模型与阈值会随 `--embedding-model` 切换，声纹库不能跨模型复用：
 
