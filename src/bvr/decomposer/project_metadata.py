@@ -106,6 +106,9 @@ class ProjectMetadataMixin(_DecomposerContext):
             "gallery_recursive_separation": any(
                 "sepformer:gallery_recursive" in c.origins for c in candidates
             ),
+            "gallery_local_reference": any(
+                "gallery:local_reference" in c.origins for c in candidates
+            ),
             "gallery_model": self._identity_config.embedding_model
             if self._gallery is not None
             else None,

@@ -158,8 +158,10 @@ def test_short_residual_only_rejoins_an_independently_confirmed_track(tmp_path):
     assert short.speaker_id == "a"
 
 
+@pytest.mark.parametrize("with_outsider", [False, True])
 def test_recursive_attribution_finds_four_overlapping_voices_and_protects_prior_tracks(
     tmp_path,
+    with_outsider,
 ):
     engine = _engine(tmp_path)
     rate = engine.sample_rate
@@ -191,23 +193,35 @@ def test_recursive_attribution_finds_four_overlapping_voices_and_protects_prior_
         tmp_path / "four.sqlite", model_id="tones", model_sha256="test", embedding_dim=4
     )
     for name, vector in zip(names, np.eye(4), strict=True):
-        engine._gallery.upsert_profile(name, vector)
+        if not with_outsider or name != "d":
+            engine._gallery.upsert_profile(name, vector)
     engine._blind_separator = SimpleNamespace(separate=separate, num_sources=3)
     engine._embed_track = lambda y, _: embed(y)
     engine._analyze_candidate = lambda y, origin: _candidate(y, origin, model)
     prior = [_candidate(refs[0], "prior", model)]
+    if with_outsider:
+        # The unregistered source is too loud to leave as an unmodelled
+        # residual. Its previous track carries enough speech for two probes.
+        prior.append(_candidate(refs[3], "prior", model))
+        engine._assign_known_identities(prior)
     engine._extract_conventional_speech_tracks = lambda mix: (
         prior,
-        mix - prior[0].audio,
+        mix - sum(c.audio for c in prior),
         [],
     )
     tracks, residual, warnings = engine._extract_speech_tracks(sum(refs))
     assert warnings == []
-    assert {c.speaker_id for c in tracks} == set(names)
+    expected = {"a", "b", "c", None if with_outsider else "d"}
+    assert {c.speaker_id for c in tracks} == expected
+    if with_outsider:
+        local = next(c for c in tracks if c.speaker_id is None)
+        assert "gallery:local_reference" in local.origins
+        assert len(engine._gallery.list_profiles()) == 3
     assert all("sepformer:gallery_recursive" in c.origins for c in tracks)
     for track in tracks:
         assert (
-            np.corrcoef(track.audio, refs[names.index(track.speaker_id)])[0, 1] > 0.99
+            np.corrcoef(track.audio, refs[names.index(track.speaker_id or "d")])[0, 1]
+            > 0.99
         )
     np.testing.assert_allclose(
         sum(c.audio for c in tracks) + residual, sum(refs), atol=1e-7
@@ -244,3 +258,31 @@ def test_recursive_name_requires_support_from_the_separated_band(tmp_path):
     assert not _verify_claims(engine, profiles, tracks)
     engine._track_identity_embedding = lambda _: None
     assert not _verify_claims(engine, profiles, tracks)
+
+
+def test_local_voice_requires_matching_waveform_and_a_margin_over_the_gallery(tmp_path):
+    from bvr.decomposer.gallery_overlap import _confirm_local_track, _local_reference
+
+    engine = _engine(tmp_path, all_enrolled=False)
+    named = {
+        name: _candidate(_tone(f, 0.1, 2), "test", engine._embedder)
+        for name, f in (("a", 220), ("b", 440))
+    }
+    old = _candidate(_tone(660, 0.1, 2), "test", engine._embedder)
+    engine._assign_known_identities([*named.values(), old])
+    anchor = _local_reference(engine, [*named.values(), old])
+    assert anchor is not None
+    gallery = engine._gallery.search_snapshot()
+    # Same embedding, unrelated phase: an enrolled-voice mixup cannot
+    # masquerade as support from the earlier waveform.
+    different = np.sin(2 * np.pi * 660 * np.arange(len(old.audio)) / 16000).astype(
+        np.float32
+    )
+    track = _candidate(different, "test", engine._embedder)
+    assert not _confirm_local_track(engine, gallery, anchor, track, named)
+    clean = _candidate(old.audio.copy(), "test", engine._embedder)
+    assert _confirm_local_track(engine, gallery, anchor, clean, named)
+    engine._gallery.upsert_profile("lookalike", np.array([0.0, 0.1, 0.995]))
+    assert not _confirm_local_track(
+        engine, engine._gallery.search_snapshot(), anchor, clean, named
+    )

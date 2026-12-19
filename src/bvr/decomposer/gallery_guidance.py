@@ -8,6 +8,7 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from ..audio import normalize_level
+from ..embedding import l2_normalize
 from ..gallery import GallerySearchSnapshot, decide_match
 from ..separation import SepFormerSeparator
 from ..types import RecognitionStatus
@@ -19,7 +20,10 @@ _ORIGIN = "sepformer:gallery_guided"
 
 
 def _rank_audio(
-    engine: _DecomposerContext, gallery: GallerySearchSnapshot, audio: np.ndarray
+    engine: _DecomposerContext,
+    gallery: GallerySearchSnapshot,
+    audio: np.ndarray,
+    local_reference: np.ndarray | None = None,
 ) -> list[dict]:
     cfg = engine._identity_config
     piece = normalize_level(
@@ -28,7 +32,15 @@ def _rank_audio(
         peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
     )
     vector = engine._identity_embedder.embed(piece, engine.sample_rate)
-    return gallery.search(vector, top_k=2)
+    ranked = gallery.search(vector, top_k=2)
+    if local_reference is not None:
+        # A file-local speaker competes for the same mask and runner-up margin.
+        # None carries no enrolled identity outside this search.
+        score = float(local_reference @ l2_normalize(vector))
+        ranked.append({"speaker_id": None, "score": score})
+        ranked.sort(key=lambda row: row["score"], reverse=True)
+        return ranked[:2]
+    return ranked
 
 
 def _local_owner(
