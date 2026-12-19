@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 
 import numpy as np
@@ -28,6 +29,7 @@ from .constants import (
     _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_SECONDS,
 )
 from .context import _DecomposerContext
+from .gallery_pair import recover_gallery_pair
 from .music_first_activity import (
     _add_isolated_quiet_speech_activity,
     _classify_vocal_regions,
@@ -290,6 +292,51 @@ class MusicFirstMixin(_DecomposerContext):
             if getattr(self, "_gallery", None) is not None:
                 warnings.extend(self._assign_known_identities(candidates))
             candidates.sort(key=lambda item: item.start)
+        if (
+            cfg.gallery_guided
+            and candidates
+            and self._gallery is not None
+            and self._blind_separator is not None
+            and self._extractor is not None
+        ):
+            try:
+                pair = recover_gallery_pair(
+                    self,
+                    speech_vocal_scaled,
+                    candidates,
+                    self._gallery.search_snapshot(),
+                    allow_turn_merges=route == "turn_grouping",
+                )
+            except (
+                BvrError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                sqlite3.Error,
+                np.linalg.LinAlgError,
+            ) as exc:
+                pair = None
+                warnings.append(f"gallery_guidance_unavailable:{exc}")
+            if pair is not None:
+                candidates, _ = pair
+                for track in candidates:
+                    track.origins += ("spleeter:music_first_vocals",)
+                route = "gallery_pair"
+                overlap_residual_ratio = _signal_residual_ratio(
+                    speech_vocal_scaled, candidates[0].audio + candidates[1].audio
+                )
+                unresolved_overlap = (
+                    overlap_residual_ratio > _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
+                )
+                warnings = [
+                    w
+                    for w in warnings
+                    if w.startswith("unclassified_vocal_activity_seconds=")
+                    or w.partition(":")[0].endswith("_failed")
+                ]
+                if unresolved_overlap:
+                    warnings.append("possible_unresolved_speech_in_background")
+                conservative_embedding_fallbacks = 0
         residual = mixture_scaled.copy()
         for candidate in candidates:
             residual = residual - candidate.audio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import pairwise
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -64,7 +65,11 @@ def _local_owner(
 
 
 def _covers_existing(
-    previous: list[_SpeechCandidate], proposed: list[_SpeechCandidate], rate: int
+    previous: list[_SpeechCandidate],
+    proposed: list[_SpeechCandidate],
+    rate: int,
+    *,
+    align_to_clips: bool = False,
 ) -> bool:
     """Protect existing voices, including anonymous ones, at local mixture gains."""
     if not previous:
@@ -72,8 +77,19 @@ def _covers_existing(
     error = np.zeros(len(previous))
     energy = np.zeros(len(previous))
     hop = rate // 2
-    for start in range(0, len(previous[0].audio), hop):
-        span = slice(start, start + hop)
+    length = len(previous[0].audio)
+    edges = {*range(0, length, hop), length}
+    if align_to_clips:
+        # A turn slice switches to zero at its boundary even while the same
+        # speaker continues on the next slice. Fit each side independently.
+        edges.update(
+            max(0, min(length, round(t * rate)))
+            for c in previous
+            for start, end, _ in c.clips
+            for t in (start, end)
+        )
+    for start, end in pairwise(sorted(edges)):
+        span = slice(start, end)
         anchors = np.stack([c.audio[span] for c in proposed], axis=1).astype(np.float64)
         observed = np.stack([c.audio[span] for c in previous], axis=1).astype(
             np.float64

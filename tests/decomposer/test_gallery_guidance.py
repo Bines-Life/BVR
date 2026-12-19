@@ -11,6 +11,7 @@ from bvr.decomposer.gallery_guidance import (
     _covers_existing,
     _local_owner,
 )
+from bvr.decomposer.gallery_pair import recover_gallery_pair
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
 
@@ -25,6 +26,7 @@ def _candidate(audio, origin, embedder):
 
 def _engine(tmp_path, *, all_enrolled=True):
     engine = object.__new__(Decomposer)
+    engine._extractor = None
     engine.config = DecompositionConfig(gallery_guided=True)
     engine._engine_config = engine._identity_config = EngineConfig()
     engine._segmenter = SimpleNamespace(
@@ -73,6 +75,41 @@ def test_gallery_guidance_is_opt_in_and_requires_gallery():
     assert not args.gallery_guided and not DecompositionConfig().gallery_guided
     with pytest.raises(ValueError, match="--gallery"):
         Decomposer(DecompositionConfig(gallery_guided=True))
+
+
+def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
+    tmp_path,
+):
+    engine = _engine(tmp_path, all_enrolled=False)
+    first, second = [_tone(f, 0.1, 3.0) for f in (220, 660)]
+    speech = first + second
+    profiles = engine._gallery.search_snapshot()
+    engine._extractor = SimpleNamespace(extract=lambda _, ref: -2 * ref)
+    result = recover_gallery_pair(engine, speech, [], profiles)
+    assert result is not None
+    tracks, residual = result
+    assert {c.speaker_id for c in tracks} == {"a", None}
+    for track in tracks:
+        ref = first if track.speaker_id else second
+        assert np.corrcoef(track.audio, ref)[0, 1] > 0.99
+    np.testing.assert_allclose(
+        sum(c.audio for c in tracks) + residual, speech, atol=1e-7
+    )
+    engine._extractor = SimpleNamespace(extract=lambda mix, ref: mix - ref)
+    assert recover_gallery_pair(engine, speech, [], profiles) is None
+
+
+def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp_path):
+    engine = _engine(tmp_path)
+    voices = [
+        _candidate(_tone(f, 0.1, 2), "test", engine._embedder) for f in (220, 440)
+    ]
+    short = _candidate(voices[0].audio.copy(), "turn", engine._embedder)
+    short.audio[2400:] = 0
+    short.clips = ((0, 0.15, 1.0),)
+    assert not _covers_existing([short], voices, 16000)
+    assert _covers_existing([short], voices, 16000, align_to_clips=True)
+    assert not _covers_existing([short], voices[1:], 16000, align_to_clips=True)
 
 
 @pytest.mark.parametrize("all_enrolled", [True, False])

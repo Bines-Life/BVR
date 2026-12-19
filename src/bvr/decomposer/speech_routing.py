@@ -18,6 +18,7 @@ from .constants import (
 from .context import _DecomposerContext
 from .gallery_guidance import recover_gallery_tracks
 from .gallery_overlap import recover_overlapping_tracks
+from .gallery_pair import recover_gallery_pair
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -43,7 +44,11 @@ class SpeechRoutingMixin(_DecomposerContext):
         ):
             try:
                 profiles = self._gallery.search_snapshot()
-                for recover in (recover_gallery_tracks, recover_overlapping_tracks):
+                for recover in (
+                    recover_gallery_tracks,
+                    recover_overlapping_tracks,
+                    recover_gallery_pair,
+                ):
                     guided = recover(self, mixture_scaled, previous, profiles)
                     if guided is None:
                         continue
