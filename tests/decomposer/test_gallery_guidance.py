@@ -7,6 +7,7 @@ import pytest
 from bvr import Decomposer, DecompositionConfig
 from bvr.cli.parser import build_parser
 from bvr.config import EngineConfig
+from bvr.decomposer.gallery_anchor import recover_anchored_group
 from bvr.decomposer.gallery_complement import recover_gallery_complement
 from bvr.decomposer.gallery_guidance import (
     _attribute_residual,
@@ -15,7 +16,7 @@ from bvr.decomposer.gallery_guidance import (
     corroborate_local_names,
 )
 from bvr.decomposer.gallery_pair import recover_short_gallery_tracks
-from bvr.decomposer.gallery_rate import recover_rate_crowd, recover_rate_pair
+from bvr.decomposer.gallery_rate import PeelState, recover_rate_crowd, recover_rate_pair
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
 
@@ -184,6 +185,82 @@ def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp
     assert not _covers_existing([gated], voices, 16000)
     assert _covers_existing([gated], voices, 16000, gain_window_seconds=0.1)
     assert not _covers_existing([gated], voices[1:], 16000, gain_window_seconds=0.1)
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_remove_anonymous_anchor_before_matching_residual_group(
+    tmp_path, monkeypatch, earlier
+):
+    engine = _engine(tmp_path)
+    gallery = Gallery(
+        tmp_path / "group.sqlite", model_id="unit", model_sha256="test", embedding_dim=5
+    )
+    for name, prototype in zip("abcd", np.eye(5)):
+        gallery.upsert_profile(name, prototype)
+    snapshot = gallery.search_snapshot()
+    engine._track_identity_embedding = lambda track: track.embedding
+    waves = np.stack([_tone(hz, 0.08, 2) for hz in (200, 400, 600, 800, 1000)])
+
+    def track(audio, origin="test"):
+        embedding = np.abs(waves @ audio)
+        return _SpeechCandidate(
+            audio,
+            ((0.0, 2.0, 1.0),),
+            embedding / np.linalg.norm(embedding),
+            1.0,
+            (origin,),
+        )
+
+    a, b, c, d, anonymous = waves
+    left = a + b + c
+    original = [track(anonymous), track(a + b), track(c)]
+    state = PeelState(
+        left + anonymous, original, original[::-1], {"d": d} if earlier else {}
+    )
+    mixture = state.residual + d if earlier else state.residual
+    previous = [track(anonymous), track(b + c)]
+    calls = []
+
+    def masks(_engine, residual, band, *, alternate):
+        np.testing.assert_allclose(residual, left, atol=1e-7)
+        calls.append(alternate)
+        return [track(y) for y in ((b, c, a) if alternate else (a, b, c))]
+
+    monkeypatch.setattr("bvr.decomposer.gallery_anchor.rate_masks", masks)
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_anchor._analyze_local_track",
+        lambda _, y, origin: track(y, origin),
+    )
+    result = recover_anchored_group(
+        engine, snapshot, mixture, [state], previous, np.empty(0), 5
+    )
+    assert result is not None and calls == [False, True]
+    tracks, residual = result
+    assert {t.speaker_id for t in tracks} == (
+        {None, "a", "b", "c", "d"} if earlier else {None, "a", "b", "c"}
+    )
+    assert next(t for t in tracks if t.speaker_id is None).identity_ambiguous
+    np.testing.assert_allclose(residual, 0, atol=1e-7)
+    # A known name on a different pre-existing waveform cannot be displaced.
+    assert (
+        recover_anchored_group(
+            engine,
+            snapshot,
+            mixture,
+            [state],
+            [previous[0], replace(track(b), speaker_id="c")],
+            np.empty(0),
+            5,
+        )
+        is None
+    )
+    previous[0].speaker_id = "d"
+    assert (
+        recover_anchored_group(
+            engine, snapshot, mixture, [state], previous[:1], np.empty(0), 5
+        )
+        is None
+    )
 
 
 def test_assembled_name_competes_with_individual_enrollments(tmp_path):

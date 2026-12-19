@@ -10,6 +10,7 @@ from ..gallery import GallerySearchSnapshot, decide_match
 from ..types import RecognitionStatus
 from .constants import _WINDOWED_SEPARATION_WINDOW_SECONDS
 from .context import _DecomposerContext
+from .gallery_anchor import recover_anchored_group
 from .gallery_complement import recover_gallery_complement
 from .gallery_guidance import (
     _analyze_local_track,
@@ -17,6 +18,7 @@ from .gallery_guidance import (
     _covers_existing,
 )
 from .gallery_rate import (
+    PeelState,
     rate_masks,
     recover_rate_crowd,
     recover_rate_pair,
@@ -150,12 +152,26 @@ def recover_short_gallery_tracks(
         return None
     band = butter(4, (2200, 3650), fs=rate, btype="bandpass", output="sos")
     stems = rate_masks(engine, speech, band, alternate=False)
+    group_error = None
     if try_crowd and len(stems) == separator.num_sources:
+        states: list[PeelState] | None = (
+            [] if any(c.speaker_id is None for c in previous) else None
+        )
         crowd = recover_rate_crowd(
-            engine, profiles, speech, stems, previous, band, limit
+            engine, profiles, speech, stems, previous, band, limit, states=states
         )
         if crowd is not None:
             return crowd
+        if states:
+            try:
+                group = recover_anchored_group(
+                    engine, profiles, speech, states, previous, band, limit
+                )
+            except _MODEL_ERRORS as exc:
+                group_error = exc
+            else:
+                if group is not None:
+                    return group
     first = None
     if try_pair and len(stems) == 2:
         first = _recover_two_masks(
@@ -174,6 +190,8 @@ def recover_short_gallery_tracks(
         else:
             if completed is not None:
                 return completed
+    if first is None and group_error is not None:
+        raise group_error
     return first
 
 

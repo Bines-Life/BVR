@@ -343,6 +343,14 @@ def _anonymous_tail(
     return track
 
 
+@dataclass
+class PeelState:
+    residual: np.ndarray
+    native: list[_SpeechCandidate]
+    alternate: list[_SpeechCandidate]
+    sources: dict[str, np.ndarray]
+
+
 def recover_rate_crowd(
     engine: _DecomposerContext,
     profiles: GallerySearchSnapshot,
@@ -351,6 +359,8 @@ def recover_rate_crowd(
     previous: list[_SpeechCandidate],
     band: np.ndarray,
     limit: int,
+    *,
+    states: list[PeelState] | None = None,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     initial = len(native)
     mixture_level = float(np.linalg.norm(speech))
@@ -362,6 +372,8 @@ def recover_rate_crowd(
         if sources:
             native = rate_masks(engine, residual, band, alternate=False)
         alternate = rate_masks(engine, residual, band, alternate=True)
+        if states is not None and len(native) >= 2 and len(alternate) >= 2:
+            states.append(PeelState(residual, native, alternate, sources.copy()))
         chosen = _next_voice(
             engine, profiles, native, alternate, sources, mixture_level
         )
