@@ -113,12 +113,12 @@ def test_disagreeing_local_identities_and_residual_halves_are_withheld(tmp_path)
     assert _local_owner(engine, gallery, switch) is None
     assert (
         _attribute_residual(
-            engine, gallery, _candidate(switch, "test", engine._embedder), []
+            engine, gallery, _candidate(switch, "test", engine._embedder), {}
         )
         is None
     )
     clean = _candidate(_tone(220, 0.1, 3.0), "test", engine._embedder)
-    assert _attribute_residual(engine, gallery, clean, []) is clean
+    assert _attribute_residual(engine, gallery, clean, {}) is clean
     assert clean.speaker_id == "a"
 
 
@@ -133,7 +133,21 @@ def test_near_tied_registered_voices_cannot_claim_a_mask_or_become_an_outsider(
     assert _local_owner(engine, profiles, audio) is None
     assert (
         _attribute_residual(
-            engine, profiles, _candidate(audio, "test", engine._embedder), [other]
+            engine, profiles, _candidate(audio, "test", engine._embedder), {"c": other}
         )
         is None
     )
+
+
+def test_short_residual_only_rejoins_an_independently_confirmed_track(tmp_path):
+    engine = _engine(tmp_path)
+    profiles = engine._gallery.search_snapshot()
+    short = _candidate(_tone(220, 0.1, 1.1), "test", engine._embedder)
+    anchor = _candidate(_tone(220, 0.1, 3.0), "test", engine._embedder)
+    rival = _candidate(_tone(440, 0.1, 3.0), "test", engine._embedder)
+    assert _attribute_residual(engine, profiles, short, {"b": rival}) is None
+    assert _attribute_residual(engine, profiles, short, {"a": rival}) is None
+    assert (
+        _attribute_residual(engine, profiles, short, {"a": anchor, "b": rival}) is short
+    )
+    assert short.speaker_id == "a"

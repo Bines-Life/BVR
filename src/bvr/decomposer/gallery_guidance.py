@@ -76,7 +76,7 @@ def _attribute_residual(
     engine: _DecomposerContext,
     gallery: GallerySearchSnapshot,
     candidate: _SpeechCandidate,
-    named: list[_SpeechCandidate],
+    named: dict[str | None, _SpeechCandidate],
 ) -> _SpeechCandidate | None:
     """Check if the remaining speech consistently belongs to one person."""
     rate, cfg = engine.sample_rate, engine._identity_config
@@ -87,7 +87,7 @@ def _attribute_residual(
         ]
     )
     minimum = round(cfg.min_speech_seconds * rate)
-    if len(speech) < 2 * minimum or len(speech) > round(
+    if len(speech) < minimum or len(speech) > round(
         cfg.full_context_max_seconds * rate
     ):
         return None
@@ -96,13 +96,40 @@ def _attribute_residual(
     if status is RecognitionStatus.AMBIGUOUS:
         return None
     owner = pooled[0]["speaker_id"] if status is RecognitionStatus.IDENTIFIED else None
+    if len(speech) < 2 * minimum:
+        # A short utterance cannot provide two independent probes. For a
+        # previously found owner, the assembled track provides the other one.
+        if owner is None or owner not in named:
+            return None
+        anchor = named[owner]
+        rival_embeddings = [
+            track.embedding for name, track in named.items() if name != owner
+        ]
+        similarity, _, margin = engine._target_match(
+            candidate.embedding, anchor.embedding, rival_embeddings
+        )
+        if similarity < engine._engine_config.match_threshold or (
+            margin is not None and margin < engine._engine_config.match_margin
+        ):
+            return None
+        anchor_vector = engine._track_identity_embedding(anchor)
+        if anchor_vector is None:
+            return None
+        ranked = gallery.search(anchor_vector, top_k=2)
+        if (
+            ranked[0]["speaker_id"] != owner
+            or decide_match(ranked, cfg).status is not RecognitionStatus.IDENTIFIED
+        ):
+            return None
+        candidate.speaker_id = owner
+        return candidate
     if owner is None:
         # Reuse the independent stem probes from blind recovery. Both must be
         # closer to one another than to any voice subtracted from the mixture.
         views = engine._stem_identity_views(candidate)
         if views is None or not named:
             return None
-        rivals = np.stack([track.embedding for track in named])
+        rivals = np.stack([track.embedding for track in named.values()])
         if (
             float(views[0] @ views[1])
             < float(np.max(views @ rivals.T)) + engine._engine_config.match_margin
@@ -235,9 +262,7 @@ def recover_gallery_tracks(
             resample_poly(rem, 2, 1)[: len(mixture)], _ORIGIN
         )
         if remainder is not None:
-            verified = _attribute_residual(
-                engine, profiles, remainder, list(tracks.values())
-            )
+            verified = _attribute_residual(engine, profiles, remainder, tracks)
             if verified is not None:
                 residual_id = verified.speaker_id
                 if residual_id in tracks:
