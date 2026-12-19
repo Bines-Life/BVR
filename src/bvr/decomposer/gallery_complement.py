@@ -10,6 +10,7 @@ from ..embedding import l2_normalize
 from ..gallery import GallerySearchSnapshot
 from .context import _DecomposerContext
 from .gallery_guidance import _analyze_local_track, _covers_existing
+from .gallery_pair_identity import match_complement_tracks
 from .gallery_rate import _matrix, _probe, rate_masks
 from .types import _SpeechCandidate
 
@@ -156,6 +157,7 @@ def recover_gallery_complement(
     alternate = None
     best = None
     best_rank = (0, -1.0)
+    unresolved = []
     for old in previous:
         pair = _remainder_pair(engine, speech, old, native)
         if pair is None:
@@ -165,25 +167,16 @@ def recover_gallery_complement(
             if len(alternate) < 2:
                 return None
         other = _remainder_pair(engine, speech, old, alternate)
-        if other is None or not _name_pair(engine, profiles, pair, other):
+        if other is None:
+            continue
+        if len(previous) == 2:
+            unresolved.append((pair, other))
+        if not _name_pair(engine, profiles, pair, other):
             continue
         if not _improves_assignment(engine, profiles, previous, old, pair):
             continue
-        residual = speech - pair[0].audio - pair[1].audio
-        if np.linalg.norm(residual) > 0.18 * np.linalg.norm(speech):
-            continue
-        # The old, gated fragment can change gain within a syllable. Check
-        # the same explained energy per track on its shorter time scale.
-        if not all(
-            _covers_existing(
-                [track],
-                pair,
-                engine.sample_rate,
-                align_to_clips=True,
-                gain_window_seconds=0.1 if track.crosstalk_gated_seconds else 0.5,
-            )
-            for track in previous
-        ):
+        residual = _checked_residual(engine, speech, previous, pair)
+        if residual is None:
             continue
         rank = (
             sum(c.speaker_id is not None for c in pair),
@@ -192,4 +185,37 @@ def recover_gallery_complement(
         if rank > best_rank:
             best_rank = rank
             best = sorted(pair, key=lambda c: c.start), residual
-    return best
+    if best is not None:
+        return best
+    for pair, other in unresolved:
+        matched = match_complement_tracks(engine, profiles, previous, pair, other)
+        if matched is not None:
+            residual = _checked_residual(engine, speech, previous, matched)
+            if residual is not None:
+                return sorted(matched, key=lambda c: c.start), residual
+    return None
+
+
+def _checked_residual(
+    engine: _DecomposerContext,
+    speech: np.ndarray,
+    previous: list[_SpeechCandidate],
+    pair: list[_SpeechCandidate],
+) -> np.ndarray | None:
+    residual = speech - pair[0].audio - pair[1].audio
+    if np.linalg.norm(residual) > 0.18 * np.linalg.norm(speech):
+        return None
+    # The old, gated fragment can change gain within a syllable. Check
+    # the same explained energy per track on its shorter time scale.
+    if not all(
+        _covers_existing(
+            [track],
+            pair,
+            engine.sample_rate,
+            align_to_clips=True,
+            gain_window_seconds=0.1 if track.crosstalk_gated_seconds else 0.5,
+        )
+        for track in previous
+    ):
+        return None
+    return residual

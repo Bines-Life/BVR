@@ -19,6 +19,7 @@ from bvr.decomposer.gallery_guidance import (
     corroborate_local_names,
 )
 from bvr.decomposer.gallery_pair import recover_short_gallery_tracks
+from bvr.decomposer.gallery_pair_identity import match_complement_tracks
 from bvr.decomposer.gallery_rate import PeelState, recover_rate_crowd, recover_rate_pair
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
@@ -352,6 +353,50 @@ def test_assembled_name_competes_with_individual_enrollments(tmp_path):
             engine, gallery.search_snapshot(include_enrollments=True), [source]
         )
         == 0
+    )
+
+
+def test_competing_name_can_be_reserved_only_by_an_independently_confirmed_peer(
+    tmp_path,
+):
+    engine = _engine(tmp_path)
+    engine._track_identity_embedding = lambda c: c.embedding
+    gallery = Gallery(
+        tmp_path / "pair.sqlite", model_id="unit", model_sha256="test", embedding_dim=5
+    )
+    for name, vector in zip("abc", np.eye(5)):
+        gallery.upsert_profile(name, vector)
+    snapshot = gallery.search_snapshot()
+
+    def track(hz, vector):
+        audio = _tone(hz, 0.1, 2.0)
+        embedding = np.asarray(vector, dtype=np.float32)
+        return _SpeechCandidate(
+            audio,
+            ((0.0, 2.0, 1.0),),
+            embedding / np.linalg.norm(embedding),
+            1.0,
+            ("test",),
+        )
+
+    a = track(220, [0.8, 0, 0, 0.6, 0])
+    b = track(440, [0, 0.82, 0, 0, 0.57])
+    contaminated = track(440, [0.64, 0.56, 0, 0, 0.52])
+    assert snapshot.search(contaminated.embedding, top_k=1)[0]["speaker_id"] == "a"
+    previous = [b, replace(a, speaker_id="a")]
+    for left, right in (([a, b], [a, contaminated]), ([a, contaminated], [a, b])):
+        result = match_complement_tracks(engine, snapshot, previous, left, right)
+        assert result is not None and [c.speaker_id for c in result] == ["a", "b"]
+        assert result[1].identity_score == pytest.approx(b.embedding[1])
+    assert b.speaker_id is None
+    impostor = track(440, [0.96, 0.14, 0, 0, 0.25])
+    assert (
+        match_complement_tracks(engine, snapshot, previous, [a, b], [a, impostor])
+        is None
+    )
+    assert (
+        match_complement_tracks(engine, snapshot, [a, a], [a, b], [a, contaminated])
+        is None
     )
 
 

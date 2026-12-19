@@ -123,6 +123,11 @@ class GallerySearchSnapshot:
         indices = {row["id"]: i for i, (row, _) in enumerate(self.profiles)}
         return prototypes, mean, centered, indices
 
+    def center_embeddings(self, unit_vectors: np.ndarray) -> np.ndarray:
+        """Center unit query vectors in this gallery and restore their unit length."""
+        delta = unit_vectors - self._centered_space[1]
+        return delta / np.maximum(np.linalg.norm(delta, axis=-1, keepdims=True), 1e-12)
+
     def supports_centered(
         self, embedding: np.ndarray, owner: str, threshold: float, margin: float
     ) -> bool:
