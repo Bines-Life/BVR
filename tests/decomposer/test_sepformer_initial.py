@@ -211,6 +211,76 @@ def test_sepformer_does_not_expand_single_speaker_estimate_without_strong_eviden
     assert len(candidates) == 1
 
 
+@pytest.mark.parametrize("same_voice,expected_count", [(False, 2), (True, 1)])
+def test_quieter_mask_requires_repeated_distinct_voice(same_voice, expected_count):
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig()
+    engine._engine_config = EngineConfig()
+    rate = engine.sample_rate = 16000
+    time = np.arange(3 * rate) / rate
+    first = np.sin(2 * np.pi * 220 * time).astype(np.float32)
+    second = (0.42 * np.sin(2 * np.pi * 440 * time)).astype(np.float32)
+    engine._blind_separator = SimpleNamespace(
+        separate=lambda _: (first, second, first * 0)
+    )
+
+    def embed(samples, sample_rate):
+        peak_hz = np.argmax(np.abs(np.fft.rfft(samples))) * sample_rate / len(samples)
+        # Both voices pass the ordinary same-speaker cutoff against one another.
+        return (
+            np.array([1.0, 0.0])
+            if same_voice or peak_hz < 300
+            else np.array([0.8, 0.6])
+        )
+
+    engine._embedder = SimpleNamespace(embed=embed)
+    engine._analyze_candidate = lambda audio, origin: _SpeechCandidate(
+        audio, ((0.0, 3.0, 1.0),), embed(audio, rate), 1.0, (origin,)
+    )
+    engine._gate_candidate_regions = lambda candidate, *_: candidate
+    residual, candidates, *_ = engine._separate_initial_speakers(
+        first + second, {}, set(), 1, 0
+    )
+    assert len(candidates) == expected_count
+    if not same_voice:
+        assert "sepformer:voiceprint_recovery" in candidates[1].origins
+        np.testing.assert_allclose(residual, 0, atol=1e-6)
+
+
+def test_unconfirmed_residual_is_searched_but_kept_in_background():
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig()
+    engine._engine_config = EngineConfig()
+    rate = engine.sample_rate = 16000
+    audio = np.linspace(-0.1, 0.1, rate, dtype=np.float32)
+    candidate = _SpeechCandidate(
+        audio, ((0, 1, 1.0),), np.array([0.0, 1.0]), 1.0, ("voxlock:blind_peel",)
+    )
+    seeds = [SimpleNamespace(embedding=np.array([1.0, 0.0])) for _ in range(3)]
+    state = SimpleNamespace(
+        residual=audio.copy(),
+        allow_voxlock_residual=True,
+        candidates=list(seeds),
+        frontend_candidates=seeds,
+        estimated_target=3,
+        prototypes={},
+        covered_clusters=set(),
+    )
+    engine._extractor = SimpleNamespace(extract=lambda *_args, **_kwargs: audio)
+    engine._analyze_candidate = lambda *_: candidate
+    engine._has_unresolved_speech = lambda _: True
+    engine._align_blind_candidate = lambda *_: (candidate, 0, True)
+    # One second of total speech cannot supply two disjoint 0.8 s views.
+    searched = []
+    engine._segmenter = SimpleNamespace(
+        segments=lambda samples, _: searched.append(samples) or []
+    )
+    engine._run_blind_peeling(state)
+    np.testing.assert_array_equal(searched[0], np.zeros_like(audio))
+    np.testing.assert_array_equal(state.residual, audio)
+    assert state.candidates == seeds and not state.covered_clusters
+
+
 def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(continuous_sepformer_stems=True)

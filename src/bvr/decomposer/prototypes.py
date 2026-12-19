@@ -242,6 +242,45 @@ class PrototypeMixin(_DecomposerContext):
         )
         return similarity, rival_similarity, similarity - rival_similarity
 
+    def _stem_identity_views(self, candidate: _SpeechCandidate) -> np.ndarray | None:
+        """Compare separate speech samples, independent of intervening silence."""
+        rate = self.sample_rate
+        spans = merge_intervals((start, end) for start, end, _ in candidate.clips)
+        pieces = [
+            candidate.audio[max(0, round(start * rate)) : max(0, round(end * rate))]
+            for start, end in spans
+        ]
+        count = min(3 * rate, sum(len(piece) for piece in pieces) // 2)
+        cfg = self._engine_config
+        if count < round(cfg.min_speech_seconds * rate):
+            return None
+        views = []
+        for tail in (False, True):
+            excerpt_parts = []
+            remaining = count
+            for piece in reversed(pieces) if tail else pieces:
+                take = min(remaining, len(piece))
+                excerpt_parts.append(
+                    piece[len(piece) - take :] if tail else piece[:take]
+                )
+                remaining -= take
+                if not remaining:
+                    break
+            excerpt = np.concatenate(excerpt_parts[::-1] if tail else excerpt_parts)
+            speech = normalize_level(
+                excerpt,
+                target_rms_dbfs=cfg.target_rms_dbfs,
+                peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
+            )
+            try:
+                views.append(l2_normalize(self._embedder.embed(speech, rate)))
+            except (BvrError, RuntimeError, ValueError):
+                return None
+        vectors = np.stack(views)
+        if float(vectors[0] @ vectors[1]) < cfg.match_threshold:
+            return None
+        return vectors
+
     def _track_identity_embedding(
         self, candidate: _SpeechCandidate
     ) -> np.ndarray | None:
@@ -254,14 +293,31 @@ class PrototypeMixin(_DecomposerContext):
             return candidate.embedding
         intervals = merge_intervals((s, e) for s, e, _ in candidate.clips)
         pieces = []
-        for start, end in intervals:
-            first = max(0, round(start * self.sample_rate))
-            last = min(len(candidate.audio), round(end * self.sample_rate))
-            if last > first:
-                pieces.append(candidate.audio[first:last])
+        if candidate.identity_needs_vad:
+            # Continuous estimates include silence and separation artifacts
+            # outside speech. Their rendering clip covers the whole project.
+            normalized = normalize_level(
+                candidate.audio,
+                target_rms_dbfs=cfg.target_rms_dbfs,
+                peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
+            )
+            for segment in self._segmenter.segments(normalized, self.sample_rate):
+                pieces.append(
+                    candidate.audio[segment.start_sample : segment.end_sample]
+                )
+        else:
+            for start, end in intervals:
+                first = max(0, round(start * self.sample_rate))
+                last = min(len(candidate.audio), round(end * self.sample_rate))
+                if last > first:
+                    pieces.append(candidate.audio[first:last])
         count = sum(len(piece) for piece in pieces)
         if count < round(cfg.min_speech_seconds * self.sample_rate):
-            return candidate.embedding if same_model and count else None
+            return (
+                candidate.embedding
+                if same_model and count and not candidate.identity_needs_vad
+                else None
+            )
         if cfg.use_full_context_embedding and count <= round(
             cfg.full_context_max_seconds * self.sample_rate
         ):

@@ -127,12 +127,16 @@ class SpeechRoutingMixin(_DecomposerContext):
                 )
                 state.crosstalk_fallbacks += frontend_fallbacks
                 state.frontend_candidates = list(state.candidates)
+                original_count = sum(
+                    "sepformer:voiceprint_recovery" not in candidate.origins
+                    for candidate in state.candidates
+                )
                 # A fixed three-source frontend that only needed one or two
                 # active streams, or whose delayed echo masks collapsed into
                 # one voice, has not provided evidence of another speaker.
                 state.allow_voxlock_residual = not frontend_echo_collapse and (
                     len(state.candidates) >= blind_separator.num_sources
-                    or state.target_count > len(state.candidates)
+                    or state.target_count > original_count
                 )
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
                 state.warnings.append(f"blind_speaker_separation_failed:{exc}")

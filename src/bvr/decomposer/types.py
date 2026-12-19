@@ -31,6 +31,7 @@ class _SpeechCandidate:
     cluster_silhouette: float | None = None
     window_diagnostics: tuple[str, ...] = ()
     identity_model: str | None = None
+    identity_needs_vad: bool = False
 
     @property
     def start(self) -> float:

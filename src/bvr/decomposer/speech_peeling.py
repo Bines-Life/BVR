@@ -5,11 +5,29 @@ from __future__ import annotations
 from ..audio import normalize_level, rms_dbfs
 from ..separation import DiarizationSegment
 from .context import _DecomposerContext
-from .types import _ConventionalState
+from .types import _ConventionalState, _SpeechCandidate
 
 
 class SpeechPeelingMixin(_DecomposerContext):
     """Extract remaining speakers from residuals and diarization anchors."""
+
+    def _residual_identity_supported(
+        self, state: _ConventionalState, candidate: _SpeechCandidate
+    ) -> bool:
+        seeds = state.frontend_candidates
+        if len(seeds) < 3:
+            return True
+        if not self._is_novel_residual_candidate(candidate.embedding, seeds):
+            return False
+        if (
+            self.config.num_speakers > 0
+            or state.estimated_target > len(seeds)
+            or not self.config.enforce_extraction_consistency
+        ):
+            return True
+        # Distortion in a residual can give one known voice a low cosine to
+        # every seed. Require a repeatable voice before creating an extra ID.
+        return self._stem_identity_views(candidate) is not None
 
     def _run_blind_peeling(self, state: _ConventionalState) -> None:
         cfg = self.config
@@ -20,6 +38,9 @@ class SpeechPeelingMixin(_DecomposerContext):
         ):
             return
         pool_limit = cfg.max_speakers + 2
+        # Search past rejected proposals while keeping their audio available
+        # to downstream extraction and to the rendered background.
+        search_residual = state.residual
         attempts = 0
         max_attempts = min(cfg.max_speakers + 2, 10)
         # Blind peeling proposes the dominant voice first. Match it to an
@@ -27,32 +48,29 @@ class SpeechPeelingMixin(_DecomposerContext):
         # it from the residual.
         while attempts < max_attempts and len(state.candidates) < pool_limit:
             attempts += 1
-            residual_level = rms_dbfs(state.residual)
+            residual_level = rms_dbfs(search_residual)
             if residual_level is None or residual_level < -48.0:
                 break
-            if not self._has_unresolved_speech(state.residual):
+            if not self._has_unresolved_speech(search_residual):
                 break
-            proposed = self._extractor.extract(state.residual, reference=None)
+            proposed = self._extractor.extract(search_residual, reference=None)
             candidate = self._analyze_candidate(proposed, "voxlock:blind_peel")
             if candidate is None:
                 break
             candidate, matched_cluster, gated_ok = self._align_blind_candidate(
                 candidate, state.prototypes
             )
-            if gated_ok is True and matched_cluster is not None:
-                state.covered_clusters.add(matched_cluster)
-            elif gated_ok is False:
+            if gated_ok is False:
                 state.crosstalk_fallbacks += 1
             # Subtract only accepted candidate speech. Removing the raw proposal
             # would erase regions gated as another speaker's leakage and block
             # discovery on the next pass.
-            state.residual = state.residual - candidate.audio
-            if len(
-                state.frontend_candidates
-            ) >= 3 and not self._is_novel_residual_candidate(
-                candidate.embedding, state.frontend_candidates
-            ):
+            search_residual = search_residual - candidate.audio
+            if not self._residual_identity_supported(state, candidate):
                 continue
+            if gated_ok is True and matched_cluster is not None:
+                state.covered_clusters.add(matched_cluster)
+            state.residual = state.residual - candidate.audio
             state.next_cluster_id = self._store_blind_candidate(
                 candidate,
                 state.candidates,
@@ -67,7 +85,7 @@ class SpeechPeelingMixin(_DecomposerContext):
         tried_anchors: set[int] = set()
         while attempts < max_attempts and len(state.candidates) < pool_limit:
             normalized_residual = normalize_level(
-                state.residual,
+                search_residual,
                 target_rms_dbfs=self._engine_config.target_rms_dbfs,
                 peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
             )
@@ -93,7 +111,7 @@ class SpeechPeelingMixin(_DecomposerContext):
             tried_anchors.add(anchor.start_sample)
             attempts += 1
             reference = self._build_reference(
-                state.residual,
+                search_residual,
                 [
                     DiarizationSegment(
                         start=anchor.start_sample / self.sample_rate,
@@ -104,24 +122,21 @@ class SpeechPeelingMixin(_DecomposerContext):
             )
             if reference is None:
                 continue
-            proposed = self._extractor.extract(state.residual, reference=reference)
+            proposed = self._extractor.extract(search_residual, reference=reference)
             candidate = self._analyze_candidate(proposed, "voxlock:residual_anchor")
             if candidate is None:
                 continue
             candidate, matched_cluster, gated_ok = self._align_blind_candidate(
                 candidate, state.prototypes
             )
+            if gated_ok is False:
+                state.crosstalk_fallbacks += 1
+            search_residual = search_residual - candidate.audio
+            if not self._residual_identity_supported(state, candidate):
+                continue
             if gated_ok is True and matched_cluster is not None:
                 state.covered_clusters.add(matched_cluster)
-            elif gated_ok is False:
-                state.crosstalk_fallbacks += 1
             state.residual = state.residual - candidate.audio
-            if len(
-                state.frontend_candidates
-            ) >= 3 and not self._is_novel_residual_candidate(
-                candidate.embedding, state.frontend_candidates
-            ):
-                continue
             state.next_cluster_id = self._store_blind_candidate(
                 candidate,
                 state.candidates,

@@ -125,6 +125,7 @@ class CandidateMixin(_DecomposerContext):
             embedding=weighted_aggregate(embeddings, weights),
             confidence=confidence,
             origins=tuple(dict.fromkeys((*first.origins, *second.origins))),
+            identity_needs_vad=first.identity_needs_vad or second.identity_needs_vad,
             speaker_id=first.speaker_id or second.speaker_id,
             display_name=first.display_name or second.display_name,
             identity_score=max(identity_scores) if identity_scores else None,
