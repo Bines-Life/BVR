@@ -11,7 +11,8 @@ from .audio_ops import _fade_regions, _frame_activity_intervals
 from .context import _DecomposerContext
 from .edge_prompts import supported_events
 from .residual_witness import explains_mixture
-from .sung_evidence import consistent_role, correlation
+from .role_context import speech_role
+from .sung_evidence import correlation
 from .types import _SpeechCandidate
 
 ORIGIN = "sepformer:verified_crop_repair"
@@ -62,6 +63,8 @@ def propose_edges(
     sources: list[np.ndarray],
     parts: list[_SpeechCandidate],
     views: list[np.ndarray],
+    *,
+    contextual: bool = False,
 ) -> list[_SpeechCandidate] | None:
     rate = engine.sample_rate
     n = len(mix)
@@ -145,7 +148,7 @@ def propose_edges(
     if (
         np.linalg.norm(rem) > 0.9 * np.linalg.norm(residual)
         or not explains_mixture(mix, final, rate)
-        or not all(consistent_role(engine, s, "speech") for s in final)
+        or not all(speech_role(engine, s, contextual=contextual) for s in final)
     ):
         return None
     return result

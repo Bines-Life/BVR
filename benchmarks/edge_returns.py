@@ -32,14 +32,15 @@ def first_return(refs, rate=16000):
     return None
 
 
-def cases(sources, fetch=False):
-    # Compare against the three people in the diagnosed Libri3Mix row 19.
-    scenes = list(recipes(sources, fetch, batch="26-35"))
+def cases(sources, fetch=False, *, batch="26-35", exclude=(3, 19)):
+    # Exclude everyone in the specified diagnosis recipe before choosing cuts.
+    scenes = list(recipes(sources, fetch, batch=batch))
     rows = {}
     for count in (2, 3):
         with (sources / f"libri{count}mix_test-clean.csv").open(newline="") as f:
             rows[count] = list(csv.DictReader(f))
-    excluded = {s.split("-")[0] for s in rows[3][18]["mixture_ID"].split("_")}
+    count, row = exclude
+    excluded = {s.split("-")[0] for s in rows[count][row - 1]["mixture_ID"].split("_")}
     for name, mix, refs in scenes:
         count = len(refs)
         if count == 1:
@@ -61,5 +62,17 @@ if __name__ == "__main__":
     p.add_argument("output", type=Path)
     p.add_argument("--models-dir", type=Path)
     p.add_argument("--fetch", action="store_true")
+    p.add_argument("--batch", choices=("26-35", "36-45"), default="26-35")
+    p.add_argument(
+        "--exclude",
+        choices=("3mix-19", "2mix-27"),
+        default="3mix-19",
+        help="exclude all readers from this diagnosis recipe",
+    )
     args = p.parse_args()
-    score_mixtures(cases(args.sources, args.fetch), args.output, args.models_dir)
+    count, number = map(int, args.exclude.split("mix-"))
+    score_mixtures(
+        cases(args.sources, args.fetch, batch=args.batch, exclude=(count, number)),
+        args.output,
+        args.models_dir,
+    )

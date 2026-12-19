@@ -11,6 +11,7 @@ from ..errors import BvrError
 from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
+from .contextual_dialogue import contextual_dialogue
 from .direct_sources import source_proposals
 from .fragment_groups import reassemble
 from .guide_coverage import accounted_speech
@@ -20,6 +21,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .residual_windows import contains_two_voices
+from .role_context import ORIGIN as CONTEXT_ORIGIN
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 
@@ -61,13 +63,16 @@ def recover_mono(
             )
         ):
             return None
-        if not consistent_role(engine, x, "speech"):
-            return None
         minimum = max(2, len(old)) if usual_retry else 2
-        for candidates, _ in source_proposals(
-            engine, x, old, minimum, allow_fragments=len(old) >= 3
-        ):
-            if candidates:
+        views = None
+        if consistent_role(engine, x, "speech"):
+            for candidates, observations in source_proposals(
+                engine, x, old, minimum, allow_fragments=len(old) >= 3
+            ):
+                if observations is not None:
+                    views = observations
+                if not candidates:
+                    continue
                 try:
                     accepted = _accept(
                         engine, x, old, candidates, old_ratio, usual_retry, norm
@@ -82,6 +87,10 @@ def recover_mono(
                     continue
                 if accepted is not None:
                     return accepted
+        if usual_retry:
+            candidates = contextual_dialogue(engine, x, old, views)
+            if candidates:
+                return _accept(engine, x, old, candidates, old_ratio, usual_retry, norm)
         return None
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None
@@ -131,7 +140,9 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
                 if k != j
             ]
             if (
-                EDGE_ORIGIN not in c.origins
+                # Keep the actual waveforms that jointly passed the contextual check.
+                CONTEXT_ORIGIN not in c.origins
+                and EDGE_ORIGIN not in c.origins
                 and affinity[j, i] > 0.955
                 and max(others, default=0) < 0.13
                 and _signal_residual_ratio(c.audio, g.audio) < 0.30

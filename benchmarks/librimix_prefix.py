@@ -26,6 +26,7 @@ _BATCHES = {
     "next": (5, 15, "librimix_next_sources.json"),
     "holdout": (15, 25, "librimix_holdout_sources.json"),
     "26-35": (25, 35, "librimix_26_35_sources.json"),
+    "36-45": (35, 45, "librimix_36_45_sources.json"),
 }
 
 
@@ -73,6 +74,9 @@ if __name__ == "__main__":
     p.add_argument("output", type=Path)
     p.add_argument("--fetch", action="store_true")
     p.add_argument("--models-dir", type=Path)
+    p.add_argument(
+        "--seconds", type=float, help="score a fixed prefix of each recipe in seconds"
+    )
     batches = p.add_mutually_exclusive_group()
     batches.add_argument("--batch", choices=tuple(_BATCHES), help="fixed recipe range")
     batches.add_argument(
@@ -91,8 +95,16 @@ if __name__ == "__main__":
     )
     p.set_defaults(batch="first")
     args = p.parse_args()
+    scenes = cases(args.sources, args.fetch, batch=args.batch)
+    if args.seconds is not None:
+        if not 0 < args.seconds < float("inf") or round(16000 * args.seconds) < 1:
+            p.error("--seconds must cover at least one sample")
+        stop = round(16000 * args.seconds)
+        scenes = (
+            (name, x[:stop], [v[:stop] for v in refs]) for name, x, refs in scenes
+        )
     score_mixtures(
-        cases(args.sources, args.fetch, batch=args.batch),
+        scenes,
         args.output,
         args.models_dir,
     )

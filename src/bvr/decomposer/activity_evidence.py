@@ -11,11 +11,12 @@ from ..errors import BvrError
 from .activity_edges import propose_edges
 from .activity_identity import holds_identity, retained_voice_with_interjection
 from .context import _DecomposerContext
+from .residual_witness import explains_mixture
+from .role_context import contextual_speech, speech_role
 from .shift_consensus import stable_observations
 from .speech_projection import project_speech
 from .stereo_recovery import _restore_turn_edges
 from .stereo_validation import _simultaneous
-from .sung_evidence import consistent_role
 from .types import _SpeechCandidate
 
 ORIGIN = "sepformer:activity_checked"
@@ -51,11 +52,13 @@ def activity_window(
     views: list[np.ndarray],
     minimum: int,
     guides: list[_SpeechCandidate] | None = None,
+    *,
+    contextual: bool = False,
 ) -> list[_SpeechCandidate] | None:
     # This verifier can run after another route has already found a usable
     # result. A local inference failure must not discard those earlier stems.
     try:
-        return _supported_candidates(engine, x, views, minimum, guides)
+        return _supported_candidates(engine, x, views, minimum, guides, contextual)
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None
 
@@ -66,6 +69,7 @@ def _supported_candidates(
     views: list[np.ndarray],
     minimum: int,
     guides: list[_SpeechCandidate] | None,
+    contextual: bool,
 ) -> list[_SpeechCandidate] | None:
     diarizer = getattr(engine, "_diarizer", None)
     rate = engine.sample_rate
@@ -82,7 +86,7 @@ def _supported_candidates(
             candidates = []
             for source in sources:
                 c = engine._analyze_candidate(source, ORIGIN)
-                if c is None or not consistent_role(engine, source, "speech"):
+                if c is None or not speech_role(engine, source, contextual=contextual):
                     break
                 candidates.append(
                     _restore_turn_edges(c, source, rate, engine.config.fade_ms)
@@ -92,19 +96,47 @@ def _supported_candidates(
             if confirms_activity(engine, x, sources, candidates, guides):
                 engine._assign_known_identities(candidates)
                 known = [c.speaker_id for c in candidates if c.speaker_id]
-                if len(known) == len(set(known)):
-                    return checked_edges(
-                        engine, x, sources, candidates, observations, guides
-                    )
+                if len(known) != len(set(known)):
+                    continue
+                result = checked_edges(
+                    engine,
+                    x,
+                    sources,
+                    candidates,
+                    observations,
+                    guides,
+                    contextual=contextual,
+                )
+                if contextual and not _rendered_group(
+                    engine, x, result, candidates, guides
+                ):
+                    continue
+                return result
         if options:
             break
     return None
 
 
-def checked_edges(engine, x, sources, candidates, observations, guides=None):
+def _rendered_group(engine, mix, result, original, guides):
+    signals = [c.audio for c in result]
+    if not explains_mixture(mix, np.stack(signals), engine.sample_rate):
+        return False
+    # A successful repair already checked roles and activity on the new WAVs.
+    # Without it the earlier votes concern the raw estimates, before VAD crops.
+    return result is not original or (
+        all(contextual_speech(engine, s) for s in signals)
+        and confirms_activity(engine, mix, signals, result, guides)
+    )
+
+
+def checked_edges(
+    engine, x, sources, candidates, observations, guides=None, *, contextual=False
+):
     # An optional failed measurement must not discard the already verified group.
     try:
-        repaired = propose_edges(engine, x, sources, candidates, observations)
+        repaired = propose_edges(
+            engine, x, sources, candidates, observations, contextual=contextual
+        )
         if repaired and confirms_activity(
             engine, x, [c.audio for c in repaired], repaired, guides
         ):

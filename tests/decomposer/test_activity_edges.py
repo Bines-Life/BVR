@@ -44,12 +44,12 @@ def test_failed_event_measurement_preserves_prior_audio_and_clip_bounds(monkeypa
 
     baseline = [SimpleNamespace(audio=x) for x in (1, 2)]
 
-    def unavailable(*_):
+    def unavailable(*_, **kwargs):
         raise ModelError("optional target extraction unavailable")
 
     monkeypatch.setattr(activity_evidence, "propose_edges", unavailable)
     assert activity_evidence.checked_edges(None, None, [], baseline, []) is baseline
     proposed = [SimpleNamespace(audio=x) for x in (3, 4)]
-    monkeypatch.setattr(activity_evidence, "propose_edges", lambda *_: proposed)
+    monkeypatch.setattr(activity_evidence, "propose_edges", lambda *_, **kw: proposed)
     monkeypatch.setattr(activity_evidence, "confirms_activity", lambda *_: False)
     assert activity_evidence.checked_edges(None, None, [], baseline, []) is baseline
