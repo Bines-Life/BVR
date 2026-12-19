@@ -177,6 +177,50 @@ def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp
     assert not _covers_existing([short], voices[1:], 16000, align_to_clips=True)
 
 
+def test_rejoin_a_split_registered_voice_only_if_a_second_render_confirms_it(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path, all_enrolled=False)
+    engine.config = DecompositionConfig(gallery_guided=True, num_speakers=2)
+    other, registered = [_tone(f, 0.1, 3.0) for f in (660, 220)]
+    first = registered.copy()
+    first[len(first) // 2 :] = 0
+
+    def candidate(audio):
+        return _candidate(audio, "native", engine._embedder)
+
+    survivor = candidate(other)
+    native = [candidate(first), survivor, candidate(registered - first)]
+    alternate = [candidate(registered), survivor]
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_pair.rate_masks", lambda *a, **k: native
+    )
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_rate.rate_masks", lambda *a, **k: alternate
+    )
+    profiles = engine._gallery.search_snapshot()
+
+    def recover(old):
+        return recover_short_gallery_tracks(engine, registered + other, [old], profiles)
+
+    result = recover(survivor)
+    assert result is not None
+    tracks, residual = result
+    assert {c.speaker_id for c in tracks} == {"a", None}
+    assert all("gallery:rejoined_voice" in c.origins for c in tracks)
+    assert (
+        np.corrcoef(next(c.audio for c in tracks if c.speaker_id), registered)[0, 1]
+        > 0.99
+    )
+    np.testing.assert_allclose(
+        sum(c.audio for c in tracks) + residual, registered + other, atol=1e-7
+    )
+    assert recover(replace(survivor, speaker_id="a")) is None
+    # At the second rate the two fragments stay on separate channels.
+    alternate[:] = native
+    assert recover(survivor) is None
+
+
 def test_brief_rival_with_two_similar_gallery_matches_can_keep_an_anonymous_track(
     tmp_path,
 ):

@@ -15,7 +15,12 @@ from .gallery_guidance import (
     _attribute_residual,
     _covers_existing,
 )
-from .gallery_rate import rate_masks, recover_rate_crowd, recover_rate_pair
+from .gallery_rate import (
+    rate_masks,
+    recover_rate_crowd,
+    recover_rate_pair,
+    recover_split_voice,
+)
 from .types import _SpeechCandidate
 
 _ORIGIN = "sepformer:gallery_pair"
@@ -145,9 +150,13 @@ def recover_short_gallery_tracks(
     band = butter(4, (2200, 3650), fs=rate, btype="bandpass", output="sos")
     stems = rate_masks(engine, speech, band, alternate=False)
     if try_crowd and len(stems) == separator.num_sources:
-        return recover_rate_crowd(
+        crowd = recover_rate_crowd(
             engine, profiles, speech, stems, previous, band, limit
         )
+        if crowd is not None:
+            return crowd
+    if try_pair and allow_dense and len(stems) == 3 and len(previous) == 1:
+        return recover_split_voice(engine, profiles, speech, stems, previous[0], band)
     if not try_pair or len(stems) != 2:
         return None
     original = None

@@ -102,6 +102,27 @@ def recover_rate_pair(
     alternative = rate_masks(engine, speech, band, alternate=True)
     if len(alternative) != 2:
         return None
+    return _verified_pair(
+        engine,
+        _Cohort(profiles),
+        speech,
+        stems,
+        alternative,
+        previous,
+        allow_turn_merges,
+    )
+
+
+def _verified_pair(
+    engine: _DecomposerContext,
+    cohort: _Cohort,
+    speech: np.ndarray,
+    stems: list[_SpeechCandidate],
+    alternative: list[_SpeechCandidate],
+    previous: list[_SpeechCandidate],
+    allow_turn_merges: bool,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    profiles = cohort.profiles
     wave = _matrix(stems, voice=False) @ _matrix(alternative, voice=False).T
     order = np.argmax(wave, axis=1)
     if order[0] == order[1]:
@@ -118,7 +139,6 @@ def recover_rate_pair(
         same = np.diag(scores)
         if min(same) < minimum or min(same) - max(scores[0, 1], scores[1, 0]) < margin:
             return None
-    cohort = _Cohort(profiles)
     tracks = [replace(c, origins=(_ORIGIN,)) for c in stems]
     engine._assign_known_identities(tracks, snapshot=profiles)
     probes = []
@@ -167,6 +187,78 @@ def recover_rate_pair(
     ):
         return None
     return sorted(tracks, key=lambda c: c.start), residual
+
+
+def recover_split_voice(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    speech: np.ndarray,
+    stems: list[_SpeechCandidate],
+    old: _SpeechCandidate,
+    band: np.ndarray,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """Recover a second person when two masks contain the same registered voice."""
+    cohort = _Cohort(profiles)
+    claims: dict[str, list[int]] = {}
+    for i, stem in enumerate(stems):
+        match = cohort.probe(engine, stem)
+        if match is not None and match.status is RecognitionStatus.IDENTIFIED:
+            claims.setdefault(match.top, []).append(i)
+    for owner, indices in claims.items():
+        if len(indices) == 2:
+            break
+    else:
+        return None
+    if owner == old.speaker_id:
+        return None
+    left, right = indices
+    survivor = next(i for i in range(3) if i not in indices)
+    cfg = engine._engine_config
+    voices = _matrix(stems, voice=True)
+    if voices[left] @ voices[right] < max(
+        cfg.match_threshold, max(voices[indices] @ voices[survivor]) + cfg.match_margin
+    ):
+        return None
+    combined = _analyze_local_track(
+        engine, stems[left].audio + stems[right].audio, _ORIGIN
+    )
+    if combined is None:
+        return None
+    pair = [stems[survivor], combined]
+    waves = _matrix(pair, voice=False)
+    prior = (waves @ _matrix([old], voice=False).T)[:, 0]
+    if prior[0] < max(np.sqrt(0.5), prior[1] + cfg.match_margin):
+        return None
+    alternate = rate_masks(engine, speech, band, alternate=True)
+    if len(alternate) < 2:
+        return None
+    # A single channel at the other rate must independently explain the sum.
+    # Check the leftover waveform as well to protect a genuine third voice.
+    cross = waves @ _matrix(alternate, voice=False).T
+    order = np.argmax(cross, axis=1)
+    if order[0] == order[1]:
+        return None
+    other, target = (alternate[i] for i in order)
+    if np.linalg.norm(speech - other.audio - target.audio) > 0.18 * np.linalg.norm(
+        speech
+    ):
+        return None
+    for estimate in (combined, target):
+        vote = cohort.probe(engine, estimate)
+        if vote is None or vote.top != owner or not vote.supported:
+            return None
+    result = _verified_pair(engine, cohort, speech, pair, [other, target], [old], False)
+    if result is None:
+        return None
+    tracks, residual = result
+    names = {c.speaker_id for c in tracks}
+    if owner not in names or (
+        old.speaker_id is not None and old.speaker_id not in names
+    ):
+        return None
+    for track in tracks:
+        track.origins += ("gallery:rejoined_voice",)
+    return tracks, residual
 
 
 def _next_voice(
