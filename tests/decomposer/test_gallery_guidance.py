@@ -11,7 +11,10 @@ from bvr.decomposer.gallery_anchor import (
     _survives_another_removal,
     recover_anchored_group,
 )
-from bvr.decomposer.gallery_complement import recover_gallery_complement
+from bvr.decomposer.gallery_complement import (
+    _verify_mask_complement,
+    recover_gallery_complement,
+)
 from bvr.decomposer.gallery_guidance import (
     _attribute_residual,
     _covers_existing,
@@ -396,6 +399,47 @@ def test_competing_name_can_be_reserved_only_by_an_independently_confirmed_peer(
     )
     assert (
         match_complement_tracks(engine, snapshot, [a, a], [a, b], [a, contaminated])
+        is None
+    )
+
+
+def test_named_complement_must_be_reproduced_by_extraction_and_protect_a_quiet_third_voice(
+    tmp_path,
+):
+    engine = _engine(tmp_path)
+    snapshot = engine._gallery.search_snapshot()
+    a, b, c = [
+        _candidate(_tone(hz, level, 2.0), "test", engine._embedder)
+        for hz, level in ((220, 0.1), (440, 0.1), (660, 0.01))
+    ]
+    old = replace(a, speaker_id="a")
+    mixture = a.audio + b.audio
+    leakage = _candidate(0.1 * mixture, "test", engine._embedder)
+
+    def extract(x, reference):
+        np.testing.assert_array_equal(reference, b.audio)
+        return 0.7 * reference
+
+    engine._extractor = SimpleNamespace(extract=extract)
+    candidates = [replace(a), replace(b)]
+    result = _verify_mask_complement(
+        engine, snapshot, mixture, old, [leakage, b, a], candidates
+    )
+    assert result is not None
+    tracks, residual = result
+    assert [t.speaker_id for t in tracks] == ["a", "b"]
+    np.testing.assert_allclose(
+        tracks[0].audio + tracks[1].audio + residual, mixture, atol=1e-7
+    )
+    assert (
+        _verify_mask_complement(engine, snapshot, mixture, old, [c, b, a], candidates)
+        is None
+    )
+    engine._extractor = SimpleNamespace(extract=lambda *_: a.audio)
+    assert (
+        _verify_mask_complement(
+            engine, snapshot, mixture, old, [leakage, b, a], candidates
+        )
         is None
     )
 
