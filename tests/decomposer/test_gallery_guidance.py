@@ -112,6 +112,35 @@ def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp
     assert not _covers_existing([short], voices[1:], 16000, align_to_clips=True)
 
 
+def test_brief_rival_with_two_similar_gallery_matches_can_keep_an_anonymous_track(
+    tmp_path,
+):
+    engine = _engine(tmp_path, all_enrolled=False)
+    engine._gallery.upsert_profile("similar1", np.array([0.1, 0.0, 0.99]))
+    engine._gallery.upsert_profile("similar2", np.array([0.0, 0.1, 0.99]))
+    profiles = engine._gallery.search_snapshot()
+    engine._extractor = SimpleNamespace(extract=lambda _, ref: ref)
+    first = _tone(220, 0.1, 3.0)
+    brief = np.pad(_tone(660, 0.1, 1.1), (16000, 14400))
+
+    def active_candidate(audio, origin):
+        c = _candidate(audio, origin, engine._embedder)
+        active = np.flatnonzero(np.abs(audio) > np.max(np.abs(audio)) * 0.05)
+        c.clips = ((active[0] / 16000, (active[-1] + 1) / 16000, 1.0),)
+        return c
+
+    engine._analyze_candidate = active_candidate
+    known = _candidate(first, "test", engine._embedder)
+    engine._assign_known_identities([known], snapshot=profiles)
+    assert known.speaker_id == "a"
+    result = recover_gallery_pair(engine, first + brief, [known], profiles)
+    assert result is not None
+    tracks, _ = result
+    (unnamed,) = (c for c in tracks if c.speaker_id is None)
+    assert unnamed.identity_ambiguous and unnamed.identity_score is None
+    assert np.corrcoef(unnamed.audio, brief)[0, 1] > 0.99
+
+
 @pytest.mark.parametrize("all_enrolled", [True, False])
 def test_gallery_routing_reassembles_permuted_stems_and_protects_unregistered_voice(
     tmp_path, all_enrolled

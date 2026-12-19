@@ -15,6 +15,7 @@ from bvr import (
     TrackKind,
     VoiceprintEngine,
 )
+from bvr.evaluation.separation import si_sdr
 
 
 @pytest.mark.integration
@@ -112,6 +113,42 @@ def test_overlapping_speakers_are_separated_and_known_identity_is_mapped(
     assert len(speech) == 2
     assert sum(track.speaker_id == "alice" for track in speech) == 1
     assert any(track.identity_score and track.identity_score > 0.55 for track in speech)
+
+
+@pytest.mark.integration
+def test_gallery_guided_pair_matches_an_independent_enrollment_and_two_waveforms(
+    tmp_path,
+) -> None:
+    if os.environ.get("BVR_RUN_INTEGRATION") != "1":
+        pytest.skip("set BVR_RUN_INTEGRATION=1 to run decomposition integration tests")
+    models = Path(os.environ["BVR_MODELS_DIR"])
+    sources = Path(os.environ["BVR_TEST_AUDIO_DIR"])
+    enrollment, target, other = (
+        sources / f"{name}_cn_16k.wav"
+        for name in ("speaker1_b", "speaker1_a", "speaker2_a")
+    )
+    if not all(p.is_file() for p in (enrollment, target, other)):
+        pytest.skip("reference speaker audio fixtures are unavailable")
+    db = tmp_path / "voices.sqlite3"
+    VoiceprintEngine(
+        EngineConfig(auto_download=False), models_dir=models, gallery_path=db
+    ).enroll("alice", enrollment)
+    waves = [sf.read(path, dtype="float32")[0] for path in (target, other)]
+    length = max(map(len, waves))
+    refs = [np.pad(wave, (0, length - len(wave))) for wave in waves]
+    output = tmp_path / "guided"
+    project = Decomposer(
+        DecompositionConfig(auto_download=False, gallery_guided=True),
+        models_dir=models,
+        gallery_path=db,
+    ).decompose((np.clip(refs[0] + refs[1], -1, 1), 16000), output)
+    speech = [c for c in project.tracks if c.kind is TrackKind.SPEECH]
+    assert len(speech) == 2 and {c.speaker_id for c in speech} == {"alice", None}
+    for track in speech:
+        audio, _ = sf.read(output / track.file, dtype="float32")
+        index = 0 if track.speaker_id == "alice" else 1
+        score = si_sdr(audio, refs[index])
+        assert score >= 0 and score >= si_sdr(audio, refs[1 - index]) + 3
 
 
 @pytest.mark.integration

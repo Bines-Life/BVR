@@ -336,6 +336,9 @@ class MusicFirstMixin(_DecomposerContext):
                 ]
                 if unresolved_overlap:
                     warnings.append("possible_unresolved_speech_in_background")
+                ambiguous = sum(c.identity_ambiguous for c in candidates)
+                if ambiguous:
+                    warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
                 conservative_embedding_fallbacks = 0
         residual = mixture_scaled.copy()
         for candidate in candidates:

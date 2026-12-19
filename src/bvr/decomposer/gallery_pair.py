@@ -47,10 +47,17 @@ def _confirmed_voice(
     # Subtracting that estimate gives a second observation of the target,
     # including frequencies above SepFormer's model bandwidth.
     other = extractor.extract(speech, rival.audio)
-    if _correlation(other, rival.audio) ** 2 < 0.5:
+    origin = "voxlock:rival_verification"
+    if _correlation(other, rival.audio) ** 2 >= 0.5:
+        gain = float(speech @ other) / max(float(other @ other), 1e-12)
+        remainder = speech - gain * other
+    elif decision.status is RecognitionStatus.IDENTIFIED:
+        # A brief rival can be a poor conditioning sample. A direct target
+        # estimate must confirm both the mask waveform and its existing name.
+        remainder = extractor.extract(speech, target.audio)
+        origin = "voxlock:target_verification"
+    else:
         return None
-    gain = float(speech @ other) / max(float(other @ other), 1e-12)
-    remainder = speech - gain * other
     if _correlation(remainder, target.audio) < np.sqrt(0.5):
         return None
     check = _analyze_local_track(engine, remainder, _ORIGIN)
@@ -69,8 +76,32 @@ def _confirmed_voice(
     engine._assign_known_identities([result], snapshot=profiles)
     if result.speaker_id != check.speaker_id:
         return None
-    result.origins += ("voxlock:rival_verification",)
+    result.origins += (origin,)
     return result
+
+
+def _verify_unresolved_voice(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    mask: _SpeechCandidate,
+    remainder: np.ndarray,
+    anchor: _SpeechCandidate,
+) -> bool:
+    """Check that two estimates agree on the voice even if its name is uncertain."""
+    check = _analyze_local_track(engine, remainder, _ORIGIN)
+    if check is None:
+        return False
+    sim, _, margin = engine._target_match(
+        check.embedding, mask.embedding, [anchor.embedding]
+    )
+    cfg = engine._engine_config
+    if sim < cfg.match_threshold or margin is None or margin < cfg.match_margin:
+        return False
+    for probe in (check, mask):
+        engine._assign_known_identities([probe], snapshot=profiles)
+        if probe.identity_model is None:
+            return False
+    return mask.speaker_id is None or mask.speaker_id != check.speaker_id
 
 
 def recover_gallery_pair(
@@ -108,7 +139,13 @@ def recover_gallery_pair(
             stems.append(track)
     if len(stems) != 2:
         return None
+    min_probe = engine._engine_config.min_speech_seconds
+    short = [track.duration < 2 * min_probe for track in stems]
+    if all(short) or any(track.duration < min_probe for track in stems):
+        return None
     for index, track in enumerate(stems):
+        if short[index]:
+            continue
         views = engine._stem_identity_views(track)
         if views is None or (
             float(views[0] @ views[1])
@@ -134,7 +171,8 @@ def recover_gallery_pair(
             # The other confirmed track is a second estimate of what to
             # remove. Restore speech the native mask suppressed, provided
             # the complement and the mask still describe the same source.
-            rest = speech - next(iter(named.values())).audio
+            anchor = next(iter(named.values()))
+            rest = speech - anchor.audio
             if _correlation(rest, stems[index].audio) < np.sqrt(0.5):
                 return None
             other = _analyze_local_track(
@@ -144,16 +182,30 @@ def recover_gallery_pair(
                 return None
             candidate = _attribute_residual(engine, profiles, other, named)
             if candidate is None or candidate.speaker_id is not None:
-                return None
-            candidate.origins += ("voxlock:rival_verification",)
+                if not _verify_unresolved_voice(
+                    engine, profiles, stems[index], rest, anchor
+                ):
+                    return None
+                candidate = other
+                candidate.speaker_id = candidate.display_name = (
+                    candidate.identity_score
+                ) = None
+                candidate.identity_ambiguous = True
+            candidate.origins += tuple(
+                tag for tag in anchor.origins if tag.startswith("voxlock:")
+            )
         tracks.append(candidate)
     expected = [c.speaker_id for c in tracks]
+    withheld = [c.identity_ambiguous for c in tracks]
     engine._assign_known_identities(tracks, snapshot=profiles)
-    if any(
-        c.speaker_id != owner or c.identity_ambiguous or c.identity_model is None
-        for c, owner in zip(tracks, expected, strict=True)
-    ):
-        return None
+    for track, owner, uncertain in zip(tracks, expected, withheld, strict=True):
+        if track.identity_model is None:
+            return None
+        if uncertain:
+            track.speaker_id = track.display_name = track.identity_score = None
+            track.identity_ambiguous = True
+        elif track.speaker_id != owner:
+            return None
     residual = speech - tracks[0].audio - tracks[1].audio
     if np.linalg.norm(residual) > 0.42 * level:
         return None
