@@ -24,9 +24,34 @@ from .residual_windows import contains_two_voices
 from .role_context import ORIGIN as CONTEXT_ORIGIN
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
+from .wideband_dialogue import verified_render, wideband_dialogue
+from .wideband_merge import split_verified_pair
 
 
 def recover_mono(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    old: list[_SpeechCandidate],
+    residual: np.ndarray,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    normal = _recover_sources(engine, x, old, residual)
+    guides, rem = normal if normal is not None else (old, residual)
+    # A small residual can mean two true voices share an output. Only split
+    # that guide after the ordinary recovery has finished and the other WAV
+    # can be kept exactly as it was.
+    if len(guides) == 2 and (
+        normal is not None or np.linalg.norm(rem) < 0.30 * np.linalg.norm(x)
+    ):
+        try:
+            split = split_verified_pair(engine, x, guides, rem)
+            if split is not None:
+                return split
+        except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+            pass
+    return normal
+
+
+def _recover_sources(
     engine: _DecomposerContext,
     x: np.ndarray,
     old: list[_SpeechCandidate],
@@ -90,7 +115,20 @@ def recover_mono(
         if usual_retry:
             candidates = contextual_dialogue(engine, x, old, views)
             if candidates:
-                return _accept(engine, x, old, candidates, old_ratio, usual_retry, norm)
+                accepted = _accept(
+                    engine, x, old, candidates, old_ratio, usual_retry, norm
+                )
+                if accepted is not None:
+                    return accepted
+            candidates = wideband_dialogue(engine, x, old, views)
+            if candidates:
+                accepted = _accept(
+                    engine, x, old, candidates, old_ratio, usual_retry, norm
+                )
+                if accepted is not None and verified_render(
+                    engine, x, accepted[0], old
+                ):
+                    return accepted
         return None
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None

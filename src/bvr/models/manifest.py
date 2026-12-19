@@ -222,6 +222,18 @@ SEPFORMER_MASKNET = ModelAsset(
     license="Apache-2.0",
 )
 
+CONVTASNET_LIBRI3MIX = ModelAsset(
+    key="convtasnet_libri3mix_16k",
+    filename="convtasnet_libri3mix_16k/pytorch_model.bin",
+    url=(
+        "https://huggingface.co/JorisCos/ConvTasNet_Libri3Mix_sepclean_16k/resolve/"
+        "4d2ee438cee8cc31708770028ab2332287da4f01/pytorch_model.bin"
+    ),
+    sha256="d6d512bf70fde36d2bcce4fc9873d823f4db278b95fee7107862141d9eaf75a9",
+    size=20_658_832,
+    license="CC-BY-SA-4.0",
+)
+
 _SPLEETER_PREFIX = "sherpa-onnx-spleeter-2stems-int8"
 SPLEETER_VOCALS_MODEL = ModelAsset(
     key="spleeter_vocals",
@@ -271,6 +283,7 @@ MODEL_ASSETS = (
     SEPFORMER_ENCODER,
     SEPFORMER_DECODER,
     SEPFORMER_MASKNET,
+    CONVTASNET_LIBRI3MIX,
     SPLEETER_VOCALS_MODEL,
     SPLEETER_ACCOMPANIMENT_MODEL,
 )
@@ -291,6 +304,7 @@ class ModelPaths:
     eres2net_base: Path | None = None
     wespeaker_en_r34_lm: Path | None = None
     sepformer_libri3mix: Path | None = None
+    convtasnet_libri3mix_16k: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:

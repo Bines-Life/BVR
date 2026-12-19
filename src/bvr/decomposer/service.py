@@ -33,6 +33,7 @@ from ..separation import (
     SpleeterSeparator,
     TargetSpeakerExtractor,
 )
+from ..separation.wideband import WidebandSeparator
 from ..timeline import (
     RenderMode,
     TimelineClip,
@@ -215,6 +216,11 @@ class Decomposer(
                     self._blind_separation_warning = (
                         f"blind_speaker_separation_unavailable:{exc}"
                     )
+        self._wideband = (
+            WidebandSeparator(self.models.campplus.parent, cfg.auto_download)
+            if self._blind_separator is not None
+            else None
+        )
         self._music = (
             SpleeterSeparator(
                 self.models.spleeter_vocals,

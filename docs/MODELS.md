@@ -13,6 +13,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `diarization/pyannote_segmentation_3_0.onnx` | 说话人日志分段 | [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)，经 [sherpa-onnx speaker-segmentation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) 发布 | MIT |
 | `voxlock/enroll.onnx`、`voxlock/chunk_int8.onnx` | 目标说话人提取与重叠人声剥离 | [VoxLock](https://github.com/arbazsiddiqui/voxlock)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | Apache-2.0 |
 | `sepformer_libri3mix/*.ckpt`、`hyperparams.yaml` | 最多 3 路盲说话人分离（可选 PyTorch 前端） | [SpeechBrain SepFormer-Libri3Mix](https://huggingface.co/speechbrain/sepformer-libri3mix) | Apache-2.0 |
+| `convtasnet_libri3mix_16k/pytorch_model.bin` | 短对白高频归属的独立复核（Libri3Mix 16 kHz） | [Joris Cosentino / Asteroid](https://huggingface.co/JorisCos/ConvTasNet_Libri3Mix_sepclean_16k) | CC BY-SA 4.0 |
 | `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
 
 ## 固定校验值
@@ -34,6 +35,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `sepformer_libri3mix/encoder.ckpt` | 17,272 | `e949e80c1a96965b723460209bb155eac1fdb2f6d2cf4e7b3e1d3152716f38d0` |
 | `sepformer_libri3mix/decoder.ckpt` | 17,272 | `9afdda4e4ecb9eefb5d49329193c7a9215ae7443aab206f2fe4eb0f50988ca53` |
 | `sepformer_libri3mix/masknet.ckpt` | 113,375,814 | `416af7b09d912c486261dd824788dd92d3b21373c8ec4d029209792522f4dbcb` |
+| `convtasnet_libri3mix_16k/pytorch_model.bin` | 20,658,832 | `d6d512bf70fde36d2bcce4fc9873d823f4db278b95fee7107862141d9eaf75a9` |
 | `spleeter/vocals.int8.onnx` | 26,238,864 | `6e9721864c0c1a6d86eaae92de71637b2daeb3df769c9c536053b46be8dd10aa` |
 | `spleeter/accompaniment.int8.onnx` | 26,238,869 | `53a96a0d1520b45b8f3cc53262e3725defb686fc3a17490932f050721f4583f1` |
 | pyannote 分段模型压缩包（下载后解包并删除） | 6,958,444 | `24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488` |

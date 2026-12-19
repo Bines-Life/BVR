@@ -10,6 +10,7 @@ from .manifest import (
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
     CAMPPUS_MODEL,
+    CONVTASNET_LIBRI3MIX,
     ERES2NET_BASE_MODEL,
     GTCRN_MODEL,
     MODEL_ASSETS,
@@ -46,6 +47,7 @@ def ensure_models(
     include_diarization: bool = False,
     include_target_extraction: bool = False,
     include_blind_separation: bool = False,
+    include_wideband: bool = False,
     include_music_separation: bool = False,
     include_eres2net: bool = False,
     include_wespeaker_en: bool = False,
@@ -72,6 +74,8 @@ def ensure_models(
                 SEPFORMER_MASKNET,
             )
         )
+    if include_wideband:
+        required.append(CONVTASNET_LIBRI3MIX)
     if include_denoiser:
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
@@ -118,6 +122,9 @@ def ensure_models(
             )
 
     return ModelPaths(
+        convtasnet_libri3mix_16k=(root / CONVTASNET_LIBRI3MIX.filename)
+        if include_wideband
+        else None,
         campplus=root / CAMPPUS_MODEL.filename,
         silero_vad=root / SILERO_VAD_MODEL.filename,
         gtcrn=(root / GTCRN_MODEL.filename) if include_denoiser else None,
@@ -152,6 +159,18 @@ def ensure_models(
         if include_blind_separation
         else None,
     )
+
+
+def wideband_checkpoint(root: Path, *, download: bool) -> Path | None:
+    """Do not require new weights to process an input with an older offline cache."""
+    asset = CONVTASNET_LIBRI3MIX
+    path = root / asset.filename
+    if _matches(path, asset):
+        return path
+    if not download:
+        return None
+    with _DownloadLock(root / ".models.lock"):
+        return _download_asset(asset, root)
 
 
 def model_status(models_dir: Path | str | None = None) -> list[dict]:

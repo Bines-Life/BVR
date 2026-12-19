@@ -13,6 +13,7 @@ from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .types import _MusicFirstState, _SpeechCandidate
+from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
 
 class ProjectMetadataMixin(_DecomposerContext):
@@ -44,6 +45,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(PHRASE_ORIGIN in c.origins for c in candidates)
                 else "mono:verified_residual_triple"
                 if any(RESIDUAL_ORIGIN in c.origins for c in candidates)
+                else "mono:verified_wideband"
+                if any(WIDEBAND_ORIGIN in c.origins for c in candidates)
                 else "mono:activity_checked"
                 if any(ACTIVITY_ORIGIN in c.origins for c in candidates)
                 else "mono:target_checked"

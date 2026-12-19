@@ -27,6 +27,8 @@ _BATCHES = {
     "holdout": (15, 25, "librimix_holdout_sources.json"),
     "26-35": (25, 35, "librimix_26_35_sources.json"),
     "36-45": (35, 45, "librimix_36_45_sources.json"),
+    "46-55": (45, 55, "librimix_46_55_sources.json"),
+    "56-60": (55, 60, "librimix_56_60_sources.json"),
 }
 
 

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         SpleeterSeparator,
         TargetSpeakerExtractor,
     )
+    from ..separation.wideband import WidebandSeparator
     from ..vad import SileroSegmenter
 
 
@@ -44,6 +45,7 @@ class _DecomposerContext:
     _diarizer: SherpaDiarizer | None
     _extractor: TargetSpeakerExtractor | None
     _blind_separator: SepFormerSeparator | None
+    _wideband: WidebandSeparator | None
     _blind_separation_warning: str
     _music: SpleeterSeparator | None
     _music_first_state: _MusicFirstState | None

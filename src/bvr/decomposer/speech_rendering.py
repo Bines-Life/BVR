@@ -29,6 +29,7 @@ from .types import (
     _SpeechCandidate,
 )
 from .vocal_bus import ORIGIN as VOCAL_BUS_ORIGIN
+from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
 
 class SpeechRenderingMixin(_DecomposerContext):
@@ -212,6 +213,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
+            if WIDEBAND_ORIGIN in candidate.origins:
+                models.append("convtasnet-libri3mix-16k")
             if ECHO_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "sepformer-libri3mix"))
             if PROGRAM_ORIGIN in candidate.origins:
