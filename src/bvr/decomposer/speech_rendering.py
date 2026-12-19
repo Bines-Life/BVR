@@ -110,6 +110,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             if candidate.identity_ambiguous:
                 notes.append("identity withheld: ambiguous gallery assignment")
+            if "recurrent_voice_split" in candidate.origins:
+                notes.append(
+                    "recurring voices assigned by time within the extracted stem; any gating time precedes the split"
+                )
             if "accompaniment_projection" in candidate.origins:
                 notes.append("per-turn fitted accompaniment projection removed")
             if "embedding_unavailable_conservative_group" in candidate.origins:

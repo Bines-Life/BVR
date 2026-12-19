@@ -67,6 +67,8 @@ PROJECT_DIR/
 
 ## 质量与边界
 
+处理人数未知的长录音时，如果 BVR 初步检测到两位说话人，并用 VoxLock 提取了对白，BVR 会复核各轨内的声纹。只有同一轨内的两种声纹各自在至少两个片段中出现，且能与其他轨的声纹区分时，才按时间拆轨。拆出的两轨相加可还原原轨，时间线会标记 `recurrent_voice_split`。这一步可恢复交替出现的声音，无法拆开同一时刻叠在这条轨上的两个声音。
+
 - `possible_unresolved_speech_in_background` 表示提取后残差在响度不低于 -55 dBFS 的时间帧里仍有高置信语音证据；可增大 `max_speakers`、使用已知声纹参考或检查上游源分离。`music_first_unresolved_overlap` 表示 music-first 检测到真实重叠，但回退后的候选未能解释至少 70% 的目标 vocal 能量。
 - `--num-speakers N` 会约束日志聚类数；`--max-speakers N` 只限制最大提取轨数，不会强迫每次创建 N 条语音轨。
 - `--continuous-sepformer-stems` 会让前三路 SepFormer 输出保留完整连续波形，不做 VAD 或原型门控；筛选改用混合相关度、相对响度、内部声纹一致性和 babble 主导 stream 检测。该模式面向混响/噪声，默认模式仍针对干净高人数会议优化。
