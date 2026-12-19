@@ -14,6 +14,7 @@ from ..timeline import (
 )
 from .context import _DecomposerContext
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
+from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .types import (
     _RenderedTrack,
@@ -126,6 +127,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "two independent overlapping voices verified at distinct stereo positions"
                 )
+            elif PROGRAM_ORIGIN in candidate.origins:
+                notes.append("speech separated on a verified spatial dialogue channel")
             elif MUSIC_PAIR_ORIGIN in candidate.origins:
                 notes.append(
                     "speech images recovered inside verified music-backed overlap intervals; other turns retained"
@@ -153,6 +156,8 @@ class SpeechRenderingMixin(_DecomposerContext):
             model_origins = [o.removeprefix("guide:") for o in candidate.origins]
             if STEREO_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger"))
+            if PROGRAM_ORIGIN in candidate.origins:
+                models.extend(("silero-vad", "audio-tagger", "spleeter"))
             if any(item.startswith("diarization:") for item in model_origins):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)

@@ -102,6 +102,8 @@ class _MusicFirstState:
     overlap_residual_ratio: float | None = None
     unresolved_overlap: bool = False
     conservative_embedding_fallbacks: int = 0
+    singing_rendered: np.ndarray | None = None
+    transferred_singing_intervals: tuple[tuple[float, float], ...] = ()
     speech_intervals: tuple[tuple[float, float], ...] = ()
     verified_overlap_intervals: tuple[tuple[float, float], ...] = ()
     spatial_overlap_intervals: tuple[tuple[float, float], ...] = ()

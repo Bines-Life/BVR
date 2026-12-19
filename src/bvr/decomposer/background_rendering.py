@@ -224,9 +224,16 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 return
             source = source_scaled if source_scaled is not None else residual_scaled
             merged = merge_intervals(intervals)
-            masked_scaled = _fade_regions(
-                source, self.sample_rate, merged, fade_ms=cfg.fade_ms
-            )
+            if (
+                track_id == "music.vocals"
+                and music_first is not None
+                and music_first.singing_rendered is not None
+            ):
+                masked_scaled = music_first.singing_rendered
+            else:
+                masked_scaled = _fade_regions(
+                    source, self.sample_rate, merged, fade_ms=cfg.fade_ms
+                )
             masked_level = _active_rms_dbfs(
                 masked_scaled,
                 self.sample_rate,
@@ -288,6 +295,10 @@ class BackgroundRenderingMixin(_DecomposerContext):
             music_notes = (
                 "accompaniment refined in verified dialogue intervals; parallel view outside the reconstruction sum",
             )
+        elif music_first and music_first.route.startswith("stereo_dialogue_over_"):
+            music_notes = (
+                "accompaniment estimated from the isolated music channel; parallel view outside the reconstruction sum",
+            )
         elif music_first is not None:
             music_notes = (
                 "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum",
@@ -319,13 +330,17 @@ class BackgroundRenderingMixin(_DecomposerContext):
             singing_intervals,
             vocals_scaled,
             {"singing"},
-            ("audio-tagger", "spleeter")
+            music_first.background_models
+            if music_first and music_first.transferred_singing_intervals
+            else ("audio-tagger", "spleeter")
             if vocals_scaled is not None
             else ("audio-tagger",),
             (
                 (
                     (
-                        "music-first Spleeter vocal stem classified as singing; subtracted from background"
+                        "corroborated singing transferred from separated speech; excluded from background"
+                        if music_first and music_first.transferred_singing_intervals
+                        else "music-first Spleeter vocal stem classified as singing; subtracted from background"
                         if music_first is not None
                         else "Spleeter vocal stem masked to singing regions"
                     ),

@@ -70,6 +70,15 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if music_first and music_first.verified_overlap_intervals
                 else {}
             ),
+            **(
+                {
+                    "music_first_transferred_singing_intervals": list(
+                        music_first.transferred_singing_intervals
+                    )
+                }
+                if music_first and music_first.transferred_singing_intervals
+                else {}
+            ),
             "music_first_unresolved_overlap": (
                 music_first.unresolved_overlap if music_first is not None else False
             ),

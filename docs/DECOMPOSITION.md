@@ -71,6 +71,8 @@ PROJECT_DIR/
 
 对于配乐下被当成轮流说话的区间，BVR 会在原混音中复核两条对白与伴奏；各路能在独立片段中得到验证才替换原轨。已做过重叠分离的立体声片段还要求原残差较高且声像稳定。接受时，`music_first:verified_overlap` 路由的时间线标出替换区间和其中用到空间信息的区间。已标注为歌声或无法分类的片段不进入重试。见[逐轨结果和误报反例](MUSIC_OVERLAP_EVALUATION.md)。
 
+当背景歌手被错误导出为匿名对白时，BVR 会在分离轨和去除其他对白后的混音中交叉验证；只把确认的片段移入歌声轨。稳定的立体声节目还可以先恢复对白信号，再分出里面不同的人。时间线中，音乐人声也得到验证时记录 `music_first:stereo_dialogue_over_song`；仅确认逐轨保住了每位说话人时记录 `music_first:stereo_dialogue_over_music`，未分类人声仍留在背景。单声道局部转移则保留原路由，并在 `music_first_transferred_singing_intervals` 列出对应时段。详见[含歌手原轨的回归结果](SUNG_DIALOGUE_EVALUATION.md)。
+
 处理人数未知的长录音时，如果 BVR 初步检测到两位说话人，并用 VoxLock 提取了对白，BVR 会复核各轨内的声纹。只有同一轨内的两种声纹各自在至少两个片段中出现，且能与其他轨的声纹区分时，才按时间拆轨。拆出的两轨相加可还原原轨，时间线会标记 `recurrent_voice_split`。这一步可恢复交替出现的声音，无法拆开同一时刻叠在这条轨上的两个声音。
 
 - `possible_unresolved_speech_in_background` 表示提取后残差在响度不低于 -55 dBFS 的时间帧里仍有高置信语音证据；可增大 `max_speakers`、使用已知声纹参考或检查上游源分离。`music_first_unresolved_overlap` 表示 配乐分离未能解析检测到的重叠，或导出对白相对于初始估计对白的差值 RMS 超过目标 RMS 的 30%；后者是模型间的核对，不是用干净原声测得的误差。
