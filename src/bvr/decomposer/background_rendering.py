@@ -160,7 +160,16 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 ),
             )
         )
-        if has_background:
+        # The music track is a parallel view. Even a quiet bed left by the
+        # verified dialogue must occur once in the additive background sum.
+        keep_quiet_bed = (
+            music_first is not None
+            and music_first.route == "verified_vocal_dialogue"
+            and reconstruction_dc is not None
+            and np.linalg.norm(background_original) * gain
+            > 1e-4 * np.linalg.norm(mixture_scaled)
+        )
+        if has_background or keep_quiet_bed:
             background_models = (
                 music_first.background_models
                 if music_first is not None

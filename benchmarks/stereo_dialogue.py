@@ -87,6 +87,16 @@ def run(engine, mix, folder, refs):
     mid = (
         mix if mix.ndim == 1 else mix.mean(axis=1, dtype=np.float64).astype(np.float32)
     )
+    # A cappella controls have human vocals but no spoken reference. Record
+    # false speaker tracks directly rather than inventing a silent speaker.
+    if not refs:
+        return {
+            "count": len(speech),
+            "route": proj.metadata["separation_route"],
+            "si_sdr": [],
+            "mean_with_missing": None,
+            "warnings": list(proj.warnings),
+        }
     score, _, _, _, _, order = permutation_metrics(
         mid, est, refs, compute_audio_metrics=False
     )

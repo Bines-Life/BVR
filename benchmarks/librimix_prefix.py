@@ -1,4 +1,4 @@
-"""Score the first five LibriMix clean/min test recipes for both two and three people."""
+"""Score fixed rows of the Libri2Mix and Libri3Mix clean/min test recipes."""
 
 from __future__ import annotations
 
@@ -21,8 +21,9 @@ RECIPES = {
 }
 
 
-def cases(root, fetch):
-    manifest = json.loads(Path(__file__).with_name("librimix_sources.json").read_text())
+def cases(root, fetch, *, next_ten=False):
+    name = "librimix_next_sources.json" if next_ten else "librimix_sources.json"
+    manifest = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sources = {k + ".flac": v for k, v in manifest.items()}
     if fetch:
         fetch_files(root, sources)
@@ -41,7 +42,8 @@ def cases(root, fetch):
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Invalid manifest: {path}")
         with path.open(newline="") as f:
-            for j, row in enumerate(islice(csv.DictReader(f), 5), 1):
+            start, stop = (5, 15) if next_ten else (0, 5)
+            for j, row in enumerate(islice(csv.DictReader(f), start, stop), start + 1):
                 refs = []
                 for i in range(1, count + 1):
                     src = Path(row[f"source_{i}_path"]).name
@@ -54,7 +56,7 @@ def cases(root, fetch):
                 n = min(map(len, refs))
                 refs = [z[:n] for z in refs]
                 yield f"{count}mix-{j:02}", sum(refs), refs
-                if count == 2 and j in (1, 2):
+                if count == 2 and j in (start + 1, start + 2):
                     yield f"single-{j:02}", refs[0], refs[:1]
 
 
@@ -64,5 +66,14 @@ if __name__ == "__main__":
     p.add_argument("output", type=Path)
     p.add_argument("--fetch", action="store_true")
     p.add_argument("--models-dir", type=Path)
+    p.add_argument(
+        "--next-ten",
+        action="store_true",
+        help="use test recipes 6–15 and two single controls",
+    )
     args = p.parse_args()
-    score_mixtures(cases(args.sources, args.fetch), args.output, args.models_dir)
+    score_mixtures(
+        cases(args.sources, args.fetch, next_ten=args.next_ten),
+        args.output,
+        args.models_dir,
+    )

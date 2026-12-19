@@ -74,6 +74,7 @@ from .speech_routing import SpeechRoutingMixin
 from .stereo_recovery import recover_stereo_speakers
 from .sung_transfer import transfer_sung_tracks
 from .types import _MusicFirstState
+from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
 
 
@@ -301,10 +302,17 @@ class Decomposer(
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
             if mono is not None:
                 candidates, residual_scaled = mono
+        vocal = recover_vocal_dialogue(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        if vocal is not None:
+            candidates, residual_scaled = vocal
         candidates = transfer_sung_tracks(self, candidates, residual_scaled)
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
         music_first = self._music_first_state
-        if music_first is not None and music_first.verified_overlap_intervals:
+        if music_first is not None and (
+            vocal is not None or music_first.verified_overlap_intervals
+        ):
             # The music-first RMS flag was recomputed on the final candidates;
             # background classification can independently raise the same warning.
             speech_warnings = [
@@ -319,19 +327,23 @@ class Decomposer(
             warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
-        checked = echo is not None or any(
-            any(
-                o in c.origins
-                for o in (
-                    PROMPTED_ORIGIN,
-                    ANCHOR_CHECK,
-                    ACTIVITY_ORIGIN,
-                    FRAGMENT_ORIGIN,
-                    RESIDUAL_ORIGIN,
-                    PHRASE_ORIGIN,
+        checked = (
+            echo is not None
+            or vocal is not None
+            or any(
+                any(
+                    o in c.origins
+                    for o in (
+                        PROMPTED_ORIGIN,
+                        ANCHOR_CHECK,
+                        ACTIVITY_ORIGIN,
+                        FRAGMENT_ORIGIN,
+                        RESIDUAL_ORIGIN,
+                        PHRASE_ORIGIN,
+                    )
                 )
+                for c in candidates
             )
-            for c in candidates
         )
         background_tracks, background_warnings = self._background_tracks(
             residual_scaled,

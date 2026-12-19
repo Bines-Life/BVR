@@ -27,6 +27,7 @@ from .types import (
     _RenderedTrack,
     _SpeechCandidate,
 )
+from .vocal_bus import ORIGIN as VOCAL_BUS_ORIGIN
 
 
 class SpeechRenderingMixin(_DecomposerContext):
@@ -129,6 +130,10 @@ class SpeechRenderingMixin(_DecomposerContext):
             if "embedding_unavailable_conservative_group" in candidate.origins:
                 notes.append(
                     "turn embedding unavailable; grouped conservatively to avoid extra speakers"
+                )
+            if VOCAL_BUS_ORIGIN in candidate.origins:
+                notes.append(
+                    "speaker checked on the mixture and after subtracting the retained accompaniment"
                 )
             if STEREO_ORIGIN in candidate.origins:
                 notes.append(

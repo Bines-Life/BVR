@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from itertools import pairwise
 from math import ceil
@@ -47,19 +48,27 @@ def independent_dialogue(
     return stems if allow_pair and stems is not None and len(stems) >= 2 else None
 
 
+def checked_windows(
+    engine, x, separate: Callable[[int, int], list[_SpeechCandidate] | None]
+):
+    """Join signals checked on two aligned inputs using the existing overlap assignment."""
+    return _join(engine, x, None, separate=separate)
+
+
 def _join(
     engine: _DecomposerContext,
     x: np.ndarray,
     guides: list[_SpeechCandidate] | None,
     *,
     full_context: bool = False,
+    separate: Callable[[int, int], list[_SpeechCandidate] | None] | None = None,
 ) -> list[_SpeechCandidate] | None:
     rate = engine.sample_rate
     n = len(x)
     size = round(rate * _WINDOWED_SEPARATION_WINDOW_SECONDS)
     if n <= size:
         if guides is None:
-            return independent_window(engine, x)
+            return separate(0, n) if separate else independent_window(engine, x)
         single = guided_window(engine, x, guides)
         return list(single.values()) if single else None
     # Local calls always include context. Blend the estimates themselves, never
@@ -78,7 +87,11 @@ def _join(
             if full_context:
                 start = min(max(0, (lo + hi - size) // 2), n - size)
                 end = start + size
-            independent = independent_window(engine, x[start:end])
+            independent = (
+                separate(start, end)
+                if separate
+                else independent_window(engine, x[start:end])
+            )
             if not independent:
                 return None
             block = (
