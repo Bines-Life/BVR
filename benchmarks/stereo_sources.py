@@ -1,0 +1,107 @@
+"""Fetch the public stereo benchmark inputs without touching BVR's model cache."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from urllib.request import urlopen
+
+LIBROSA = "https://raw.githubusercontent.com/librosa/data/main/audio/"
+SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+# Integer locators are row offsets in OpenSLR's LibriSpeech clean/test split.
+SOURCES = {
+    "198-209-0000.ogg": (
+        LIBROSA,
+        "0473ba9613befa1026db5e254546f105aeffba8366b5468fc5e8d474d844ca1d",
+    ),
+    "3436-172162-0000.ogg": (
+        LIBROSA,
+        "780e482b52f2c8a500356babf60178ce005449cc171a8537eb3ef2961eb3e855",
+    ),
+    "5703-47212-0000.ogg": (
+        LIBROSA,
+        "a284612b46af0535f7e1873758c4387bb8369f6dbbe192ffdec1f171108f98dd",
+    ),
+    "147793__setuniman__sweet-waltz-0i-22mi.ogg": (
+        LIBROSA,
+        "4baff8ebf1771c33618b58aa12ac3fbac1e0462894ae74247f2fb8e649d1c63b",
+    ),
+    "6930-75918-0000.flac": (
+        0,
+        "9ce35224156f071ab58eb7feb8a5ceae600f6f9f353da2a6cbf797b6b1ac8a23",
+    ),
+    "4446-2275-0005.flac": (
+        1200,
+        "1a42e9752f8df18ed25054c64be970067491284131a2238a3e8c2682ef932620",
+    ),
+    "8555-284447-0001.flac": (
+        2300,
+        "bd8cdbbf4383e7cf10698fcbd2d1fce2c5175b6b75cdae43a002d540be3d54ea",
+    ),
+    "2094-142345-0042.flac": (
+        350,
+        "54aee9b141c86e2283993b8ab81be1694d907aa804f3a0806a771c75ea2c8fce",
+    ),
+    "1089-134686-0017.flac": (
+        1750,
+        "4f268e938bf51a214ccad50e38bab32117b0a73708669999302a3d61a239a2d6",
+    ),
+    "237-134493-0012.flac": (
+        2400,
+        "d415e2e0818179e8d1810656024230c6097fee7ff124ce746634fd23c7e6fc04",
+    ),
+    "fangjun-sr-1.wav": (
+        SHERPA,
+        "33c24061180224d2350143ee19e3af031446995c676bd25996325d34bb20a4d5",
+    ),
+    "leijun-sr-1.wav": (
+        SHERPA,
+        "160a3d9bf5dd5038da8191b4430e1f3f751461613ae9489401b6b35a61b488ad",
+    ),
+    "liudehua-sr-1.wav": (
+        SHERPA,
+        "f39ebb7357d537009a9b7e59a6c9c0199f2204fcffb3c2d9d829a6961813eca1",
+    ),
+}
+
+
+def verify(root):
+    for name, (_, checksum) in SOURCES.items():
+        path = root / name
+        if (
+            not path.is_file()
+            or hashlib.sha256(path.read_bytes()).hexdigest() != checksum
+        ):
+            raise ValueError(
+                f"Missing or invalid {name}; run benchmarks/stereo_sources.py first"
+            )
+
+
+def fetch(root):
+    root.mkdir(parents=True, exist_ok=True)
+    for name, (locator, expected) in SOURCES.items():
+        path = root / name
+        if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+            continue
+        if isinstance(locator, int):
+            query = f"https://datasets-server.huggingface.co/rows?dataset=openslr%2Flibrispeech_asr&config=clean&split=test&offset={locator}&length=1"
+            with urlopen(query, timeout=60) as stream:
+                row = json.load(stream)["rows"][0]["row"]
+            if row["id"] != path.stem:
+                raise ValueError(f"LibriSpeech row changed: {name}")
+            url = row["audio"][0]["src"]
+        else:
+            url = locator + name
+        with urlopen(url, timeout=60) as stream:
+            payload = stream.read()
+        if hashlib.sha256(payload).hexdigest() != expected:
+            raise ValueError(f"Unexpected SHA256: {name}")
+        path.write_bytes(payload)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    fetch(parser.parse_args().directory)

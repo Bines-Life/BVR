@@ -61,10 +61,8 @@ from .speech_finalization import SpeechFinalizationMixin
 from .speech_peeling import SpeechPeelingMixin
 from .speech_rendering import SpeechRenderingMixin
 from .speech_routing import SpeechRoutingMixin
-from .types import (
-    _MusicFirstState,
-    _RenderedTrack,
-)
+from .stereo_recovery import recover_stereo_speakers
+from .types import _MusicFirstState
 from .window_candidate_pruning import WindowCandidatePruningMixin
 
 
@@ -266,8 +264,13 @@ class Decomposer(
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
-        rendered_tracks: list[_RenderedTrack] = []
-        rendered_tracks.extend(self._speech_rendered_tracks(candidates, gain, duration))
+        recovered = recover_stereo_speakers(
+            self, master, mixture_scaled, gain, candidates
+        )
+        if recovered is not None:
+            candidates = recovered
+            residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
+        rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
         warnings = list(speech_warnings)
         if self._blind_separation_warning:
             warnings.append(self._blind_separation_warning)

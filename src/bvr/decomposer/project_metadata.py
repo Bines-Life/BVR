@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..timeline import Track, TrackKind
 from .context import _DecomposerContext
+from .stereo_recovery import STEREO_ORIGIN
 from .types import _MusicFirstState, _SpeechCandidate
 
 
@@ -26,6 +27,8 @@ class ProjectMetadataMixin(_DecomposerContext):
             "separation_route": (
                 f"music_first:{music_first.route}"
                 if music_first is not None
+                else STEREO_ORIGIN
+                if any(STEREO_ORIGIN in c.origins for c in candidates)
                 else "conventional"
             ),
             "music_first_reconstruction_error": (

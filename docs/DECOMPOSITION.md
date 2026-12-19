@@ -67,6 +67,8 @@ PROJECT_DIR/
 
 ## 质量与边界
 
+两声道输入若含两位声像稳定的说话人，BVR 会检查左右声道的电平差，尝试从重叠处恢复两条对白。这个思路参考了 [DUET 对声道间衰减与延迟的利用](https://github.com/nussl/nussl/blob/master/nussl/separation/spatial/duet.py)；此处只对稳定电平差做线性分离。即使原流程只检测到一人，也必须在两路中同时观察到独立的对白、在不同片段核对声音归属，并能解释原来提取到的内容，才会采用新轨。通过时，时间线中的 `separation_route` 为 `stereo:verified_positions`，两条轨的 `guide:` 来源标明用于复核的原始候选。单声道、同声像、已走配乐路径或证据不足时，沿用原结果。[分轨对照及已知失败案例](STEREO_EVALUATION.md)。
+
 处理人数未知的长录音时，如果 BVR 初步检测到两位说话人，并用 VoxLock 提取了对白，BVR 会复核各轨内的声纹。只有同一轨内的两种声纹各自在至少两个片段中出现，且能与其他轨的声纹区分时，才按时间拆轨。拆出的两轨相加可还原原轨，时间线会标记 `recurrent_voice_split`。这一步可恢复交替出现的声音，无法拆开同一时刻叠在这条轨上的两个声音。
 
 - `possible_unresolved_speech_in_background` 表示提取后残差在响度不低于 -55 dBFS 的时间帧里仍有高置信语音证据；可增大 `max_speakers`、使用已知声纹参考或检查上游源分离。`music_first_unresolved_overlap` 表示 music-first 检测到真实重叠，但回退后的候选未能解释至少 70% 的目标 vocal 能量。

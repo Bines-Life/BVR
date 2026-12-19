@@ -13,6 +13,7 @@ from ..timeline import (
     TrackKind,
 )
 from .context import _DecomposerContext
+from .stereo_recovery import STEREO_ORIGIN
 from .types import (
     _RenderedTrack,
     _SpeechCandidate,
@@ -120,7 +121,11 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "turn embedding unavailable; grouped conservatively to avoid extra speakers"
                 )
-            if candidate.audio is not None:
+            if STEREO_ORIGIN in candidate.origins:
+                notes.append(
+                    "two independent overlapping voices verified at distinct stereo positions"
+                )
+            elif candidate.audio is not None:
                 music_first_origin = any(
                     item.startswith("spleeter:") for item in candidate.origins
                 )
@@ -140,15 +145,18 @@ class SpeechRenderingMixin(_DecomposerContext):
                     else "region slice"
                 )
             models: list[str] = []
-            if any(item.startswith("diarization:") for item in candidate.origins):
+            model_origins = [o.removeprefix("guide:") for o in candidate.origins]
+            if STEREO_ORIGIN in candidate.origins:
+                models.extend(("silero-vad", "audio-tagger"))
+            if any(item.startswith("diarization:") for item in model_origins):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)
                 )
-            if any("voxlock" in item for item in candidate.origins):
+            if any("voxlock" in item for item in model_origins):
                 models.append("voxlock")
-            if any(item.startswith("sepformer:") for item in candidate.origins):
+            if any(item.startswith("sepformer:") for item in model_origins):
                 models.append("sepformer-libri3mix")
-            if any(item.startswith("spleeter:") for item in candidate.origins):
+            if any(item.startswith("spleeter:") for item in model_origins):
                 models.extend(("spleeter", "audio-tagger"))
             # Candidate analysis always extracts a voiceprint for consistency,
             # duplicate suppression, and optional gallery identity mapping.
@@ -164,7 +172,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                     render_mode=(
                         RenderMode.SEPARATED_STEM
                         if any(
-                            "voxlock" in item
+                            item == STEREO_ORIGIN
+                            or "voxlock" in item
                             or item.startswith(("sepformer:", "spleeter:"))
                             for item in candidate.origins
                         )

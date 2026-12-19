@@ -471,6 +471,8 @@ v0.5.0 针对 WeSpeaker 调整了整段上下文准入：有效语音占比等�
 
 设置 `BVR_RUN_INTEGRATION=1`、`BVR_MERGED_DIALOGUE_AUDIO`（原始媒体）和 `BVR_MERGED_DIALOGUE_BASELINE`（上述两轨基线项目目录），运行 `pytest -q tests/test_integration_recurrent_voices.py`。模型使用本地缓存，可通过 `BVR_MODELS_DIR` 指定。
 
+两声道中真实重叠说话的分轨质量、同人叠录/回声/配乐对照与复现命令见[两声道重叠对白回归](STEREO_EVALUATION.md)。
+
 ## 全量验收建议
 
 1. Libri2Mix test-clean `min` 与 `max`，加 SparseLibriMix 重叠率曲线。
