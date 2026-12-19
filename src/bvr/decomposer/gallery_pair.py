@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.signal import butter
 
+from ..errors import BvrError
 from ..gallery import GallerySearchSnapshot, decide_match
 from ..types import RecognitionStatus
 from .constants import _WINDOWED_SEPARATION_WINDOW_SECONDS
@@ -14,10 +15,11 @@ from .gallery_guidance import (
     _attribute_residual,
     _covers_existing,
 )
-from .gallery_overlap import _calibrated_masks
+from .gallery_rate import pair_masks, recover_rate_pair
 from .types import _SpeechCandidate
 
 _ORIGIN = "sepformer:gallery_pair"
+_MODEL_ERRORS = (BvrError, OSError, RuntimeError, ValueError, np.linalg.LinAlgError)
 
 
 def _correlation(x: np.ndarray, y: np.ndarray) -> float:
@@ -115,8 +117,7 @@ def recover_gallery_pair(
     rate, cfg = engine.sample_rate, engine.config
     prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
     if (
-        engine._extractor is None
-        or engine._blind_separator is None
+        engine._blind_separator is None
         or not len(profiles)
         or (len(previous) >= 2 and len(profiles) <= len(prior_names))
         or len(prior_names) >= 2
@@ -129,16 +130,54 @@ def recover_gallery_pair(
     ):
         return None
     band = butter(4, (2200, 3650), fs=rate, btype="bandpass", output="sos")
-    level = np.linalg.norm(speech)
-    stems = []
-    for mask in _calibrated_masks(engine, speech, band):
-        if np.linalg.norm(mask) <= 0.075 * level:
-            continue
-        track = _analyze_local_track(engine, mask, _ORIGIN)
-        if track is not None:
-            stems.append(track)
+    stems = pair_masks(engine, speech, band, alternate=False)
     if len(stems) != 2:
         return None
+    original = None
+    vox_error = None
+    if engine._extractor is not None:
+        try:
+            original = _recover_vox_pair(
+                engine, profiles, speech, stems, previous, allow_turn_merges
+            )
+        except _MODEL_ERRORS as exc:
+            vox_error = exc
+    anchors = original[0] if original else previous
+    old_names = {c.speaker_id for c in anchors if c.speaker_id is not None}
+    if len(anchors) >= 2 and len(old_names) >= min(2, len(profiles)):
+        return original
+    minimum = engine._identity_config.min_speech_seconds
+    if all(c.duration >= minimum for c in stems):
+        try:
+            extra = recover_rate_pair(
+                engine,
+                profiles,
+                speech,
+                stems,
+                anchors,
+                band,
+                allow_turn_merges=allow_turn_merges,
+            )
+        except _MODEL_ERRORS:
+            if original is None:
+                raise
+        else:
+            if extra is not None:
+                return extra
+    if vox_error is not None:
+        raise vox_error
+    return original
+
+
+def _recover_vox_pair(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    speech: np.ndarray,
+    stems: list[_SpeechCandidate],
+    previous: list[_SpeechCandidate],
+    allow_turn_merges: bool,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
     min_probe = engine._engine_config.min_speech_seconds
     short = [track.duration < 2 * min_probe for track in stems]
     if all(short) or any(track.duration < min_probe for track in stems):
@@ -207,8 +246,10 @@ def recover_gallery_pair(
         elif track.speaker_id != owner:
             return None
     residual = speech - tracks[0].audio - tracks[1].audio
-    if np.linalg.norm(residual) > 0.42 * level:
+    if np.linalg.norm(residual) > 0.42 * np.linalg.norm(speech):
         return None
-    if not _covers_existing(previous, tracks, rate, align_to_clips=allow_turn_merges):
+    if not _covers_existing(
+        previous, tracks, engine.sample_rate, align_to_clips=allow_turn_merges
+    ):
         return None
     return sorted(tracks, key=lambda c: c.start), residual

@@ -297,7 +297,6 @@ class MusicFirstMixin(_DecomposerContext):
             and candidates
             and self._gallery is not None
             and self._blind_separator is not None
-            and self._extractor is not None
         ):
             try:
                 pair = recover_gallery_pair(

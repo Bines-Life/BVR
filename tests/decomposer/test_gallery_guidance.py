@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,6 +13,7 @@ from bvr.decomposer.gallery_guidance import (
     _local_owner,
 )
 from bvr.decomposer.gallery_pair import recover_gallery_pair
+from bvr.decomposer.gallery_rate import recover_rate_pair
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
 
@@ -96,7 +98,70 @@ def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
         sum(c.audio for c in tracks) + residual, speech, atol=1e-7
     )
     engine._extractor = SimpleNamespace(extract=lambda mix, ref: mix - ref)
+    alternate = recover_gallery_pair(engine, speech, [], profiles)
+    assert alternate is not None
+    assert all(c.origins == ("sepformer:gallery_rate_pair",) for c in alternate[0])
+    assert {c.speaker_id for c in alternate[0]} == {"a", None}
+    separate = engine._blind_separator.separate
+    engine._blind_separator.separate = lambda chunk: (
+        separate(chunk)
+        if len(chunk) == len(speech)
+        else (chunk, np.zeros_like(chunk), np.zeros_like(chunk))
+    )
     assert recover_gallery_pair(engine, speech, [], profiles) is None
+
+
+def test_two_rate_views_can_retire_only_an_unsupported_name_on_the_same_waveform(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path)
+    gallery = Gallery(
+        tmp_path / "cohort.sqlite",
+        model_id="cohort",
+        model_sha256="test",
+        embedding_dim=5,
+    )
+    for i, name in enumerate(("a", "b", "c"), 1):
+        v = np.zeros(5)
+        v[0], v[i] = 0.8, 0.6
+        gallery.upsert_profile(name, v)
+    snapshot = gallery.search_snapshot()
+    engine._track_identity_embedding = lambda track: track.embedding
+    first, second = [
+        _candidate(_tone(f, 0.1, 2), "blind", engine._embedder) for f in (220, 440)
+    ]
+    first.embedding = np.array([0.8, 0.6, 0, 0, 0])
+    second.embedding = np.array([0.6, 0, 0, 0.25, 0.76])
+    prior = replace(second, embedding=np.array([0.6, 0, 0.25, 0, 0.76]))
+    engine._assign_known_identities([prior], snapshot=snapshot)
+    assert prior.speaker_id == "b"
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_rate.pair_masks",
+        lambda *args, **kwargs: [second, first],
+    )
+
+    def recover(old):
+        return recover_rate_pair(
+            engine,
+            snapshot,
+            first.audio + second.audio,
+            [first, second],
+            [old],
+            np.empty(0),
+            allow_turn_merges=False,
+        )
+
+    result = recover(prior)
+    assert result is not None
+    tracks, residual = result
+    assert {c.speaker_id for c in tracks} == {"a", None}
+    outsider = next(c for c in tracks if c.speaker_id is None)
+    assert outsider.identity_ambiguous and outsider.identity_score is None
+    np.testing.assert_array_equal(outsider.audio, second.audio)
+    np.testing.assert_allclose(residual, 0, atol=1e-7)
+    assert prior.speaker_id == "b"
+    assert recover(replace(prior, embedding=np.array([0.8, 0, 0.6, 0, 0]))) is None
+    assert recover(replace(prior, audio=first.audio)) is None
 
 
 def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp_path):
