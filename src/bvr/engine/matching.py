@@ -35,6 +35,25 @@ def _validated_threshold(value: float | None) -> float | None:
 
 
 class _EngineMatchingMixin(_EngineState):
+    def _match_span(
+        self,
+        index: int,
+        start: float,
+        end: float,
+        ranked: list[dict],
+        threshold: float | None,
+    ) -> RegionMatch:
+        decision = decide_match(ranked, self.config, threshold)
+        accepted = decision.status is RecognitionStatus.IDENTIFIED
+        return RegionMatch(
+            index=index,
+            start_seconds=start,
+            end_seconds=end,
+            speaker_id=ranked[0]["speaker_id"] if accepted else None,
+            display_name=ranked[0]["display_name"] if accepted else None,
+            score=float(ranked[0]["score"]) if ranked else None,
+        )
+
     def _region_matches(
         self, internal: _AnalysisInternal, threshold: float | None
     ) -> tuple[RegionMatch, ...]:
@@ -43,16 +62,36 @@ class _EngineMatchingMixin(_EngineState):
             if not region.report.accepted or region.embedding is None:
                 continue
             matches = self.gallery.search(region.embedding, top_k=2)
-            decision = decide_match(matches, self.config, threshold)
-            accepted = decision.status is RecognitionStatus.IDENTIFIED
+            report = region.report
+            # A VAD span can include a change of voice without a pause. Only
+            # report evidence from complete, disjoint windows at its ends.
+            if len(matches) == 2 and len(region.windows) >= 2:
+                full = [win for win in region.windows if win.weight == 1.0]
+                if full and full[0].end_seconds <= full[-1].start_seconds:
+                    first, last = (
+                        self._match_span(
+                            report.index,
+                            win.start_seconds,
+                            win.end_seconds,
+                            self.gallery.search(win.embedding, top_k=2),
+                            threshold,
+                        )
+                        for win in (full[0], full[-1])
+                    )
+                    if (
+                        first.speaker_id
+                        and last.speaker_id
+                        and first.speaker_id != last.speaker_id
+                    ):
+                        rows.extend((first, last))
+                        continue
             rows.append(
-                RegionMatch(
-                    index=region.report.index,
-                    start_seconds=region.report.start_seconds,
-                    end_seconds=region.report.end_seconds,
-                    speaker_id=matches[0]["speaker_id"] if accepted else None,
-                    display_name=matches[0]["display_name"] if accepted else None,
-                    score=float(matches[0]["score"]) if matches else None,
+                self._match_span(
+                    report.index,
+                    report.start_seconds,
+                    report.end_seconds,
+                    matches,
+                    threshold,
                 )
             )
         return tuple(rows)
@@ -112,7 +151,11 @@ class _EngineMatchingMixin(_EngineState):
         }
         if len(matched_ids) > 1:
             status = RecognitionStatus.MULTIPLE_SPEAKERS
-            reason = "different_profiles_matched_in_different_regions"
+            reason = (
+                "different_profiles_matched_within_region"
+                if len({r.index for r in region_matches}) < len(region_matches)
+                else "different_profiles_matched_in_different_regions"
+            )
         elif inconsistent or (
             len(internal.windows) >= 2
             and internal.consistency < self.config.min_input_consistency
@@ -164,6 +207,23 @@ class _EngineMatchingMixin(_EngineState):
             np.dot(l2_normalize(internal.embedding), l2_normalize(profile["embedding"]))
         )
         accepted = score >= effective_threshold
+        if accepted and len(internal.windows) >= 2:
+            matched_ids = {
+                row.speaker_id
+                for row in self._region_matches(internal, threshold)
+                if row.speaker_id is not None
+            }
+            if len(matched_ids) > 1:
+                return VerificationResult(
+                    status=VerificationStatus.LOW_QUALITY,
+                    verified=False,
+                    reason="multiple_speakers",
+                    speaker_id=speaker_id,
+                    display_name=profile["display_name"],
+                    score=None,
+                    threshold=effective_threshold,
+                    analysis=report,
+                )
         return VerificationResult(
             status=VerificationStatus.MATCH
             if accepted

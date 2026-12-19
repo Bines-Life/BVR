@@ -236,7 +236,7 @@ print(analysis.status, analysis.reason, analysis.quality.score)
 - `identified`：最高分超过阈值，并且与第二候选有足够间隔。
 - `unknown`：声纹库为空、最高分不足，或没有注册说话人能匹配。
 - `ambiguous`：两个候选过于接近，或输入内部的说话人窗口不一致。
-- `multiple_speakers`：不同人声片段分别稳定匹配到不同已注册说话人。
+- `multiple_speakers` 表示不同人声片段匹配到不同的已注册说话人。连续对白落在同一个 VAD 段时，BVR 也会检查该段首尾两个互不重叠的完整声纹窗口。两侧各自通过阈值和候选间隔要求后，`region_matches` 会给出两处证据的时间。同一段音频用于 `verify` 时，多人证据会阻止整段通过单人验证。
 - `no_speech`：VAD 没有找到人声，或语义门控确认是音乐、动物声、环境声等非人声。
 - `low_quality`：太短、太轻、削波、有效人声不足等。
 

@@ -101,6 +101,28 @@ def test_threshold_precedence_applies_to_whole_recording_and_regions(engine):
     assert [r.speaker_id for r in result.region_matches] == [None, None]
 
 
+def test_contiguous_voices_use_disjoint_window_evidence(engine):
+    source = (np.concatenate([tone(1, 0, 4), tone(0, 1, 2)]), 16000)
+    result = engine.identify(source)
+    assert len(result.analysis.regions) == 1
+    assert result.status is RecognitionStatus.MULTIPLE_SPEAKERS
+    assert result.reason == "different_profiles_matched_within_region"
+    assert result.speaker_id is None
+    assert [
+        (r.index, r.start_seconds, r.end_seconds, r.speaker_id)
+        for r in result.region_matches
+    ] == [
+        (0, 0.0, 2.0, "alice"),
+        (0, 4.0, 6.0, "bob"),
+    ]
+    verification = engine.verify("alice", source)
+    assert not verification.verified and verification.reason == "multiple_speakers"
+    # The first and last 2 s of this shorter sample share a second of audio.
+    short = engine.identify((np.concatenate([tone(1, 0, 1.5), tone(0, 1, 1.5)]), 16000))
+    assert short.status is not RecognitionStatus.MULTIPLE_SPEAKERS
+    assert len(short.region_matches) == 1
+
+
 def test_long_sample_cannot_hide_another_speaker_on_replace(engine):
     original = engine.gallery.get_profile("alice")["embedding"]
     with pytest.raises(EnrollmentError, match="一致性"):
