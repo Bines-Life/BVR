@@ -58,6 +58,18 @@ class ProjectMetadataMixin(_DecomposerContext):
                 and music_first.overlap_residual_ratio is not None
                 else None
             ),
+            **(
+                {
+                    "music_first_verified_overlap_intervals": list(
+                        music_first.verified_overlap_intervals
+                    ),
+                    "music_first_spatial_overlap_intervals": list(
+                        music_first.spatial_overlap_intervals
+                    ),
+                }
+                if music_first and music_first.verified_overlap_intervals
+                else {}
+            ),
             "music_first_unresolved_overlap": (
                 music_first.unresolved_overlap if music_first is not None else False
             ),

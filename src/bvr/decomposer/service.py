@@ -51,6 +51,7 @@ from .config import DecompositionConfig
 from .context import _DecomposerContext
 from .gating import GatingMixin
 from .music_first import MusicFirstMixin
+from .music_overlap import recover_music_overlap
 from .project_metadata import ProjectMetadataMixin
 from .prototypes import PrototypeMixin
 from .sepformer_continuous import SepFormerContinuousMixin
@@ -264,6 +265,9 @@ class Decomposer(
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
+        candidates, residual_scaled = recover_music_overlap(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
         recovered = recover_stereo_speakers(
             self, master, mixture_scaled, gain, candidates
         )
@@ -271,6 +275,17 @@ class Decomposer(
             candidates = recovered
             residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        music_first = self._music_first_state
+        if music_first is not None and music_first.verified_overlap_intervals:
+            # The music-first RMS flag was recomputed on the final candidates;
+            # background classification can independently raise the same warning.
+            speech_warnings = [
+                w
+                for w in speech_warnings
+                if w != "possible_unresolved_speech_in_background"
+            ]
+            if music_first.unresolved_overlap:
+                speech_warnings.append("possible_unresolved_speech_in_background")
         warnings = list(speech_warnings)
         if self._blind_separation_warning:
             warnings.append(self._blind_separation_warning)
@@ -281,7 +296,6 @@ class Decomposer(
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
-        music_first = getattr(self, "_music_first_state", None)
 
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")

@@ -283,17 +283,21 @@ class BackgroundRenderingMixin(_DecomposerContext):
             if accompaniment_scaled is not None
             else (("audio-tagger",) if self._semantic is not None else ())
         )
-        music_notes = (
-            (
-                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum"
-                if music_first is not None
-                else "Spleeter accompaniment masked to music regions",
+        if music_first is not None and music_first.verified_overlap_intervals:
+            music_models = (*music_models, "sepformer-libri3mix")
+            music_notes = (
+                "accompaniment refined in verified dialogue intervals; parallel view outside the reconstruction sum",
             )
-            if accompaniment_scaled is not None
-            else (
+        elif music_first is not None:
+            music_notes = (
+                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum",
+            )
+        elif accompaniment_scaled is not None:
+            music_notes = ("Spleeter accompaniment masked to music regions",)
+        else:
+            music_notes = (
                 "background region slice; music is not source-separated from overlapping events",
             )
-        )
         music_confidence = region_conf({"music", "singing"})
         if music_first is not None and music_confidence <= 0.0:
             music_confidence = music_first.music_confidence

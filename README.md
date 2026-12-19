@@ -112,7 +112,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 轨道输出规则：
 
-- `speech.*.wav`：常规路由下为 VoxLock 目标说话人提取轨；`music_first` 路由下来自 Spleeter vocal 轨、局部伴奏投影和话轮声纹分组，重叠检测命中时再回退到 SepFormer/VoxLock。
+- `speech.*.wav`：常规路由下为 VoxLock 目标说话人提取轨；`music_first` 路由下来自 Spleeter vocal 轨、局部伴奏投影和话轮声纹分组，重叠检测命中时再回退到 SepFormer/VoxLock。对配乐下误按话轮切分或分离后明显残留的区间，也可在原混音中验证两路同时说话的声音并局部替换，见[配乐对白逐轨评测](docs/MUSIC_OVERLAP_EVALUATION.md)。
 - 默认对 SepFormer stem 做 VAD/原型门控，优先服务干净 4 人以上会议；`--continuous-sepformer-stems` 改为保留完整连续 stem，并按与混合相关度、响应响度和内部声纹一致性筛选，适合混响或持续杂音，代价是干净高人数场景的轨数与分数可能下降。
 - 默认 `adaptive` 模式按 `max_speakers=8` 运行：谱间隔先筛出最多 3 个候选人数，AHC 与谱聚类分别在各候选下生成划分，再按原嵌入空间的时长加权轮廓系数选择最终簇与人数；没有合格谱间隔时由加权轮廓选择人数。盲剥离最多运行 `min(max_speakers + 2, 10)` 次，估计人数作为保留基线，额外盲剥离候选达到最长轨 30% 时仍可保留，最终不超过 `max_speakers`。盲剥离从残差仅扣除最终接受的候选音频，保留串音门控剔除的其他声源供后续提取；区块门控仅在目标相似度过 `extraction_consistency_threshold` 且与竞争原型间隔过 `extraction_consistency_margin` 的片段上保留音频，如果会剔除超过 45% 的候选或没有任何片段达标，则保守回退为不修剪并记录 fallback。窗口化结果在最终化前先从各候选对其他候选至少领先 3 dB、总时长不低于 0.75 秒的区段重建干净声纹锚点，再用 1 秒窗/0.5 秒步长同时检查目标相似度和竞争者间隔；整条没有干净锚点或清理后不足最短时长时保守回退，有干净锚点时允许删除被确认的串音片段或严重混合候选。窗口结果替换全文件结果时会清除前一阶段已失效的 fallback 计数，只报告最终保留路径的统计。
 - 日志后处理只把说话人片段扩展到紧邻、未被原始片段占用的时间；两个说话人面向同一短空隙时都可能进入该空隙，因此保留重叠说话的可能性。可用 `--diarization-boundary-padding 0` 恢复 v0.5 的原始边界。

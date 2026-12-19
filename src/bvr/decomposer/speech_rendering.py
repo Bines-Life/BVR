@@ -13,6 +13,7 @@ from ..timeline import (
     TrackKind,
 )
 from .context import _DecomposerContext
+from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .types import (
     _RenderedTrack,
@@ -124,6 +125,10 @@ class SpeechRenderingMixin(_DecomposerContext):
             if STEREO_ORIGIN in candidate.origins:
                 notes.append(
                     "two independent overlapping voices verified at distinct stereo positions"
+                )
+            elif MUSIC_PAIR_ORIGIN in candidate.origins:
+                notes.append(
+                    "speech images recovered inside verified music-backed overlap intervals; other turns retained"
                 )
             elif candidate.audio is not None:
                 music_first_origin = any(

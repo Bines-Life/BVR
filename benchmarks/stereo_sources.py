@@ -67,8 +67,19 @@ SOURCES = {
 }
 
 
-def verify(root):
-    for name, (_, checksum) in SOURCES.items():
+RAGTIME = "442789__lena-orsa__happy-music-pistachio-ice-cream-ragtime.ogg"
+SONG = "Karissa_Hobbs_-_Lets_Go_Fishin.ogg"
+MUSIC_SOURCES = {
+    RAGTIME: (
+        LIBROSA,
+        "9617c9be55c128177b13c20fbc52178ed482e3545094517efb30a7db2798991e",
+    ),
+    SONG: (LIBROSA, "27b3667c396c1831511aa3c415fcf582b6e8be560cafb844c5b67b76b72c1cb3"),
+}
+
+
+def verify(root, *, music=False):
+    for name, (_, checksum) in (SOURCES | MUSIC_SOURCES if music else SOURCES).items():
         path = root / name
         if (
             not path.is_file()
@@ -79,9 +90,11 @@ def verify(root):
             )
 
 
-def fetch(root):
+def fetch(root, *, music=False):
     root.mkdir(parents=True, exist_ok=True)
-    for name, (locator, expected) in SOURCES.items():
+    for name, (locator, expected) in (
+        SOURCES | MUSIC_SOURCES if music else SOURCES
+    ).items():
         path = root / name
         if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
@@ -104,4 +117,10 @@ def fetch(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    fetch(parser.parse_args().directory)
+    parser.add_argument(
+        "--music",
+        action="store_true",
+        help="also download the music-dialogue benchmark sources",
+    )
+    args = parser.parse_args()
+    fetch(args.directory, music=args.music)
