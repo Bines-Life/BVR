@@ -20,6 +20,8 @@ from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
+from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .types import (
     _RenderedTrack,
@@ -138,6 +140,12 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             elif PROGRAM_ORIGIN in candidate.origins:
                 notes.append("speech separated on a verified spatial dialogue channel")
+            elif PHRASE_ORIGIN in candidate.origins:
+                notes.append("verified voices matched across pauses in the mixture")
+            elif RESIDUAL_ORIGIN in candidate.origins:
+                notes.append(
+                    "three voices checked in the original mixture and after removing one speaker"
+                )
             elif FRAGMENT_ORIGIN in candidate.origins:
                 notes.append(
                     "fragment ownership, local activity and cross-fragment identity checked"
@@ -185,7 +193,9 @@ class SpeechRenderingMixin(_DecomposerContext):
             ):
                 models.extend(("silero-vad", "audio-tagger"))
             if (
-                ACTIVITY_ORIGIN in candidate.origins
+                PHRASE_ORIGIN in candidate.origins
+                or RESIDUAL_ORIGIN in candidate.origins
+                or ACTIVITY_ORIGIN in candidate.origins
                 or FRAGMENT_ORIGIN in candidate.origins
             ):
                 models.extend(

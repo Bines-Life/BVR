@@ -10,7 +10,7 @@ from ..audio import MasterAudio, _resample, normalize_level, remove_dc
 from ..errors import BvrError
 from ..timeline import merge_intervals
 from .context import _DecomposerContext
-from .direct_sources import direct_sources
+from .direct_sources import source_proposals
 from .echo_evidence import guide_order, preserves_echo_guides, reflection_exceptions
 from .echo_filter import EchoPath, estimate_echo
 from .echo_spatial import spatial_fit
@@ -127,39 +127,55 @@ def recover_echo(
         if not consistent_role(engine, dry, "speech"):
             return None
         dry_guides = [replace(g, audio=path.invert(g.audio)) for g in old]
-        parts, views = direct_sources(engine, dry, dry_guides, 2)
-        if parts is None:
-            parts = _isolated_dry(engine, dry, old, path, views)
-        if not parts or len(parts) > cfg.max_speakers:
-            return None
-        wet = [_render(c, path, rate) for c in parts]
-        rem = mix - sum((c.audio for c in wet), start=np.zeros_like(mix))
-        power = np.linalg.norm(mix)
-        if np.linalg.norm(rem) > 0.23 * power or (
-            len(wet) == len(old)
-            and np.linalg.norm(rem) > 0.75 * np.linalg.norm(residual)
-        ):
-            return None
-        if {c.speaker_id for c in old if c.speaker_id} - {c.speaker_id for c in wet}:
-            return None
-        if len(wet) > 1 and not preserves_echo_guides(old, wet, parts, path, rate):
-            return None
-        if len(wet) == 1 and any(
-            c.speaker_id and c.speaker_id != wet[0].speaker_id for c in old
-        ):
-            return None
-        if master.channels == 2:
-            side = gain * remove_dc(
-                _resample(
-                    (master.samples[:, 0] - master.samples[:, 1]) * 0.5,
-                    master.sample_rate,
-                    rate,
-                )
-            )
-            if np.linalg.norm(side) > 0.04 * power and not spatial_fit(
-                side, parts, path, rate
-            ):
-                return None
-        return guide_order(old, wet), rem
+        for parts, views in source_proposals(engine, dry, dry_guides, 2):
+            if parts is None:
+                parts = _isolated_dry(engine, dry, old, path, views)
+            if parts and len(parts) <= cfg.max_speakers:
+                try:
+                    accepted = _verify_wet(
+                        master, mix, gain, old, residual, parts, path, rate
+                    )
+                except (
+                    BvrError,
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    np.linalg.LinAlgError,
+                ):
+                    continue
+                if accepted is not None:
+                    return accepted
+        return None
     except (BvrError, RuntimeError, OSError, ValueError, np.linalg.LinAlgError):
         return None
+
+
+def _verify_wet(master, mix, gain, old, residual, parts, path, rate):
+    wet = [_render(c, path, rate) for c in parts]
+    rem = mix - sum((c.audio for c in wet), start=np.zeros_like(mix))
+    power = np.linalg.norm(mix)
+    if np.linalg.norm(rem) > 0.23 * power or (
+        len(wet) == len(old) and np.linalg.norm(rem) > 0.75 * np.linalg.norm(residual)
+    ):
+        return None
+    if {c.speaker_id for c in old if c.speaker_id} - {c.speaker_id for c in wet}:
+        return None
+    if len(wet) > 1 and not preserves_echo_guides(old, wet, parts, path, rate):
+        return None
+    if len(wet) == 1 and any(
+        c.speaker_id and c.speaker_id != wet[0].speaker_id for c in old
+    ):
+        return None
+    if master.channels == 2:
+        side = gain * remove_dc(
+            _resample(
+                (master.samples[:, 0] - master.samples[:, 1]) * 0.5,
+                master.sample_rate,
+                rate,
+            )
+        )
+        if np.linalg.norm(side) > 0.04 * power and not spatial_fit(
+            side, parts, path, rate
+        ):
+            return None
+    return guide_order(old, wet), rem

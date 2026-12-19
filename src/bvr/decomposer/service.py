@@ -61,6 +61,8 @@ from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
+from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
+from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
 from .sepformer_recovery import SepFormerRecoveryMixin
@@ -325,6 +327,8 @@ class Decomposer(
                     ANCHOR_CHECK,
                     ACTIVITY_ORIGIN,
                     FRAGMENT_ORIGIN,
+                    RESIDUAL_ORIGIN,
+                    PHRASE_ORIGIN,
                 )
             )
             for c in candidates

@@ -87,29 +87,7 @@ def _supported_candidates(
                 )
             if len(candidates) != count:
                 continue
-            signals = [x, *sources]
-            if count > 2:
-                signals.extend(sources[i] + sources[j] for i, j in pairs)
-            signals = [normalize_level(a) for a in signals]
-            # Reject decisions that disappear when the analysis context moves.
-            for offset in (0, round(0.8 * rate)):
-                data = diarizer.local_activity(signals, offset)
-                if data is None:
-                    break
-                labels, centers, hop = data
-                if not _supports_sources(labels, hop, count):
-                    break
-                if (
-                    offset == 0
-                    and not holds_identity(
-                        engine, candidates, labels[1 : 1 + count], centers, hop
-                    )
-                    and not retained_voice_with_interjection(
-                        engine, x, guides, candidates, labels, centers, hop
-                    )
-                ):
-                    break
-            else:
+            if confirms_activity(engine, x, sources, candidates, guides):
                 engine._assign_known_identities(candidates)
                 known = [c.speaker_id for c in candidates if c.speaker_id]
                 if len(known) == len(set(known)):
@@ -117,3 +95,33 @@ def _supported_candidates(
         if options:
             break
     return None
+
+
+def confirms_activity(engine, x, sources, candidates, guides=None) -> bool:
+    """Verify each output alone and in every pair, including after a context shift."""
+    diarizer = engine._diarizer
+    if diarizer is None:
+        return False
+    count = len(candidates)
+    signals = [x, *sources]
+    if count > 2:
+        signals.extend(a + b for a, b in combinations(sources, 2))
+    signals = [normalize_level(a) for a in signals]
+    for offset in (0, round(0.8 * engine.sample_rate)):
+        data = diarizer.local_activity(signals, offset)
+        if data is None:
+            return False
+        labels, centers, hop = data
+        if not _supports_sources(labels, hop, count):
+            return False
+        if (
+            offset == 0
+            and not holds_identity(
+                engine, candidates, labels[1 : 1 + count], centers, hop
+            )
+            and not retained_voice_with_interjection(
+                engine, x, guides, candidates, labels, centers, hop
+            )
+        ):
+            return False
+    return True

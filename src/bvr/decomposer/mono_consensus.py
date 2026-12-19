@@ -10,12 +10,15 @@ import numpy as np
 from ..errors import BvrError
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
-from .direct_sources import direct_sources
+from .direct_sources import source_proposals
 from .fragment_groups import reassemble
 from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
+from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .residual_windows import contains_two_voices
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 
@@ -44,49 +47,81 @@ def recover_mono(
     norm = float(np.linalg.norm(x))
     old_ratio = float(np.linalg.norm(residual)) / max(1e-12, norm)
     usual_retry = old_ratio >= 0.30 and len(old) <= 3
-    if norm < 1e-7 or (not usual_retry and len(old) < 3):
+    if norm < 1e-7:
         return None
     try:
+        if (
+            not usual_retry
+            and len(old) < 3
+            and not (
+                len(old) == 2
+                and cfg.max_speakers >= 3
+                and contains_two_voices(engine, old)
+            )
+        ):
+            return None
         if not consistent_role(engine, x, "speech"):
             return None
         minimum = max(2, len(old)) if usual_retry else 2
-        candidates, _ = direct_sources(
+        for candidates, _ in source_proposals(
             engine, x, old, minimum, allow_fragments=len(old) >= 3
+        ):
+            if candidates:
+                try:
+                    accepted = _accept(
+                        engine, x, old, candidates, old_ratio, usual_retry, norm
+                    )
+                except (
+                    BvrError,
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    np.linalg.LinAlgError,
+                ):
+                    continue
+                if accepted is not None:
+                    return accepted
+        return None
+    except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+        return None
+
+
+def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
+    rate = engine.sample_rate
+    if len(candidates) < len(old):
+        return reassemble(engine, x, old, candidates, old_ratio)
+    recovered_triple = len(candidates) == 3 and any(
+        RESIDUAL_ORIGIN in c.origins or PHRASE_ORIGIN in c.origins for c in candidates
+    )
+    if not usual_retry and not recovered_triple:
+        return None
+    empty = np.zeros_like(x)
+    if not accounted_speech(old, candidates, empty, empty, rate):
+        return None
+    # Keep gallery IDs and a reliable existing slot order. An old mixed
+    # guide is only an ordering preference, never a vote for source count.
+    affinity = np.array(
+        [[correlation(g.audio, c.audio) for c in candidates] for g in old]
+    )
+    orders = [
+        indices
+        for indices in permutations(range(len(candidates)), len(old))
+        if all(
+            g.speaker_id is None or g.speaker_id == candidates[i].speaker_id
+            for g, i in zip(old, indices, strict=True)
         )
-        if candidates is None:
-            return None
-        if len(candidates) < len(old):
-            return reassemble(engine, x, old, candidates, old_ratio)
-        if not usual_retry:
-            return None
-        empty = np.zeros_like(x)
-        if not accounted_speech(old, candidates, empty, empty, rate):
-            return None
-        # Keep gallery IDs and a reliable existing slot order. An old mixed
-        # guide is only an ordering preference, never a vote for source count.
-        affinity = np.array(
-            [[correlation(g.audio, c.audio) for c in candidates] for g in old]
-        )
-        orders = [
-            indices
-            for indices in permutations(range(len(candidates)), len(old))
-            if all(
-                g.speaker_id is None or g.speaker_id == candidates[i].speaker_id
-                for g, i in zip(old, indices, strict=True)
-            )
-        ]
-        if not orders:
-            return None
-        order = max(
-            orders, key=lambda ids: sum(affinity[j, i] for j, i in enumerate(ids))
-        )
-        result = [
-            candidates[i]
-            for i in (*order, *(k for k in range(len(candidates)) if k not in order))
-        ]
-        # Keep a well-isolated old speaker byte-for-byte when the two estimates
-        # agree on the isolated waveform. This matters when only a second
-        # (or third) person was missing.
+    ]
+    if not orders:
+        return None
+    order = max(orders, key=lambda ids: sum(affinity[j, i] for j, i in enumerate(ids)))
+    result = [
+        candidates[i]
+        for i in (*order, *(k for k in range(len(candidates)) if k not in order))
+    ]
+    # Keep a well-isolated old speaker byte-for-byte when the two estimates
+    # agree on the isolated waveform. This matters when only a second
+    # (or third) person was missing.
+    if not recovered_triple:
         for j, i in enumerate(order):
             g, c = old[j], result[j]
             others = [
@@ -106,17 +141,25 @@ def recover_mono(
                         dict.fromkeys((*g.origins, "retained_consensus_guide"))
                     ),
                 )
-        rem = x - sum((c.audio for c in result), start=np.zeros_like(x))
-        ratio = float(np.linalg.norm(rem)) / norm
-        if (
-            ratio > 0.25
-            or ratio > 0.62 * old_ratio
-            or not any(
-                any(o in c.origins for o in (ORIGIN, PROMPTED_ORIGIN, ACTIVITY_ORIGIN))
-                for c in result
+    rem = x - sum((c.audio for c in result), start=np.zeros_like(x))
+    ratio = float(np.linalg.norm(rem)) / norm
+    if (
+        ratio > 0.25
+        or ratio
+        > (min(0.18, old_ratio + 0.025) if recovered_triple else 0.62 * old_ratio)
+        or not any(
+            any(
+                o in c.origins
+                for o in (
+                    ORIGIN,
+                    PROMPTED_ORIGIN,
+                    ACTIVITY_ORIGIN,
+                    RESIDUAL_ORIGIN,
+                    PHRASE_ORIGIN,
+                )
             )
-        ):
-            return None
-        return result, rem
-    except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+            for c in result
+        )
+    ):
         return None
+    return result, rem

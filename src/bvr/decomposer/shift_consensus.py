@@ -51,7 +51,7 @@ def _groups(raw: np.ndarray, count: int, reference_norm: float) -> list[np.ndarr
     return result
 
 
-def _local_agreement(a: np.ndarray, b: np.ndarray, rate: int) -> bool:
+def disputed_tiles(a: np.ndarray, b: np.ndarray, rate: int) -> np.ndarray:
     # A good whole-clip correlation can hide a lost or exchanged phrase.
     size = max(1, round(0.32 * rate))
     n = a.shape[1]
@@ -62,7 +62,11 @@ def _local_agreement(a: np.ndarray, b: np.ndarray, rate: int) -> bool:
     active = energy > 0.025 * energy.max(axis=1, keepdims=True)
     cross = (x * y).sum(axis=-1)
     bad = (cross < 0.65 * np.sqrt(ex * ey)) | (np.minimum(ex, ey) < 0.14 * energy)
-    return not np.any(active & bad)
+    return active & bad
+
+
+def _local_agreement(a: np.ndarray, b: np.ndarray, rate: int) -> bool:
+    return not np.any(disputed_tiles(a, b, rate))
 
 
 def stable_groups(

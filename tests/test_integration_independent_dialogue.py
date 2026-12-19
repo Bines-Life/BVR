@@ -113,3 +113,26 @@ def test_each_fragment_stays_with_its_speaker(run, windows, dual_mono):
             )
             > 12
         )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("sentences", [1, 3])
+def test_recovers_third_voice_from_residual_in_a_merged_two_track_scene(run, sentences):
+    clip, extract = run
+    names = ("7176-92135-0009.flac", "8455-210777-0023.flac", "6829-68769-0002.flac")
+    refs = [
+        np.pad(clip(name, level)[: 4 * RATE], (round(offset * RATE), 0))
+        for name, level, offset in zip(
+            names, (0.060, 0.048, 0.052), (0, 0.36, 0.72), strict=True
+        )
+    ]
+    n = max(map(len, refs))
+    refs = [np.tile(np.pad(z, (0, n - len(z))), sentences) for z in refs]
+    tracks = extract(sum(refs), refs)
+    for t, ref, floor in zip(tracks, refs, (12, 10, 13), strict=True):
+        assert (
+            min(
+                si_sdr(t[lo : lo + n], ref[lo : lo + n]) for lo in range(0, len(ref), n)
+            )
+            > floor
+        )

@@ -164,10 +164,12 @@ def verify(
 def fetch(
     root, *, music=False, mono_holdout=False, echo_holdout=False, activity_holdout=False
 ):
+    fetch_files(root, _sources(music, mono_holdout, echo_holdout, activity_holdout))
+
+
+def fetch_files(root, sources):
     root.mkdir(parents=True, exist_ok=True)
-    for name, (locator, expected) in _sources(
-        music, mono_holdout, echo_holdout, activity_holdout
-    ).items():
+    for name, (locator, expected) in sources.items():
         path = root / name
         if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
