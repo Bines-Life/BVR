@@ -7,6 +7,7 @@ import pytest
 from bvr import Decomposer, DecompositionConfig
 from bvr.cli.parser import build_parser
 from bvr.config import EngineConfig
+from bvr.decomposer.gallery_complement import recover_gallery_complement
 from bvr.decomposer.gallery_guidance import (
     _attribute_residual,
     _covers_existing,
@@ -175,6 +176,64 @@ def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp
     assert not _covers_existing([short], voices, 16000)
     assert _covers_existing([short], voices, 16000, align_to_clips=True)
     assert not _covers_existing([short], voices[1:], 16000, align_to_clips=True)
+
+
+def test_remainder_can_win_a_weak_name_from_an_anchor_without_losing_its_waveform(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path)
+    gallery = Gallery(
+        tmp_path / "competition.sqlite",
+        model_id="test",
+        model_sha256="test",
+        embedding_dim=5,
+    )
+    for i, name in enumerate("abc", 1):
+        vector = np.zeros(5)
+        vector[0], vector[i] = 0.8, 0.6
+        gallery.upsert_profile(name, vector)
+    profiles = gallery.search_snapshot()
+    first, second = [_tone(f, 0.1, 3) for f in (220, 440)]
+    mix = first + second
+    exact = np.array([0.8, 0, 0.6, 0, 0])
+    similar = np.array([0.6, 0, 0.25, 0, 0.76])
+    similar /= np.linalg.norm(similar)
+    engine._track_identity_embedding = lambda c: (
+        exact
+        if c.origins == ("strong",) or c.audio @ second > c.audio @ first
+        else similar
+    )
+    candidate = lambda audio: _candidate(audio, "blind", engine._embedder)
+    native = [candidate(first), candidate(second * 0.8), candidate(second * 0.2)]
+    alternative = [candidate(second), candidate(first)]
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_complement.rate_masks", lambda *a, **k: alternative
+    )
+    old = replace(native[0], speaker_id="b")
+    previous = [old, candidate(second * 0.2)]
+    result = recover_gallery_complement(
+        engine, profiles, mix, native, previous, np.empty(0)
+    )
+    assert result is not None
+    tracks, residual = result
+    named = next(c for c in tracks if c.speaker_id == "b")
+    unknown = next(c for c in tracks if c.speaker_id is None)
+    assert np.corrcoef(named.audio, second)[0, 1] > 0.99
+    np.testing.assert_array_equal(unknown.audio, first)
+    assert unknown.identity_ambiguous and unknown.identity_score is None
+    assert old.speaker_id == "b" and native[0].speaker_id is None
+    np.testing.assert_allclose(named.audio + unknown.audio + residual, mix, atol=1e-7)
+    previous[0] = replace(old, origins=("strong",))
+    assert (
+        recover_gallery_complement(engine, profiles, mix, native, previous, np.empty(0))
+        is None
+    )
+    previous[0] = old
+    alternative[:] = [candidate(first), candidate(first)]
+    assert (
+        recover_gallery_complement(engine, profiles, mix, native, previous, np.empty(0))
+        is None
+    )
 
 
 def test_rejoin_a_split_registered_voice_only_if_a_second_render_confirms_it(

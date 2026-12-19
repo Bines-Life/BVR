@@ -10,6 +10,7 @@ from ..gallery import GallerySearchSnapshot, decide_match
 from ..types import RecognitionStatus
 from .constants import _WINDOWED_SEPARATION_WINDOW_SECONDS
 from .context import _DecomposerContext
+from .gallery_complement import recover_gallery_complement
 from .gallery_guidance import (
     _analyze_local_track,
     _attribute_residual,
@@ -132,10 +133,9 @@ def recover_short_gallery_tracks(
         return None
     prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
     limit = cfg.num_speakers if cfg.num_speakers > 0 else cfg.max_speakers
+    pair_allowed = limit >= 2 and cfg.num_speakers in (-1, 2) and len(prior_names) < 2
     try_pair = (
-        limit >= 2
-        and cfg.num_speakers in (-1, 2)
-        and len(prior_names) < 2
+        pair_allowed
         and (len(previous) < 2 or len(profiles) > len(prior_names))
         and (len(previous) <= 2 or allow_turn_merges)
     )
@@ -145,7 +145,8 @@ def recover_short_gallery_tracks(
         and len(profiles) >= separator.num_sources
         and len(previous) <= separator.num_sources
     )
-    if not (try_pair or try_crowd):
+    try_complement = allow_dense and pair_allowed and 1 <= len(previous) <= 2
+    if not (try_pair or try_crowd or try_complement):
         return None
     band = butter(4, (2200, 3650), fs=rate, btype="bandpass", output="sos")
     stems = rate_masks(engine, speech, band, alternate=False)
@@ -155,10 +156,36 @@ def recover_short_gallery_tracks(
         )
         if crowd is not None:
             return crowd
-    if try_pair and allow_dense and len(stems) == 3 and len(previous) == 1:
-        return recover_split_voice(engine, profiles, speech, stems, previous[0], band)
-    if not try_pair or len(stems) != 2:
-        return None
+    first = None
+    if try_pair and len(stems) == 2:
+        first = _recover_two_masks(
+            engine, profiles, speech, stems, previous, band, allow_turn_merges
+        )
+    elif try_pair and allow_dense and len(stems) == 3 and len(previous) == 1:
+        first = recover_split_voice(engine, profiles, speech, stems, previous[0], band)
+    if try_complement:
+        try:
+            completed = recover_gallery_complement(
+                engine, profiles, speech, stems, first[0] if first else previous, band
+            )
+        except _MODEL_ERRORS:
+            if first is None:
+                raise
+        else:
+            if completed is not None:
+                return completed
+    return first
+
+
+def _recover_two_masks(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    speech: np.ndarray,
+    stems: list[_SpeechCandidate],
+    previous: list[_SpeechCandidate],
+    band: np.ndarray,
+    allow_turn_merges: bool,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     original = None
     vox_error = None
     if engine._extractor is not None:

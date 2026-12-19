@@ -70,13 +70,14 @@ def _covers_existing(
     rate: int,
     *,
     align_to_clips: bool = False,
+    gain_window_seconds: float = 0.5,
 ) -> bool:
     """Protect existing voices, including anonymous ones, at local mixture gains."""
     if not previous:
         return True
     error = np.zeros(len(previous))
     energy = np.zeros(len(previous))
-    hop = rate // 2
+    hop = max(1, round(rate * gain_window_seconds))
     length = len(previous[0].audio)
     edges = {*range(0, length, hop), length}
     if align_to_clips:
