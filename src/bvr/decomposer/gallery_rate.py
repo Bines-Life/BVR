@@ -50,44 +50,23 @@ class _Match:
     supported: bool
 
 
-class _Cohort:
-    def __init__(self, profiles: GallerySearchSnapshot) -> None:
-        self.profiles = profiles
-        self.names = [row["id"] for row, _ in profiles.profiles]
-        self.prototypes = np.stack([vector for _, vector in profiles.profiles])
-        self.mean = self.prototypes.mean(axis=0)
-        centered = self.prototypes - self.mean
-        self.centered = centered / np.maximum(
-            np.linalg.norm(centered, axis=1, keepdims=True), 1e-12
+def _probe(
+    engine: _DecomposerContext, profiles: GallerySearchSnapshot, track: _SpeechCandidate
+) -> _Match | None:
+    vector = engine._track_identity_embedding(track)
+    if vector is None:
+        return None
+    cfg = engine._identity_config
+    ranked = profiles.search(vector, top_k=2)
+    decision = decide_match(ranked, cfg)
+    owner = ranked[0]["speaker_id"]
+    supported = (
+        decision.status is RecognitionStatus.IDENTIFIED
+        and profiles.supports_centered(
+            vector, owner, decision.threshold, cfg.match_margin
         )
-
-    def probe(self, engine: _DecomposerContext, c: _SpeechCandidate) -> _Match | None:
-        """Test the raw gallery winner in both the original and centered spaces."""
-        vector = engine._track_identity_embedding(c)
-        if vector is None:
-            return None
-        cfg = engine._identity_config
-        ranked = self.profiles.search(vector, top_k=2)
-        decision = decide_match(ranked, cfg)
-        owner = ranked[0]["speaker_id"]
-        if decision.status is not RecognitionStatus.IDENTIFIED:
-            return _Match(owner, decision.status, False)
-        if len(self.names) <= 2:
-            return _Match(owner, decision.status, True)
-        query = l2_normalize(vector)
-        delta = query - self.mean
-        # Shared channel and corpus characteristics can inflate the cosine to
-        # every prototype. The raw score remains the reported gallery score.
-        fused = (
-            self.prototypes @ query
-            + self.centered @ delta / max(float(np.linalg.norm(delta)), 1e-12)
-        ) / 2
-        i = self.names.index(owner)
-        supported = (
-            fused[i] >= decision.threshold
-            and fused[i] - np.max(np.delete(fused, i)) >= cfg.match_margin
-        )
-        return _Match(owner, decision.status, bool(supported))
+    )
+    return _Match(owner, decision.status, supported)
 
 
 def recover_rate_pair(
@@ -105,7 +84,7 @@ def recover_rate_pair(
         return None
     return _verified_pair(
         engine,
-        _Cohort(profiles),
+        profiles,
         speech,
         stems,
         alternative,
@@ -116,14 +95,13 @@ def recover_rate_pair(
 
 def _verified_pair(
     engine: _DecomposerContext,
-    cohort: _Cohort,
+    profiles: GallerySearchSnapshot,
     speech: np.ndarray,
     stems: list[_SpeechCandidate],
     alternative: list[_SpeechCandidate],
     previous: list[_SpeechCandidate],
     allow_turn_merges: bool,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
-    profiles = cohort.profiles
     wave = _matrix(stems, voice=False) @ _matrix(alternative, voice=False).T
     order = np.argmax(wave, axis=1)
     if order[0] == order[1]:
@@ -144,8 +122,8 @@ def _verified_pair(
     engine._assign_known_identities(tracks, snapshot=profiles)
     probes = []
     for track, other in zip(tracks, alternative, strict=True):
-        first = cohort.probe(engine, track)
-        second = cohort.probe(engine, other)
+        first = _probe(engine, profiles, track)
+        second = _probe(engine, profiles, other)
         if first is None or second is None or track.identity_model is None:
             return None
         probes.append((first, second))
@@ -170,7 +148,7 @@ def _verified_pair(
         if len(previous) != 1 or len(names) != 1 or len(profiles) <= 2:
             return None
         source = previous[0]
-        prior = cohort.probe(engine, source)
+        prior = _probe(engine, profiles, source)
         if prior is None or (prior.top == source.speaker_id and prior.supported):
             return None
         unknown = next(i for i, c in enumerate(tracks) if c.speaker_id is None)
@@ -199,10 +177,9 @@ def recover_split_voice(
     band: np.ndarray,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """Recover a second person when two masks contain the same registered voice."""
-    cohort = _Cohort(profiles)
     claims: dict[str, list[int]] = {}
     for i, stem in enumerate(stems):
-        match = cohort.probe(engine, stem)
+        match = _probe(engine, profiles, stem)
         if match is not None and match.status is RecognitionStatus.IDENTIFIED:
             claims.setdefault(match.top, []).append(i)
     for owner, indices in claims.items():
@@ -245,10 +222,12 @@ def recover_split_voice(
     ):
         return None
     for estimate in (combined, target):
-        vote = cohort.probe(engine, estimate)
+        vote = _probe(engine, profiles, estimate)
         if vote is None or vote.top != owner or not vote.supported:
             return None
-    result = _verified_pair(engine, cohort, speech, pair, [other, target], [old], False)
+    result = _verified_pair(
+        engine, profiles, speech, pair, [other, target], [old], False
+    )
     if result is None:
         return None
     tracks, residual = result
@@ -264,7 +243,7 @@ def recover_split_voice(
 
 def _next_voice(
     engine: _DecomposerContext,
-    cohort: _Cohort,
+    profiles: GallerySearchSnapshot,
     native: list[_SpeechCandidate],
     alternate: list[_SpeechCandidate],
     taken: dict[str, np.ndarray],
@@ -283,8 +262,8 @@ def _next_voice(
             or voice[i, j] < engine._engine_config.match_threshold
         ):
             continue
-        first = cohort.probe(engine, native[i])
-        second = cohort.probe(engine, alternate[j])
+        first = _probe(engine, profiles, native[i])
+        second = _probe(engine, profiles, alternate[j])
         if (
             first is None
             or second is None
@@ -373,7 +352,6 @@ def recover_rate_crowd(
     band: np.ndarray,
     limit: int,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
-    cohort = _Cohort(profiles)
     initial = len(native)
     mixture_level = float(np.linalg.norm(speech))
     residual = speech
@@ -384,7 +362,9 @@ def recover_rate_crowd(
         if sources:
             native = rate_masks(engine, residual, band, alternate=False)
         alternate = rate_masks(engine, residual, band, alternate=True)
-        chosen = _next_voice(engine, cohort, native, alternate, sources, mixture_level)
+        chosen = _next_voice(
+            engine, profiles, native, alternate, sources, mixture_level
+        )
         if chosen is None:
             if len(sources) >= initial and (
                 len(sources) == initial

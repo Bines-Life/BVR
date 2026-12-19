@@ -65,6 +65,27 @@ def two_turns(first, second):
     return (np.concatenate([first, np.zeros(16000, dtype="float32"), second]), 16000)
 
 
+def test_clean_impostor_retains_raw_scores_and_respects_calibration(engine):
+    engine.gallery.upsert_profile("bob", np.array([-1, 0]), replace=True)
+    angle = np.deg2rad(-15)
+    engine.gallery.upsert_profile("third", np.array([np.cos(angle), np.sin(angle)]))
+    angle = np.deg2rad(55)
+    speech = tone(np.cos(angle), np.sin(angle), 4)
+    query = (np.pad(speech, 8000), 16000)
+    result = engine.identify(query, top_k=1)
+    assert result.status is RecognitionStatus.AMBIGUOUS
+    assert result.reason == "insufficient_gallery_contrast"
+    assert result.score == pytest.approx(np.cos(angle))
+    assert result.candidates[0].speaker_id == "alice" and result.speaker_id is None
+    assert [r.speaker_id for r in result.region_matches] == [None]
+    assert engine.identify(query, threshold=0.525).speaker_id == "alice"
+    assert engine.verify("alice", query).verified
+    # A recording with speech throughout has no independent background estimate.
+    assert engine.identify((speech, 16000)).speaker_id == "alice"
+    engine.gallery.set_threshold("alice", 0.525)
+    assert engine.identify(query).speaker_id == "alice"
+
+
 def test_close_region_winners_do_not_invent_multiple_speakers(engine):
     query = two_turns(tone(1, 0.99), tone(0.99, 1))
     result = engine.identify(query, top_k=1)

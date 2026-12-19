@@ -8,9 +8,10 @@ import numpy as np
 
 from ..audio import AudioInput
 from ..calibration import compute_calibration
+from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS
 from ..embedding import l2_normalize
 from ..errors import EnrollmentError
-from ..gallery import decide_match, match_cutoff
+from ..gallery import GalleryDecision, GallerySearchSnapshot, decide_match, match_cutoff
 from ..types import (
     AnalysisStatus,
     CalibrationReport,
@@ -35,15 +36,50 @@ def _validated_threshold(value: float | None) -> float | None:
 
 
 class _EngineMatchingMixin(_EngineState):
+    def _recording_decision(
+        self,
+        profiles: GallerySearchSnapshot,
+        embedding: np.ndarray | None,
+        ranked: list[dict],
+        threshold: float | None,
+        corroborate: bool,
+    ) -> GalleryDecision:
+        decision = decide_match(ranked, self.config, threshold)
+        if (
+            corroborate
+            and decision.status is RecognitionStatus.IDENTIFIED
+            and embedding is not None
+            and ranked[0]["threshold"] is None
+            and ranked[0]["gallery_threshold"] is None
+            and not profiles.supports_centered(
+                embedding,
+                ranked[0]["speaker_id"],
+                decision.threshold,
+                self.config.match_margin,
+            )
+        ):
+            return GalleryDecision(
+                RecognitionStatus.AMBIGUOUS,
+                "insufficient_gallery_contrast",
+                decision.threshold,
+                decision.margin,
+            )
+        return decision
+
     def _match_span(
         self,
         index: int,
         start: float,
         end: float,
-        ranked: list[dict],
+        embedding: np.ndarray,
+        profiles: GallerySearchSnapshot,
         threshold: float | None,
+        corroborate: bool,
     ) -> RegionMatch:
-        decision = decide_match(ranked, self.config, threshold)
+        ranked = profiles.search(embedding, top_k=2)
+        decision = self._recording_decision(
+            profiles, embedding, ranked, threshold, corroborate
+        )
         accepted = decision.status is RecognitionStatus.IDENTIFIED
         return RegionMatch(
             index=index,
@@ -55,17 +91,20 @@ class _EngineMatchingMixin(_EngineState):
         )
 
     def _region_matches(
-        self, internal: _AnalysisInternal, threshold: float | None
+        self,
+        internal: _AnalysisInternal,
+        profiles: GallerySearchSnapshot,
+        threshold: float | None,
+        corroborate: bool = False,
     ) -> tuple[RegionMatch, ...]:
         rows: list[RegionMatch] = []
         for region in internal.regions:
             if not region.report.accepted or region.embedding is None:
                 continue
-            matches = self.gallery.search(region.embedding, top_k=2)
             report = region.report
             # A VAD span can include a change of voice without a pause. Only
             # report evidence from complete, disjoint windows at its ends.
-            if len(matches) == 2 and len(region.windows) >= 2:
+            if len(profiles) >= 2 and len(region.windows) >= 2:
                 full = [win for win in region.windows if win.weight == 1.0]
                 if full and full[0].end_seconds <= full[-1].start_seconds:
                     first, last = (
@@ -73,8 +112,10 @@ class _EngineMatchingMixin(_EngineState):
                             report.index,
                             win.start_seconds,
                             win.end_seconds,
-                            self.gallery.search(win.embedding, top_k=2),
+                            win.embedding,
+                            profiles,
                             threshold,
+                            corroborate,
                         )
                         for win in (full[0], full[-1])
                     )
@@ -90,8 +131,10 @@ class _EngineMatchingMixin(_EngineState):
                     report.index,
                     report.start_seconds,
                     report.end_seconds,
-                    matches,
+                    region.embedding,
+                    profiles,
                     threshold,
+                    corroborate,
                 )
             )
         return tuple(rows)
@@ -126,8 +169,22 @@ class _EngineMatchingMixin(_EngineState):
                 analysis=report,
             )
 
+        profiles = self.gallery.search_snapshot()
+        snr = report.quality.estimated_snr_db
+        # The raw and centered scores were evaluated together on clean ERes2Net
+        # recordings. Preserve calibrated cutoffs and the noisy-input decision.
+        corroborate = (
+            threshold is None
+            and self.config.embedding_model == "eres2net_base"
+            and self.config.use_full_context_embedding
+            and not self.config.legacy_raw_context
+            and self.config.match_threshold
+            == SPEAKER_MODEL_MATCH_THRESHOLDS["eres2net_base"]
+            and snr is not None
+            and snr >= 15.0
+        )
         ranked = (
-            self.gallery.search(internal.embedding, top_k=requested_top_k + 1)
+            profiles.search(internal.embedding, top_k=requested_top_k + 1)
             if internal.embedding is not None
             else []
         )
@@ -143,9 +200,13 @@ class _EngineMatchingMixin(_EngineState):
                     margin=margin,
                 )
             )
-        decision = decide_match(ranked, self.config, threshold)
+        decision = self._recording_decision(
+            profiles, internal.embedding, ranked, threshold, corroborate
+        )
         status, reason = decision.status, decision.reason
-        region_matches = self._region_matches(internal, threshold)
+        region_matches = self._region_matches(
+            internal, profiles, threshold, corroborate
+        )
         matched_ids = {
             row.speaker_id for row in region_matches if row.speaker_id is not None
         }
@@ -210,7 +271,9 @@ class _EngineMatchingMixin(_EngineState):
         if accepted and len(internal.windows) >= 2:
             matched_ids = {
                 row.speaker_id
-                for row in self._region_matches(internal, threshold)
+                for row in self._region_matches(
+                    internal, self.gallery.search_snapshot(), threshold
+                )
                 if row.speaker_id is not None
             }
             if len(matched_ids) > 1:

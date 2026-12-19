@@ -177,6 +177,13 @@ def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp
     assert _covers_existing([short], voices, 16000, align_to_clips=True)
     assert not _covers_existing([short], voices[1:], 16000, align_to_clips=True)
 
+    # Crosstalk gating can attenuate several syllables inside a single clip.
+    gated = replace(voices[0], audio=voices[0].audio.copy())
+    gated.audio.reshape(-1, 1600)[::2] = 0
+    assert not _covers_existing([gated], voices, 16000)
+    assert _covers_existing([gated], voices, 16000, gain_window_seconds=0.1)
+    assert not _covers_existing([gated], voices[1:], 16000, gain_window_seconds=0.1)
+
 
 def test_remainder_can_win_a_weak_name_from_an_anchor_without_losing_its_waveform(
     tmp_path, monkeypatch

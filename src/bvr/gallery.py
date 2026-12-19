@@ -11,6 +11,7 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -96,6 +97,35 @@ class GallerySearchSnapshot:
 
     def __len__(self) -> int:
         return len(self.profiles)
+
+    @cached_property
+    def _centered_space(
+        self,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
+        prototypes = np.stack([vector for _, vector in self.profiles])
+        mean = prototypes.mean(axis=0)
+        centered = prototypes - mean
+        centered /= np.maximum(np.linalg.norm(centered, axis=1, keepdims=True), 1e-12)
+        indices = {row["id"]: i for i, (row, _) in enumerate(self.profiles)}
+        return prototypes, mean, centered, indices
+
+    def supports_centered(
+        self, embedding: np.ndarray, owner: str, threshold: float, margin: float
+    ) -> bool:
+        """Cross-check an accepted raw winner after removing the gallery mean."""
+        if len(self) <= 2:
+            return True
+        prototypes, mean, centered, indices = self._centered_space
+        query = l2_normalize(embedding)
+        delta = query - mean
+        fused = (
+            prototypes @ query
+            + centered @ delta / max(float(np.linalg.norm(delta)), 1e-12)
+        ) / 2
+        i = indices[owner]
+        return bool(
+            fused[i] >= threshold and fused[i] - np.max(np.delete(fused, i)) >= margin
+        )
 
     def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
         query = np.asarray(embedding, dtype=np.float32).reshape(-1)

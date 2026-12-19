@@ -10,7 +10,7 @@ from ..embedding import l2_normalize
 from ..gallery import GallerySearchSnapshot
 from .context import _DecomposerContext
 from .gallery_guidance import _analyze_local_track, _covers_existing
-from .gallery_rate import _Cohort, _matrix, rate_masks
+from .gallery_rate import _matrix, _probe, rate_masks
 from .types import _SpeechCandidate
 
 _ORIGIN = "sepformer:gallery_complement"
@@ -46,7 +46,7 @@ def _remainder_pair(
 
 def _name_pair(
     engine: _DecomposerContext,
-    cohort: _Cohort,
+    profiles: GallerySearchSnapshot,
     pair: list[_SpeechCandidate],
     other: list[_SpeechCandidate],
 ) -> bool:
@@ -58,10 +58,10 @@ def _name_pair(
         ):
             return False
     for estimates in (pair, other):
-        engine._assign_known_identities(estimates, snapshot=cohort.profiles)
-    if not _confirmed_claim(engine, cohort, pair, other, 1):
+        engine._assign_known_identities(estimates, snapshot=profiles)
+    if not _confirmed_claim(engine, profiles, pair, other, 1):
         return False
-    if not _confirmed_claim(engine, cohort, pair, other, 0):
+    if not _confirmed_claim(engine, profiles, pair, other, 0):
         first = pair[0]
         if first.identity_model is None or other[0].identity_model is None:
             return False
@@ -76,7 +76,7 @@ def _name_pair(
 
 def _confirmed_claim(
     engine: _DecomposerContext,
-    cohort: _Cohort,
+    profiles: GallerySearchSnapshot,
     pair: list[_SpeechCandidate],
     other: list[_SpeechCandidate],
     index: int,
@@ -84,7 +84,7 @@ def _confirmed_claim(
     name = pair[index].speaker_id
     if name is None or other[index].speaker_id != name:
         return False
-    prototype = cohort.prototypes[cohort.names.index(name)]
+    prototype = next(v for row, v in profiles.profiles if row["id"] == name)
     supported = False
     for estimates in (pair, other):
         # Include the other track even if its own small runner-up margin
@@ -99,14 +99,14 @@ def _confirmed_claim(
         ):
             return False
         if not supported:
-            vote = cohort.probe(engine, estimates[index])
+            vote = _probe(engine, profiles, estimates[index])
             supported = vote is not None and vote.top == name and vote.supported
     return supported
 
 
 def _improves_assignment(
     engine: _DecomposerContext,
-    cohort: _Cohort,
+    profiles: GallerySearchSnapshot,
     previous: list[_SpeechCandidate],
     anchor: _SpeechCandidate,
     pair: list[_SpeechCandidate],
@@ -132,7 +132,7 @@ def _improves_assignment(
             or pair[0].speaker_id is not None
         ):
             return False
-        prior = cohort.probe(engine, old)
+        prior = _probe(engine, profiles, old)
         if prior is None or prior.supported:
             return False
         moved = True
@@ -154,7 +154,6 @@ def recover_gallery_complement(
     ):
         return None
     alternate = None
-    cohort = _Cohort(profiles)
     best = None
     best_rank = (0, -1.0)
     for old in previous:
@@ -166,9 +165,9 @@ def recover_gallery_complement(
             if len(alternate) < 2:
                 return None
         other = _remainder_pair(engine, speech, old, alternate)
-        if other is None or not _name_pair(engine, cohort, pair, other):
+        if other is None or not _name_pair(engine, profiles, pair, other):
             continue
-        if not _improves_assignment(engine, cohort, previous, old, pair):
+        if not _improves_assignment(engine, profiles, previous, old, pair):
             continue
         residual = speech - pair[0].audio - pair[1].audio
         if np.linalg.norm(residual) > 0.18 * np.linalg.norm(speech):
