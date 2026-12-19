@@ -9,10 +9,11 @@ import numpy as np
 
 from ..errors import BvrError
 from .context import _DecomposerContext
+from .direct_sources import direct_sources
 from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
-from .program_windows import independent_dialogue
+from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 
@@ -46,7 +47,7 @@ def recover_mono(
     try:
         if not consistent_role(engine, x, "speech"):
             return None
-        candidates = independent_dialogue(engine, x, minimum=max(2, len(old)))
+        candidates, _ = direct_sources(engine, x, old, max(2, len(old)))
         if candidates is None:
             return None
         empty = np.zeros_like(x)
@@ -101,7 +102,9 @@ def recover_mono(
         if (
             ratio > 0.25
             or ratio > 0.62 * old_ratio
-            or not any(ORIGIN in c.origins for c in result)
+            or not any(
+                ORIGIN in c.origins or PROMPTED_ORIGIN in c.origins for c in result
+            )
         ):
             return None
         return result, rem

@@ -13,9 +13,11 @@ from ..timeline import (
     TrackKind,
 )
 from .context import _DecomposerContext
+from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
+from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .types import (
     _RenderedTrack,
@@ -128,8 +130,16 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "two independent overlapping voices verified at distinct stereo positions"
                 )
+            elif ECHO_ORIGIN in candidate.origins:
+                notes.append(
+                    "direct speech checked separately; verified reflections rendered with its speaker"
+                )
             elif PROGRAM_ORIGIN in candidate.origins:
                 notes.append("speech separated on a verified spatial dialogue channel")
+            elif PROMPTED_ORIGIN in candidate.origins:
+                notes.append(
+                    "target extraction checked on speech outside each enrollment excerpt"
+                )
             elif CONSENSUS_ORIGIN in candidate.origins:
                 notes.append(
                     "speech image corroborated across shifted separator inputs"
@@ -164,6 +174,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 or CONSENSUS_ORIGIN in candidate.origins
             ):
                 models.extend(("silero-vad", "audio-tagger"))
+            if PROMPTED_ORIGIN in candidate.origins:
+                models.extend(("silero-vad", "audio-tagger", "voxlock"))
+            if ECHO_ORIGIN in candidate.origins:
+                models.extend(("silero-vad", "audio-tagger", "sepformer-libri3mix"))
             if PROGRAM_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "spleeter"))
             if any(item.startswith("diarization:") for item in model_origins):
@@ -190,7 +204,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                     render_mode=(
                         RenderMode.SEPARATED_STEM
                         if any(
-                            item == STEREO_ORIGIN
+                            item in (STEREO_ORIGIN, ECHO_ORIGIN)
                             or "voxlock" in item
                             or item.startswith(("sepformer:", "spleeter:"))
                             for item in candidate.origins

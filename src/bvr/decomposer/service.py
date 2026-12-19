@@ -41,6 +41,7 @@ from ..timeline import (
     TrackKind,
 )
 from ..vad import SileroSegmenter
+from .anchor_residual import ANCHOR_CHECK
 from .audio_ops import (
     _normalized_with_gain,
     _resample_to_master,
@@ -49,12 +50,14 @@ from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
 from .config import DecompositionConfig
 from .context import _DecomposerContext
+from .echo_recovery import recover_echo
 from .gating import GatingMixin
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
 from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
+from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
 from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
@@ -282,7 +285,12 @@ class Decomposer(
         if recovered is not None:
             candidates = recovered
             residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
-        if master.channels == 1:
+        echo = recover_echo(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        if echo is not None:
+            candidates, residual_scaled = echo
+        elif master.channels == 1:
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
             if mono is not None:
                 candidates, residual_scaled = mono
@@ -304,8 +312,18 @@ class Decomposer(
             warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
+        checked = echo is not None or any(
+            PROMPTED_ORIGIN in c.origins or ANCHOR_CHECK in c.origins
+            for c in candidates
+        )
         background_tracks, background_warnings = self._background_tracks(
-            residual_scaled, mixture_scaled, gain, duration
+            residual_scaled,
+            mixture_scaled,
+            gain,
+            duration,
+            reconstruction_dc=float(np.mean(mixture, dtype=np.float64))
+            if checked
+            else None,
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)

@@ -95,16 +95,33 @@ MONO_HOLDOUT = {
 }
 
 
-def _sources(music, mono_holdout):
+ECHO_HOLDOUT = {
+    "3575-170457-0046.flac": (
+        415,
+        "4d4251568928975a0311b2ebc949db9df08829b3c75389aefbddf6631d857cc8",
+    ),
+    "4507-16021-0031.flac": (
+        1500,
+        "c76e682d374b296c709d2c1a9484e4c7176886cb6aab2cd99795d4d9925b7dfa",
+    ),
+    "5683-32879-0019.flac": (
+        2520,
+        "0c9375f8c28b1576aaa73e07006a7fc838f49b250df910885e24a16abef0c19f",
+    ),
+}
+
+
+def _sources(music, mono_holdout, echo_holdout):
     return (
         SOURCES
         | (MUSIC_SOURCES if music else {})
         | (MONO_HOLDOUT if mono_holdout else {})
+        | (ECHO_HOLDOUT if echo_holdout else {})
     )
 
 
-def verify(root, *, music=False, mono_holdout=False):
-    for name, (_, checksum) in _sources(music, mono_holdout).items():
+def verify(root, *, music=False, mono_holdout=False, echo_holdout=False):
+    for name, (_, checksum) in _sources(music, mono_holdout, echo_holdout).items():
         path = root / name
         if (
             not path.is_file()
@@ -115,9 +132,11 @@ def verify(root, *, music=False, mono_holdout=False):
             )
 
 
-def fetch(root, *, music=False, mono_holdout=False):
+def fetch(root, *, music=False, mono_holdout=False, echo_holdout=False):
     root.mkdir(parents=True, exist_ok=True)
-    for name, (locator, expected) in _sources(music, mono_holdout).items():
+    for name, (locator, expected) in _sources(
+        music, mono_holdout, echo_holdout
+    ).items():
         path = root / name
         if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
@@ -150,5 +169,15 @@ if __name__ == "__main__":
         action="store_true",
         help="include unseen single-channel evaluation utterances",
     )
+    parser.add_argument(
+        "--echo-holdout",
+        action="store_true",
+        help="include three reserved test-clean recordings",
+    )
     args = parser.parse_args()
-    fetch(args.directory, music=args.music, mono_holdout=args.mono_holdout)
+    fetch(
+        args.directory,
+        music=args.music,
+        mono_holdout=args.mono_holdout,
+        echo_holdout=args.echo_holdout,
+    )

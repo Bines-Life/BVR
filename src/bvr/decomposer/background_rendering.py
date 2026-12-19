@@ -39,18 +39,45 @@ class BackgroundRenderingMixin(_DecomposerContext):
         mixture_scaled: np.ndarray,
         gain: float,
         duration: float,
+        *,
+        reconstruction_dc: float | None = None,
     ) -> tuple[list[_RenderedTrack], list[str]]:
         cfg = self.config
         warnings: list[str] = []
         music_first = getattr(self, "_music_first_state", None)
         residual_level = rms_dbfs(residual_scaled)
         has_background = residual_level is not None and residual_level >= -55.0
-        if not has_background and music_first is None:
+        if not has_background and music_first is None and reconstruction_dc is None:
             return [], warnings
         rendered: list[_RenderedTrack] = []
         background_original = np.ascontiguousarray(
             residual_scaled / gain, dtype=np.float32
         )
+        if reconstruction_dc is not None:
+            background_original += reconstruction_dc
+            # An independently rebuilt speech bus can leave a quiet but
+            # measurable remainder. Keep it for additive playback without
+            # classifying an almost-silent signal as another sound event.
+            if not has_background and music_first is None:
+                if np.linalg.norm(background_original) * gain > 1e-4 * np.linalg.norm(
+                    mixture_scaled
+                ):
+                    rendered.append(
+                        _RenderedTrack(
+                            track_id="background",
+                            kind=TrackKind.BACKGROUND,
+                            label="Background residual after speech extraction",
+                            audio=background_original,
+                            render_mode=RenderMode.RESIDUAL_MIX,
+                            clips=(
+                                TimelineClip(
+                                    0, round(duration * 1000), labels=("background",)
+                                ),
+                            ),
+                            notes=("quiet reconstruction remainder",),
+                        )
+                    )
+                return rendered, warnings
         frames: list[SoundscapeFrame] = []
         mixture_frames: list[SoundscapeFrame] = []
         regions: list[EventRegion] = []

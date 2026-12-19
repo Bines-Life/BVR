@@ -17,9 +17,10 @@ ORIGIN = "sepformer:independent_dialogue"
 
 
 def independent_window(
-    engine: _DecomposerContext, x: np.ndarray
+    engine: _DecomposerContext, x: np.ndarray, *, views: list[np.ndarray] | None = None
 ) -> list[_SpeechCandidate] | None:
-    views = separation_views(engine, x)
+    if views is None:
+        views = separation_views(engine, x)
     if not views:
         return None
     match = engine._engine_config.match_threshold
