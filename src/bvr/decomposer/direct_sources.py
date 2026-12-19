@@ -20,6 +20,8 @@ def direct_sources(
     x: np.ndarray,
     guides: list[_SpeechCandidate],
     minimum: int,
+    *,
+    allow_fragments: bool = False,
 ):
     views = None
     if len(x) <= _WINDOWED_SEPARATION_WINDOW_SECONDS * engine.sample_rate:
@@ -30,13 +32,27 @@ def direct_sources(
             if triple:
                 return triple, views
     else:
-        stems = independent_dialogue(engine, x, minimum=minimum)
+        stems = independent_dialogue(
+            engine, x, minimum=minimum, allow_pair=allow_fragments
+        )
+    # Keep seeking the original count first. Only a separate ownership check
+    # may later accept a smaller, independently verified set of stems.
     if stems is None or len(stems) < minimum:
-        stems = prompted_dialogue(engine, x, guides, views=views)
+        prompted = prompted_dialogue(engine, x, guides, views=views)
+        if (
+            not allow_fragments
+            or len(stems or []) < 2
+            or len(prompted or []) >= minimum
+        ):
+            stems = prompted
     if views is not None:
         extra = activity_window(
             engine, x, views, max(minimum, len(stems or []) + 1), guides
         )
         if extra is not None:
             stems = extra
-    return (stems if stems is not None and len(stems) >= minimum else None), views
+    return (
+        stems
+        if stems is not None and len(stems) >= (2 if allow_fragments else minimum)
+        else None
+    ), views

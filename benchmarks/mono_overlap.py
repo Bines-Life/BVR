@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
-from stereo_dialogue import E1, E2, E3, H1, H2, H3, L1, L2, L3, RATE, cases, run, voice
+from scored_dialogue import score_mixtures
+from stereo_dialogue import E1, E2, E3, H1, H2, H3, L1, L2, L3, RATE, cases, voice
 from stereo_sources import verify
-
-from bvr import Decomposer, DecompositionConfig
 
 
 def scenes(src):
@@ -72,29 +69,11 @@ def main():
     )
     args = p.parse_args()
     verify(args.sources, mono_holdout=args.holdout)
-    out = args.output
-    out.mkdir(exist_ok=True, parents=True)
-    if any(out.iterdir()):
-        p.error("use an empty output directory")
-    e = Decomposer(
-        DecompositionConfig(auto_download=False, num_threads=4),
-        models_dir=args.models_dir,
+    score_mixtures(
+        (holdout_scenes if args.holdout else scenes)(args.sources),
+        args.output,
+        args.models_dir,
     )
-    report = {}
-    for name, mix, refs in (holdout_scenes if args.holdout else scenes)(args.sources):
-        d = out / name
-        d.mkdir()
-        scale = min(1.0, 0.85 / np.abs(mix).max())
-        mix = (scale * mix).astype("float32")
-        refs = [scale * r for r in refs]
-        for stem, x in [
-            ("mix", mix),
-            *[(f"speech_{i + 1}", r) for i, r in enumerate(refs)],
-        ]:
-            sf.write(d / (stem + ".wav"), x, RATE, subtype="FLOAT")
-        report[name] = {"expected": len(refs), **run(e, mix, d / "project", refs)}
-        print(name, report[name], flush=True)
-        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -90,3 +90,26 @@ def test_two_dialogue_stems_keep_their_speaker_across_a_long_song(run):
         assert (
             min(si_sdr(t[k : k + n], ref[k : k + n]) for k in range(0, len(t), n)) > 10
         )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("windows,dual_mono", [(1, False), (3, True)])
+def test_each_fragment_stays_with_its_speaker(run, windows, dual_mono):
+    clip, extract = run
+    a = clip("7176-92135-0009.flac", 0.060)[: 4 * RATE]
+    b = clip("8455-210777-0023.flac", 0.048)[: 4 * RATE]
+    if windows > 1:
+        b = np.pad(b, (round(0.36 * RATE), 0))
+    n = max(len(a), len(b))
+    refs = [np.tile(np.pad(x, (0, n - len(x))), windows) for x in (a, b)]
+    mix = sum(refs)
+    tracks = extract(np.column_stack([mix, mix]) if dual_mono else mix, refs)
+    # Score each turn with one fixed mapping, including both sides of a join.
+    for speaker, ref in zip(tracks, refs, strict=True):
+        assert (
+            min(
+                si_sdr(speaker[k : k + n], ref[k : k + n])
+                for k in range(0, len(ref), n)
+            )
+            > 12
+        )

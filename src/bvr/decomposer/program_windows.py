@@ -24,7 +24,11 @@ def guided_dialogue(
 
 
 def independent_dialogue(
-    engine: _DecomposerContext, x: np.ndarray, *, minimum: int = 1
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    *,
+    minimum: int = 1,
+    allow_pair: bool = False,
 ) -> list[_SpeechCandidate] | None:
     stems = _join(engine, x, None)
     if stems is not None and len(stems) >= minimum:
@@ -34,10 +38,13 @@ def independent_dialogue(
     # mapping when it succeeds and avoid a second traversal of long recordings.
     size = round(engine.sample_rate * _WINDOWED_SEPARATION_WINDOW_SECONDS)
     if size < len(x) <= 2 * size:
-        stems = _join(engine, x, None, full_context=True)
-        if stems is not None and len(stems) >= minimum:
-            return stems
-    return None
+        other = _join(engine, x, None, full_context=True)
+        if other is not None and (
+            len(other) >= minimum
+            or (allow_pair and len(other) >= 2 and len(stems or []) < 2)
+        ):
+            return other
+    return stems if allow_pair and stems is not None and len(stems) >= 2 else None
 
 
 def _join(

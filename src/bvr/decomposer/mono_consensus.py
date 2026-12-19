@@ -11,6 +11,7 @@ from ..errors import BvrError
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .direct_sources import direct_sources
+from .fragment_groups import reassemble
 from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
@@ -38,18 +39,25 @@ def recover_mono(
         or engine._blind_separator is None
         or engine._semantic is None
         or len(x) < 2 * rate
-        or len(old) > 3
     ):
         return None
     norm = float(np.linalg.norm(x))
     old_ratio = float(np.linalg.norm(residual)) / max(1e-12, norm)
-    if old_ratio < 0.30 or norm < 1e-7:
+    usual_retry = old_ratio >= 0.30 and len(old) <= 3
+    if norm < 1e-7 or (not usual_retry and len(old) < 3):
         return None
     try:
         if not consistent_role(engine, x, "speech"):
             return None
-        candidates, _ = direct_sources(engine, x, old, max(2, len(old)))
+        minimum = max(2, len(old)) if usual_retry else 2
+        candidates, _ = direct_sources(
+            engine, x, old, minimum, allow_fragments=len(old) >= 3
+        )
         if candidates is None:
+            return None
+        if len(candidates) < len(old):
+            return reassemble(engine, x, old, candidates, old_ratio)
+        if not usual_retry:
             return None
         empty = np.zeros_like(x)
         if not accounted_speech(old, candidates, empty, empty, rate):

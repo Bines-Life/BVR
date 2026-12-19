@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 from pathlib import Path
 from urllib.request import urlopen
 
 import numpy as np
-import soundfile as sf
 from activity_scenes import activity_cases
 from echo_scenes import cases, challenge_cases, unseen_cases
-from stereo_dialogue import RATE, run
+from scored_dialogue import score_mixtures
+from stereo_dialogue import RATE
 from stereo_sources import verify
 
-from bvr import Decomposer, DecompositionConfig
 from bvr.audio import load_audio
 
 RIR_URL = "https://download.pytorch.org/torchaudio/tutorial-assets/Lab41-SRI-VOiCES-rm1-impulse-mc01-stu-clo-8000hz.wav"
@@ -71,16 +69,7 @@ def main():
         activity_holdout=args.activity_holdout,
     )
     rir = room_kernel(args.room, args.fetch_room)
-    out = args.output
-    out.mkdir(parents=True, exist_ok=True)
-    if any(out.iterdir()):
-        p.error("use an empty output directory")
-    e = Decomposer(
-        DecompositionConfig(auto_download=False, num_threads=4),
-        models_dir=args.models_dir,
-    )
-    report = {}
-    for name, mix, refs in (
+    scene_set = (
         activity_cases
         if args.activity_holdout
         else unseen_cases
@@ -88,22 +77,10 @@ def main():
         else challenge_cases
         if args.challenge
         else cases
-    )(args.sources, rir):
-        if args.cases and name not in args.cases:
-            continue
-        f = out / name
-        f.mkdir()
-        scale = min(1.0, 0.85 / np.abs(mix).max())
-        mix = (scale * mix).astype("float32")
-        refs = [x * scale for x in refs]
-        for label, x in [
-            ("mix", mix),
-            *[(f"speech_{i + 1}", r) for i, r in enumerate(refs)],
-        ]:
-            sf.write(f / (label + ".wav"), x, RATE, subtype="FLOAT")
-        report[name] = {"expected": len(refs), **run(e, mix, f / "project", refs)}
-        print(name, report[name], flush=True)
-        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    )
+    score_mixtures(
+        scene_set(args.sources, rir), args.output, args.models_dir, args.cases
+    )
 
 
 if __name__ == "__main__":

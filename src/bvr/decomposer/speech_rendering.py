@@ -15,6 +15,7 @@ from ..timeline import (
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
+from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
@@ -137,6 +138,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             elif PROGRAM_ORIGIN in candidate.origins:
                 notes.append("speech separated on a verified spatial dialogue channel")
+            elif FRAGMENT_ORIGIN in candidate.origins:
+                notes.append(
+                    "fragment ownership, local activity and cross-fragment identity checked"
+                )
             elif ACTIVITY_ORIGIN in candidate.origins:
                 notes.append(
                     "overlap in the mixture resolved into independently checked single-voice stems"
@@ -179,7 +184,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 or CONSENSUS_ORIGIN in candidate.origins
             ):
                 models.extend(("silero-vad", "audio-tagger"))
-            if ACTIVITY_ORIGIN in candidate.origins:
+            if (
+                ACTIVITY_ORIGIN in candidate.origins
+                or FRAGMENT_ORIGIN in candidate.origins
+            ):
                 models.extend(
                     ("silero-vad", "audio-tagger", "pyannote-segmentation-3.0")
                 )

@@ -52,6 +52,7 @@ from .candidates import CandidateMixin
 from .config import DecompositionConfig
 from .context import _DecomposerContext
 from .echo_recovery import recover_echo
+from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
@@ -291,7 +292,10 @@ class Decomposer(
         )
         if echo is not None:
             candidates, residual_scaled = echo
-        elif master.channels == 1:
+        elif master.channels == 1 or (
+            master.channels == 2
+            and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+        ):
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
             if mono is not None:
                 candidates, residual_scaled = mono
@@ -315,7 +319,13 @@ class Decomposer(
             warnings.append(self._gallery_warning)
         checked = echo is not None or any(
             any(
-                o in c.origins for o in (PROMPTED_ORIGIN, ANCHOR_CHECK, ACTIVITY_ORIGIN)
+                o in c.origins
+                for o in (
+                    PROMPTED_ORIGIN,
+                    ANCHOR_CHECK,
+                    ACTIVITY_ORIGIN,
+                    FRAGMENT_ORIGIN,
+                )
             )
             for c in candidates
         )
