@@ -16,6 +16,7 @@ from bvr.evaluation import si_sdr
 @pytest.mark.parametrize(
     "key,case",
     [
+        ("BVR_FIFTH_EXTRA_FIXTURES", "68-four"),
         ("BVR_FIFTH_EXTRA_FIXTURES", "68-fifth"),
         ("BVR_CROWD_COUNT_FIXTURES", "b-single-echo"),
     ],
@@ -42,14 +43,15 @@ def test_unknown_count_subset_dialogue(tmp_path, key, case):
         return
     refs = [sf.read(f, dtype="float32")[0] for f in sorted(folder.glob("speech_*.wav"))]
     outputs = [sf.read(tmp_path / t.file, dtype="float32")[0] for t in tracks]
-    assert len(outputs) == len(refs) == 5
+    count = 4 if case == "68-four" else 5
+    assert len(outputs) == len(refs) == count
     matrix = np.array([[si_sdr(y, ref) for y in outputs] for ref in refs])
     i, j = linear_sum_assignment(-matrix)
     assert min(matrix[i, j]) > 8
-    # Score the same five assignments where every voice is audible as well.
+    # Score the same assignments where every voice is audible as well.
     width = round(0.02 * rate)
     activity = np.mean(
-        np.pad(refs, ((0, 0), (0, -len(mix) % width))).reshape(5, -1, width) ** 2,
+        np.pad(refs, ((0, 0), (0, -len(mix) % width))).reshape(count, -1, width) ** 2,
         axis=-1,
     )
     active = activity > np.maximum(
