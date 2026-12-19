@@ -105,7 +105,11 @@ class ProjectMetadataMixin(_DecomposerContext):
             "gallery_guided_requested": cfg.gallery_guided,
             "gallery_recursive_separation": any(
                 origin
-                in ("sepformer:gallery_recursive", "sepformer:gallery_rate_recursive")
+                in (
+                    "sepformer:gallery_recursive",
+                    "sepformer:gallery_rate_recursive",
+                    "sepformer:gallery_anchor_group",
+                )
                 for c in candidates
                 for origin in c.origins
             ),

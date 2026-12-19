@@ -155,7 +155,9 @@ def recover_short_gallery_tracks(
     group_error = None
     if try_crowd and len(stems) == separator.num_sources:
         states: list[PeelState] | None = (
-            [] if any(c.speaker_id is None for c in previous) else None
+            []
+            if len(previous) >= 3 or any(c.speaker_id is None for c in previous)
+            else None
         )
         crowd = recover_rate_crowd(
             engine, profiles, speech, stems, previous, band, limit, states=states

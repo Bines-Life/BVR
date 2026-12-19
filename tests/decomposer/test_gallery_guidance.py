@@ -7,7 +7,10 @@ import pytest
 from bvr import Decomposer, DecompositionConfig
 from bvr.cli.parser import build_parser
 from bvr.config import EngineConfig
-from bvr.decomposer.gallery_anchor import recover_anchored_group
+from bvr.decomposer.gallery_anchor import (
+    _survives_another_removal,
+    recover_anchored_group,
+)
 from bvr.decomposer.gallery_complement import recover_gallery_complement
 from bvr.decomposer.gallery_guidance import (
     _attribute_residual,
@@ -260,6 +263,37 @@ def test_remove_anonymous_anchor_before_matching_residual_group(
             engine, snapshot, mixture, [state], previous[:1], np.empty(0), 5
         )
         is None
+    )
+
+
+def test_new_guest_must_reappear_after_subtracting_a_named_peer(tmp_path, monkeypatch):
+    engine = _engine(tmp_path, all_enrolled=False)
+    snapshot = engine._gallery.search_snapshot()
+    guest = _candidate(_tone(660, 0.1, 2), "test", engine._embedder)
+    peer = _candidate(_tone(440, 0.1, 2) + 0.3 * guest.audio, "test", engine._embedder)
+    louder = _candidate(_tone(220, 0.3, 2), "test", engine._embedder)
+    louder.speaker_id = "a"
+    peer.speaker_id = "b"
+    rendered_peer = replace(peer, audio=0.8 * peer.audio)
+    tracks = [louder, rendered_peer, guest]
+    views = [
+        (louder, louder, louder),
+        (peer, peer, rendered_peer),
+        (guest, guest, guest),
+    ]
+    rest = louder.audio + peer.audio + guest.audio
+    observations = []
+
+    def masks(_engine, residual, band, *, alternate):
+        np.testing.assert_allclose(residual, louder.audio + guest.audio, atol=1e-7)
+        return observations.pop(0)
+
+    monkeypatch.setattr("bvr.decomposer.gallery_anchor.rate_masks", masks)
+    observations.extend([[guest], [guest]])
+    assert _survives_another_removal(engine, snapshot, tracks, views, rest, np.empty(0))
+    observations.extend([[guest], [peer]])
+    assert not _survives_another_removal(
+        engine, snapshot, tracks, views, rest, np.empty(0)
     )
 
 

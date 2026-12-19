@@ -1,4 +1,4 @@
-"""Remove a repeatable anonymous voice before assigning the residual channels."""
+"""Remove a repeatable voice before assigning the residual channels together."""
 
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ def _check_names(
     views: list[tuple[_SpeechCandidate, ...]],
     tracks: list[_SpeechCandidate],
     earlier: dict[str, np.ndarray],
+    anchor_owner: str | None,
 ) -> bool:
     engine._assign_known_identities(tracks, snapshot=profiles)
     if any(t.speaker_id != name for t, name in zip(tracks, earlier)):
@@ -61,7 +62,9 @@ def _check_names(
     anchor = len(earlier)
     names = [c.speaker_id for c in tracks]
     if (
-        any(name is None for name in names[anchor + 1 :])
+        names.count(None) > 1
+        or (anchor_owner is None and None in names[anchor + 1 :])
+        or (anchor_owner is not None and names[anchor] != anchor_owner)
         or len(set(names) - {None}) < 3
     ):
         return False
@@ -108,7 +111,6 @@ def _check_names(
         if i < anchor:
             continue  # The preceding recursive step already checked both rates.
         centered = False
-        examples = []
         for vec in samples:
             ranked = profiles.search(vec, top_k=2)
             decision = decide_match(ranked, cfg)
@@ -120,9 +122,60 @@ def _check_names(
             centered |= profiles.supports_centered(
                 vec, name, decision.threshold, cfg.match_margin
             )
-            ex = profiles.enrollment_margin(vec, name)
-            examples.append(ex is not None and ex >= cfg.match_margin)
-        if not (centered or (examples[-1] and any(examples[:2]))):
+        if not centered:
+            gaps = [profiles.enrollment_margin(vec, name) for vec in samples]
+            examples = [gap is not None and gap >= cfg.match_margin for gap in gaps]
+            if not examples[-1] or not any(examples[:2]):
+                return False
+    return True
+
+
+def _survives_another_removal(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    tracks: list[_SpeechCandidate],
+    peer_views: list[tuple[_SpeechCandidate, ...]],
+    residual: np.ndarray,
+    band: np.ndarray,
+) -> bool:
+    """Remove the known peer most audible in the anonymous track and check it again."""
+    guest = next(track for _, _, track in peer_views if track.speaker_id is None)
+    guest_wave = l2_normalize(guest.audio)
+    native, shifted, _ = max(
+        (view for view in peer_views if view[-1].speaker_id is not None),
+        key=lambda view: abs(l2_normalize(view[-1].audio) @ guest_wave),
+    )
+    # Subtract the acoustic estimate used in this peel. The additional VAD
+    # and fades on the export can leave part of the peer in this diagnostic.
+    rest = residual - (native.audio + shifted.audio) * 0.5
+    cfg = engine._identity_config
+    reference = engine._track_identity_embedding(guest)
+    if reference is None:
+        return False
+    reference = l2_normalize(reference)
+    names = {c.speaker_id for c in tracks}
+    for alternate in (False, True):
+        estimates = rate_masks(engine, rest, band, alternate=alternate)
+        if not estimates:
+            return False
+        match = _dominant(
+            _matrix(estimates, voice=False) @ guest_wave,
+            cfg.match_margin,
+        )
+        if match is None:
+            return False
+        vector = engine._track_identity_embedding(estimates[match])
+        if vector is None:
+            return False
+        ranked = profiles.search(vector, top_k=2)
+        if (
+            decide_match(ranked, cfg).status is RecognitionStatus.IDENTIFIED
+            and ranked[0]["speaker_id"] not in names
+        ):
+            return False
+        if reference @ l2_normalize(vector) < max(
+            cfg.match_threshold, ranked[0]["score"] + cfg.match_margin
+        ):
             return False
     return True
 
@@ -134,6 +187,9 @@ def _finish_group(
     pairs: list[tuple[_SpeechCandidate, _SpeechCandidate]],
     previous: list[_SpeechCandidate],
     speech: np.ndarray,
+    old_anchor: _SpeechCandidate,
+    after_anchor: np.ndarray,
+    band: np.ndarray,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     tracks = []
     views: list[tuple[_SpeechCandidate, ...]] = []
@@ -154,7 +210,9 @@ def _finish_group(
         previous, tracks, engine.sample_rate, align_to_clips=True
     ):
         return None
-    if not _check_names(engine, profiles, views, tracks, state.sources):
+    if not _check_names(
+        engine, profiles, views, tracks, state.sources, old_anchor.speaker_id
+    ):
         return None
     names = [c.speaker_id for c in tracks]
     waves = _matrix(tracks, voice=False)
@@ -165,7 +223,24 @@ def _finish_group(
             return None
         corr = np.abs(waves @ l2_normalize(old.audio))
         best = _dominant(corr, engine._identity_config.match_margin)
-        if best is not None and names[best] != old.speaker_id:
+        if (best is None and old_anchor.speaker_id is not None) or (
+            best is not None and names[best] != old.speaker_id
+        ):
+            return None
+    if old_anchor.speaker_id is not None and None in names:
+        # Without a previous anonymous track to anchor it, the extra voice
+        # must exceed the residual budget and survive an independent subtraction.
+        guest = tracks[names.index(None)]
+        if np.linalg.norm(guest.audio) <= 0.18 * np.linalg.norm(speech):
+            return None
+        if not _survives_another_removal(
+            engine,
+            profiles,
+            tracks,
+            views[len(state.sources) + 1 :],
+            after_anchor,
+            band,
+        ):
             return None
     return sorted(tracks, key=lambda c: c.start), residual
 
@@ -180,6 +255,8 @@ def recover_anchored_group(
     limit: int,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     margin = engine._engine_config.match_margin
+    # Three identified masks can still share audio from a fourth speaker.
+    known_roster = len(previous) >= 3 and all(c.speaker_id for c in previous)
     for state in states:
         pairs = _aligned_masks(engine, state.native, state.alternate)
         if not pairs or len(state.sources) + 3 > limit:
@@ -189,7 +266,7 @@ def recover_anchored_group(
         )
         tried: set[int] = set()
         for old in previous:
-            if old.speaker_id is not None:
+            if old.speaker_id is not None and not known_roster:
                 continue
             vector = _matrix([old], voice=False)[0]
             i, j = (
@@ -216,9 +293,19 @@ def recover_anchored_group(
             if len(right) != len(left):
                 continue
             aligned = _aligned_masks(engine, left, right)
-            if len(aligned) == len(left):
+            if len(aligned) == len(left) and (
+                not known_roster or count == len(previous) + 1
+            ):
                 result = _finish_group(
-                    engine, profiles, state, [anchor, *aligned], previous, speech
+                    engine,
+                    profiles,
+                    state,
+                    [anchor, *aligned],
+                    previous,
+                    speech,
+                    old,
+                    rest,
+                    band,
                 )
                 if result is not None:
                     return result
