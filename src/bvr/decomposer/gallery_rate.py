@@ -48,6 +48,9 @@ class _Match:
     top: str
     status: RecognitionStatus
     supported: bool
+    vector: np.ndarray
+    score: float
+    display_name: str
 
 
 def _probe(
@@ -66,7 +69,14 @@ def _probe(
             vector, owner, decision.threshold, cfg.match_margin
         )
     )
-    return _Match(owner, decision.status, supported)
+    return _Match(
+        owner,
+        decision.status,
+        supported,
+        vector,
+        ranked[0]["score"],
+        ranked[0]["display_name"],
+    )
 
 
 def recover_rate_pair(

@@ -21,6 +21,7 @@ from bvr.decomposer.gallery_guidance import (
     _local_owner,
     corroborate_local_names,
 )
+from bvr.decomposer.gallery_native import recover_native_identities
 from bvr.decomposer.gallery_pair import recover_short_gallery_tracks
 from bvr.decomposer.gallery_pair_identity import match_complement_tracks
 from bvr.decomposer.gallery_rate import PeelState, recover_rate_crowd, recover_rate_pair
@@ -89,6 +90,53 @@ def test_gallery_guidance_is_opt_in_and_requires_gallery():
         Decomposer(DecompositionConfig(gallery_guided=True))
 
 
+def test_native_fragment_join_requires_shared_waveform_and_enrollment(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path)
+    snapshot = engine._gallery.search_snapshot()
+    samples = tuple((row["id"], vector) for row, vector in snapshot.profiles)
+    enrolled = replace(snapshot, enrollments=samples + samples)
+    part = _tone(220, 0.1, 1.2)
+    silence = np.zeros_like(part)
+    origin = "sepformer:sepformer_3mix"
+    left = _candidate(np.concatenate((part, part, silence)), origin, engine._embedder)
+    right = _candidate(np.concatenate((part, silence, part)), origin, engine._embedder)
+    peer = replace(
+        _candidate(_tone(660, 0.1, 3.6), origin, engine._embedder), speaker_id="c"
+    )
+
+    def vector(tr):
+        # The two fragments share a gallery owner but retain enough timbre
+        # detail to align them separately under a channel permutation.
+        if tr.embedding[2] == 1:
+            return tr.embedding
+        _, middle, end = np.split(tr.audio, 3)
+        balance = np.linalg.norm(middle) - np.linalg.norm(end)
+        return np.array([1.0, 0.5 * np.sign(balance), 0.0])
+
+    engine._track_identity_embedding = vector
+
+    def recover(pieces, profiles):
+        monkeypatch.setattr(
+            "bvr.decomposer.gallery_native.rate_masks", lambda *a, **kw: pieces[::-1]
+        )
+        return recover_native_identities(
+            engine, sum(t.audio for t in pieces), pieces, profiles
+        )
+
+    tracks = [left, right, peer]
+    merged = recover(tracks, enrolled)
+    assert merged is not None and [tr.speaker_id for tr in merged] == ["a", "c"]
+    np.testing.assert_allclose(merged[0].audio, left.audio + right.audio, atol=1e-6)
+    assert left.speaker_id is right.speaker_id is None
+    assert recover(tracks, snapshot) is None
+    different = replace(right, audio=np.concatenate((-part, silence, part)))
+    assert recover([left, different, peer], enrolled) is None
+    engine.config = replace(engine.config, num_speakers=3)
+    assert recover(tracks, enrolled) is None
+
+
 def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
     tmp_path,
 ):
@@ -119,6 +167,32 @@ def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
         else (chunk, np.zeros_like(chunk), np.zeros_like(chunk))
     )
     assert recover_short_gallery_tracks(engine, speech, [], profiles) is None
+
+
+def test_native_name_follows_the_same_waveform_at_both_rates(tmp_path, monkeypatch):
+    engine = _engine(tmp_path)
+    snapshot = engine._gallery.search_snapshot()
+    origin = "sepformer:sepformer_3mix"
+    first = _candidate(
+        _tone(220, 0.1, 2) + _tone(3100, 0.04, 2), origin, engine._embedder
+    )
+    second = replace(
+        _candidate(_tone(440, 0.1, 2), origin, engine._embedder), speaker_id="b"
+    )
+    high = _tone(6100, 0.03, 2)
+    speech = first.audio + second.audio + high
+
+    def recover(alternate):
+        monkeypatch.setattr(
+            "bvr.decomposer.gallery_native.rate_masks", lambda *a, **kw: alternate
+        )
+        return recover_native_identities(engine, speech, [first, second], snapshot)
+
+    identified = recover([second, first])
+    assert identified is not None and identified[0].speaker_id == "a"
+    assert identified[1] is second and first.speaker_id is None
+    assert np.corrcoef(identified[0].audio - first.audio, high)[0, 1] > 0.98
+    assert recover([second, second]) is None
 
 
 def test_two_rate_views_can_retire_only_an_unsupported_name_on_the_same_waveform(

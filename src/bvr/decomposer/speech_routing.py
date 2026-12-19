@@ -17,6 +17,7 @@ from .constants import (
 )
 from .context import _DecomposerContext
 from .gallery_guidance import corroborate_local_names, recover_gallery_tracks
+from .gallery_native import recover_native_identities
 from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
 from .types import _ConventionalState, _SpeechCandidate
@@ -60,14 +61,25 @@ class SpeechRoutingMixin(_DecomposerContext):
                     ambiguous = sum(c.identity_ambiguous for c in previous)
                     if ambiguous:
                         warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
-                if corroborate_local_names(self, profiles, previous):
+                native = recover_native_identities(
+                    self, mixture_scaled, previous, profiles
+                )
+                if native is not None:
+                    residual = mixture_scaled.copy()
+                    for track in native:
+                        residual -= track.audio
+                    previous = native
+                if native is not None or corroborate_local_names(
+                    self, profiles, previous
+                ):
                     warnings = [
                         w
                         for w in warnings
                         if not w.startswith("ambiguous_speaker_identities:")
                     ]
                     ambiguous = sum(c.identity_ambiguous for c in previous)
-                    warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
+                    if ambiguous:
+                        warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
             except (
                 BvrError,
                 RuntimeError,

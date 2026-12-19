@@ -74,6 +74,19 @@ def _speech_band(audio: np.ndarray) -> np.ndarray:
     return resample_poly(resample_poly(audio, 1, 2), 2, 1)[: len(audio)]
 
 
+def share_upper_band(
+    upper: np.ndarray, stems: np.ndarray, band: np.ndarray, rate: int
+) -> np.ndarray:
+    """Distribute observed upper-band audio using power in the adjacent band."""
+    power = np.maximum(
+        uniform_filter1d(
+            np.square(sosfilt(band, stems, axis=1)), size=round(0.04 * rate), axis=1
+        ),
+        0.0,
+    )
+    return (upper * power / np.maximum(power.sum(axis=0), 1e-12)).astype(np.float32)
+
+
 def _calibrated_masks(
     engine: _DecomposerContext, residual: np.ndarray, band: np.ndarray
 ) -> np.ndarray:
@@ -84,17 +97,7 @@ def _calibrated_masks(
     # adjacent band of each simultaneous mask to share the input's upper
     # band. This also removes that speaker's sibilants from the next probe.
     low = _speech_band(residual)
-    power = np.maximum(
-        uniform_filter1d(
-            np.square(sosfilt(band, masks, axis=1)),
-            size=round(0.04 * engine.sample_rate),
-            axis=1,
-        ),
-        0.0,
-    )
-    return masks + (
-        (residual - low) * power / np.maximum(power.sum(axis=0), 1e-12)
-    ).astype(np.float32)
+    return masks + share_upper_band(residual - low, masks, band, engine.sample_rate)
 
 
 @dataclass
