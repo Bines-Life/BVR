@@ -6,6 +6,7 @@ from ..timeline import Track, TrackKind
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
+from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
@@ -40,6 +41,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(STEREO_ORIGIN in c.origins for c in candidates)
                 else ECHO_ORIGIN
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
+                else FOUR_ORIGIN
+                if any(FOUR_ORIGIN in c.origins for c in candidates)
                 else FRAGMENT_ORIGIN
                 if any(FRAGMENT_ORIGIN in c.origins for c in candidates)
                 else REMIX_ORIGIN

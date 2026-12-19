@@ -13,6 +13,7 @@ from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .contextual_dialogue import contextual_dialogue
 from .direct_sources import source_proposals
+from .four_dialogue import recover_four
 from .fragment_groups import reassemble
 from .fragment_remix import verified_fragment_remix, verified_fragment_triplet
 from .guide_coverage import accounted_speech
@@ -138,7 +139,7 @@ def _recover_sources(
                     engine, x, accepted[0], old
                 ):
                     return accepted
-        return None
+        return recover_four(engine, x, old)
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None
 

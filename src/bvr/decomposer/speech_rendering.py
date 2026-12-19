@@ -16,6 +16,7 @@ from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
+from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
@@ -156,6 +157,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "three voices checked in the original mixture and after removing one speaker"
                 )
+            elif FOUR_ORIGIN in candidate.origins:
+                notes.append(
+                    "four speech images verified after withholding each speaker in turn"
+                )
             elif FRAGMENT_ORIGIN in candidate.origins:
                 notes.append(
                     "fragment ownership, local activity and cross-fragment identity checked"
@@ -216,6 +221,16 @@ class SpeechRenderingMixin(_DecomposerContext):
             ):
                 models.extend(
                     ("silero-vad", "audio-tagger", "pyannote-segmentation-3.0")
+                )
+            if FOUR_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "silero-vad",
+                        "audio-tagger",
+                        "pyannote-segmentation-3.0",
+                        "convtasnet-libri3mix-16k",
+                        "sepformer-libri3mix",
+                    )
                 )
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
