@@ -9,6 +9,7 @@ from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
@@ -41,6 +42,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
                 else FRAGMENT_ORIGIN
                 if any(FRAGMENT_ORIGIN in c.origins for c in candidates)
+                else REMIX_ORIGIN
+                if any(REMIX_ORIGIN in c.origins for c in candidates)
                 else "mono:verified_speech_phrases"
                 if any(PHRASE_ORIGIN in c.origins for c in candidates)
                 else "mono:verified_residual_triple"

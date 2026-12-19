@@ -21,6 +21,7 @@ from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
@@ -159,6 +160,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "fragment ownership, local activity and cross-fragment identity checked"
                 )
+            elif REMIX_ORIGIN in candidate.origins:
+                notes.append(
+                    "fragment sum checked against independent separators and level changes"
+                )
             elif ACTIVITY_ORIGIN in candidate.origins:
                 notes.append(
                     "overlap in the mixture resolved into independently checked single-voice stems"
@@ -207,13 +212,17 @@ class SpeechRenderingMixin(_DecomposerContext):
                 or RESIDUAL_ORIGIN in candidate.origins
                 or ACTIVITY_ORIGIN in candidate.origins
                 or FRAGMENT_ORIGIN in candidate.origins
+                or REMIX_ORIGIN in candidate.origins
             ):
                 models.extend(
                     ("silero-vad", "audio-tagger", "pyannote-segmentation-3.0")
                 )
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
-            if WIDEBAND_ORIGIN in candidate.origins:
+            if (
+                WIDEBAND_ORIGIN in candidate.origins
+                or REMIX_ORIGIN in candidate.origins
+            ):
                 models.append("convtasnet-libri3mix-16k")
             if ECHO_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "sepformer-libri3mix"))

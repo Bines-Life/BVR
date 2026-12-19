@@ -14,6 +14,7 @@ from .context import _DecomposerContext
 from .contextual_dialogue import contextual_dialogue
 from .direct_sources import source_proposals
 from .fragment_groups import reassemble
+from .fragment_remix import verified_fragment_remix, verified_fragment_triplet
 from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
@@ -112,6 +113,14 @@ def _recover_sources(
                     continue
                 if accepted is not None:
                     return accepted
+                if views and len(candidates) == 2 and len(old) > 2:
+                    joined = verified_fragment_remix(engine, x, old, views)
+                    if joined is not None:
+                        return joined
+        if views and len(old) >= 4:
+            triplet = verified_fragment_triplet(engine, x, old, views)
+            if triplet is not None:
+                return triplet
         if usual_retry:
             candidates = contextual_dialogue(engine, x, old, views)
             if candidates:
