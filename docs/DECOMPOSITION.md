@@ -67,7 +67,9 @@ PROJECT_DIR/
 
 ## 质量与边界
 
-两声道输入若含两位声像稳定的说话人，BVR 会检查左右声道的电平差，尝试从重叠处恢复两条对白。这个思路参考了 [DUET 对声道间衰减与延迟的利用](https://github.com/nussl/nussl/blob/master/nussl/separation/spatial/duet.py)；此处只对稳定电平差做线性分离。即使原流程只检测到一人，也必须在两路中同时观察到独立的对白、在不同片段核对声音归属，并能解释原来提取到的内容，才会采用新轨。通过时，时间线中的 `separation_route` 为 `stereo:verified_positions`，两条轨的 `guide:` 来源标明用于复核的原始候选。单声道、同声像、已走配乐路径或证据不足时，沿用原结果。[分轨对照及已知失败案例](STEREO_EVALUATION.md)。
+两声道输入若含两位声像稳定的说话人，BVR 会检查左右声道的电平差，尝试从重叠处恢复两条对白。这个思路参考了 [DUET 对声道间衰减与延迟的利用](https://github.com/nussl/nussl/blob/master/nussl/separation/spatial/duet.py)；此处只对稳定电平差做线性分离。即使原流程只检测到一人，也必须在两路中同时观察到独立的对白、在不同片段核对声音归属，并能解释原来提取到的内容，才会采用新轨。通过时，时间线中的 `separation_route` 为 `stereo:verified_positions`，两条轨的 `guide:` 来源标明用于复核的原始候选。此空间方法不适用于单声道或同声像。[分轨对照及已知失败案例](STEREO_EVALUATION.md)。
+
+对于未知人数的单声道，若普通分离后仍有较多未提取的信号，可以多次改变同一段音频的起点，独立核对不同人的波形。如果可以解释原有对白、找到多位语音特征一致且相互不同的说话人，并大幅降低残差，时间线使用 `mono:independent_speech`。未获得这些证据则保留原轨。参见[单声道及带歌声的多人回归](INDEPENDENT_DIALOGUE_EVALUATION.md)。
 
 对于配乐下被当成轮流说话的区间，BVR 会在原混音中复核两条对白与伴奏；各路能在独立片段中得到验证才替换原轨。已做过重叠分离的立体声片段还要求原残差较高且声像稳定。接受时，`music_first:verified_overlap` 路由的时间线标出替换区间和其中用到空间信息的区间。已标注为歌声或无法分类的片段不进入重试。见[逐轨结果和误报反例](MUSIC_OVERLAP_EVALUATION.md)。
 

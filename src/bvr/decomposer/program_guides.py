@@ -7,8 +7,11 @@ from itertools import pairwise
 import numpy as np
 
 from .context import _DecomposerContext
+from .guide_coverage import accounted_speech, coverage
+from .independent_speech import ORIGIN
+from .music_first_turns import _signal_residual_ratio
 from .sung_evidence import correlation, scores
-from .types import _SpeechCandidate
+from .types import _MusicFirstState, _SpeechCandidate
 
 
 def preserves_guides(
@@ -92,3 +95,48 @@ def all_guides_retained(
                 ):
                     return False
     return True
+
+
+def uncertain_song_intervals(
+    state: _MusicFirstState,
+    guides: list[_SpeechCandidate],
+    candidates: list[_SpeechCandidate],
+    dialogue: np.ndarray,
+    vocals: np.ndarray,
+    music: np.ndarray,
+    active: tuple[tuple[float, float], ...],
+    rate: int,
+) -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]] | None:
+    """Keep old singing intervals; only correct the audio inside them with evidence."""
+    known = state.vocal_music_intervals
+    if not guides and not known:
+        return None
+    independent = any(ORIGIN in c.origins for c in candidates)
+    if known and not (
+        independent
+        and coverage(
+            state.vocals_scaled, candidates, vocals, music, known, rate, old_song=True
+        )
+    ):
+        return None
+    if all_guides_retained(guides, candidates, vocals, rate):
+        # One old track per voice: require demonstrably missing speech energy.
+        old = sum((g.audio for g in guides), start=np.zeros_like(dialogue))
+        if _signal_residual_ratio(dialogue, old) < 0.30:
+            return None
+    elif not (
+        independent
+        and len(candidates) >= len(guides)
+        and accounted_speech(guides, candidates, vocals, music, rate)
+    ):
+        # Slices of a mixture can sum perfectly while both speakers are wrong.
+        return None
+    unclassified = active
+    for a, b in known:
+        unclassified = tuple(
+            (lo, hi)
+            for s, e in unclassified
+            for lo, hi in ((s, min(a, e)), (max(b, s), e))
+            if hi > lo
+        )
+    return known, unclassified

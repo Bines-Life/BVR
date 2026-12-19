@@ -89,6 +89,13 @@ def program_positions(
         ix = np.argsort(val)
         mass = np.cumsum(weight[near][ix])
         pos[j] = val[ix[np.searchsorted(mass, 0.5 * mass[-1])]]
+    pair = float(pos[0]), float(pos[1])
+    return pair if consistent_positions(spans, pair, rate) else None
+
+
+def consistent_positions(
+    spans: list[np.ndarray], pos: tuple[float, float], rate: int
+) -> bool:
     # Averaged covariances can hide an edit between two loud passages. Reject
     # a third coherent direction even if it is present for only part of a clip.
     for part in spans:
@@ -111,5 +118,5 @@ def program_positions(
                 ratios.real[off], np.linspace(-1.1, 1.1, 45), weights=weights[off]
             )
             if np.max(hist) > 0.11 * np.sum(weights):
-                return None
-    return float(pos[0]), float(pos[1])
+                return False
+    return True

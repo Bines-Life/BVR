@@ -78,8 +78,33 @@ MUSIC_SOURCES = {
 }
 
 
-def verify(root, *, music=False):
-    for name, (_, checksum) in (SOURCES | MUSIC_SOURCES if music else SOURCES).items():
+# New test-clean passages reserved for the single-channel holdout.
+MONO_HOLDOUT = {
+    "260-123440-0006.flac": (
+        185,
+        "2f3da7ce72594375ef4aa623e444fe3fa6c04b0b51a1b2acfd9f6a98c3d13392",
+    ),
+    "4446-2273-0017.flac": (
+        1175,
+        "990addb923122fdef98a602cc0ad70cd7d37647cb246aba38a3e42e332e92b15",
+    ),
+    "1580-141083-0051.flac": (
+        2000,
+        "3f7d90044d1a1ec56c95e9f0ec7a5bd1f1914259b6441148ea2991a341950b77",
+    ),
+}
+
+
+def _sources(music, mono_holdout):
+    return (
+        SOURCES
+        | (MUSIC_SOURCES if music else {})
+        | (MONO_HOLDOUT if mono_holdout else {})
+    )
+
+
+def verify(root, *, music=False, mono_holdout=False):
+    for name, (_, checksum) in _sources(music, mono_holdout).items():
         path = root / name
         if (
             not path.is_file()
@@ -90,11 +115,9 @@ def verify(root, *, music=False):
             )
 
 
-def fetch(root, *, music=False):
+def fetch(root, *, music=False, mono_holdout=False):
     root.mkdir(parents=True, exist_ok=True)
-    for name, (locator, expected) in (
-        SOURCES | MUSIC_SOURCES if music else SOURCES
-    ).items():
+    for name, (locator, expected) in _sources(music, mono_holdout).items():
         path = root / name
         if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
@@ -122,5 +145,10 @@ if __name__ == "__main__":
         action="store_true",
         help="also download the music-dialogue benchmark sources",
     )
+    parser.add_argument(
+        "--mono-holdout",
+        action="store_true",
+        help="include unseen single-channel evaluation utterances",
+    )
     args = parser.parse_args()
-    fetch(args.directory, music=args.music)
+    fetch(args.directory, music=args.music, mono_holdout=args.mono_holdout)

@@ -12,32 +12,15 @@ from ..timeline import merge_intervals
 from .audio_ops import _fade_regions, _frame_activity_intervals
 from .constants import _MUSIC_FIRST_MAX_RECONSTRUCTION_ERROR
 from .context import _DecomposerContext
+from .guide_coverage import accounted_speech
 from .music_first_activity import _fit_music_stems
 from .music_first_turns import _signal_residual_ratio
-from .program_guides import all_guides_retained, preserves_guides
+from .program_guides import preserves_guides, uncertain_song_intervals
 from .program_positions import program_positions
-from .program_windows import guided_dialogue
-from .sung_evidence import correlation, scores, sung_confidence
+from .program_windows import guided_dialogue, independent_dialogue
+from .solo_position import solo_positions
+from .sung_evidence import consistent_role, correlation, scores, sung_confidence
 from .types import _SpeechCandidate
-
-
-def _role(engine, x, role):
-    # Independent time slices must agree about these spatial images throughout
-    # the program. Do not treat background music next to a real talker as a song bus.
-    rate = engine.sample_rate
-    active = False
-    floor = 0.015 * float(np.mean(x * x))
-    for chunk in np.array_split(x, max(2, round(len(x) / (2.5 * rate)))):
-        if np.mean(chunk * chunk) < floor:
-            continue
-        s = scores(engine, chunk)
-        if role == "speech":
-            if s["speech"] < 0.68 or max(s["music"], s["singing"]) > s["speech"] - 0.18:
-                return False
-        elif s["speech"] > 0.28 or s["music"] < 0.38:
-            return False
-        active = True
-    return active
 
 
 def separate_program_dialogue(
@@ -56,7 +39,6 @@ def separate_program_dialogue(
         or engine._music is None
         or engine._semantic is None
         or engine._blind_separator is None
-        or not guides
         or cfg.num_speakers != -1
         or cfg.continuous_sepformer_stems
         or not cfg.enforce_extraction_consistency
@@ -75,7 +57,7 @@ def separate_program_dialogue(
         )
         * gain
     )
-    pos = program_positions(mix, side, rate)
+    pos = program_positions(mix, side, rate) or solo_positions(mix, side, rate)
     if pos is None:
         return None
     a, b = pos
@@ -83,7 +65,7 @@ def separate_program_dialogue(
     two = mix - one
     try:
         for dialogue, song in ((one, two), (two, one)):
-            if not _role(engine, dialogue, "speech") or not _role(
+            if not consistent_role(engine, dialogue, "speech") or not consistent_role(
                 engine, song, "music"
             ):
                 continue
@@ -102,10 +84,16 @@ def separate_program_dialogue(
                 continue
             candidates = guided_dialogue(engine, dialogue, guides)
             if candidates is None:
+                candidates = independent_dialogue(engine, dialogue)
+            if candidates is None:
                 continue
-            if {g.speaker_id for g in guides if g.speaker_id} - {
-                c.speaker_id for c in candidates
-            }:
+            if not accounted_speech(
+                (g for g in guides if g.speaker_id is not None),
+                candidates,
+                vocals,
+                music,
+                rate,
+            ):
                 continue
             # No confidently spoken guide may disappear from the proposal. Check
             # each old clip locally; waveform projection can explain mixed guides.
@@ -122,23 +110,14 @@ def separate_program_dialogue(
             )
             if not intervals:
                 continue
+            unclassified: tuple[tuple[float, float], ...] = ()
             if not recognized:
-                # Uncertain singing is not evidence for removing a speaker. We
-                # can still improve already attributed speech if *every* old
-                # speaker independently maps to a different waveform, no known
-                # singing would be lost, and the old voices miss substantial
-                # energy from the physically separated dialogue channel.
-                old = sum((g.audio for g in guides), start=np.zeros_like(mix))
-                if (
-                    state.vocal_music_intervals
-                    or _signal_residual_ratio(dialogue, old) < 0.30
-                    or not all_guides_retained(guides, candidates, vocals, rate)
-                ):
+                selection = uncertain_song_intervals(
+                    state, guides, candidates, dialogue, vocals, music, intervals, rate
+                )
+                if selection is None:
                     continue
-                unclassified = intervals
-                intervals = ()
-            else:
-                unclassified = ()
+                intervals, unclassified = selection
             sung = _fade_regions(vocals, rate, intervals, fade_ms=cfg.fade_ms)
             engine._music_first_state = replace(
                 state,
@@ -148,7 +127,9 @@ def separate_program_dialogue(
                 vocals_scaled=vocals,
                 accompaniment_scaled=music,
                 vocal_music_intervals=intervals,
-                vocal_music_confidence=min(evidence),
+                vocal_music_confidence=state.vocal_music_confidence
+                if intervals and not recognized
+                else min(evidence),
                 music_intervals=((0, len(mix) / rate),),
                 speech_intervals=tuple(
                     merge_intervals((s, e) for c in candidates for s, e, _ in c.clips)

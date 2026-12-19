@@ -50,6 +50,7 @@ from .candidates import CandidateMixin
 from .config import DecompositionConfig
 from .context import _DecomposerContext
 from .gating import GatingMixin
+from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
 from .program_dialogue import separate_program_dialogue
@@ -281,6 +282,10 @@ class Decomposer(
         if recovered is not None:
             candidates = recovered
             residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
+        if master.channels == 1:
+            mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
+            if mono is not None:
+                candidates, residual_scaled = mono
         candidates = transfer_sung_tracks(self, candidates, residual_scaled)
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
         music_first = self._music_first_state

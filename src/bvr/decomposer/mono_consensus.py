@@ -1,0 +1,109 @@
+"""Retry unresolved single-channel speech only when independently verified sources explain it."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from itertools import permutations
+
+import numpy as np
+
+from ..errors import BvrError
+from .context import _DecomposerContext
+from .guide_coverage import accounted_speech
+from .independent_speech import ORIGIN
+from .music_first_turns import _signal_residual_ratio
+from .program_windows import independent_dialogue
+from .sung_evidence import consistent_role, correlation
+from .types import _SpeechCandidate
+
+
+def recover_mono(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    old: list[_SpeechCandidate],
+    residual: np.ndarray,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    cfg = engine.config
+    rate = engine.sample_rate
+    if (
+        engine._music_first_state is not None
+        or cfg.num_speakers != -1
+        or cfg.max_speakers < 2
+        or not cfg.enable_blind_speaker_discovery
+        or not cfg.enable_blind_speaker_separation
+        or cfg.continuous_sepformer_stems
+        or not cfg.enforce_extraction_consistency
+        or engine._blind_separator is None
+        or engine._semantic is None
+        or len(x) < 2 * rate
+        or len(old) > 3
+    ):
+        return None
+    norm = float(np.linalg.norm(x))
+    old_ratio = float(np.linalg.norm(residual)) / max(1e-12, norm)
+    if old_ratio < 0.30 or norm < 1e-7:
+        return None
+    try:
+        if not consistent_role(engine, x, "speech"):
+            return None
+        candidates = independent_dialogue(engine, x, minimum=max(2, len(old)))
+        if candidates is None:
+            return None
+        empty = np.zeros_like(x)
+        if not accounted_speech(old, candidates, empty, empty, rate):
+            return None
+        # Keep gallery IDs and a reliable existing slot order. An old mixed
+        # guide is only an ordering preference, never a vote for source count.
+        affinity = np.array(
+            [[correlation(g.audio, c.audio) for c in candidates] for g in old]
+        )
+        orders = [
+            indices
+            for indices in permutations(range(len(candidates)), len(old))
+            if all(
+                g.speaker_id is None or g.speaker_id == candidates[i].speaker_id
+                for g, i in zip(old, indices, strict=True)
+            )
+        ]
+        if not orders:
+            return None
+        order = max(
+            orders, key=lambda ids: sum(affinity[j, i] for j, i in enumerate(ids))
+        )
+        result = [
+            candidates[i]
+            for i in (*order, *(k for k in range(len(candidates)) if k not in order))
+        ]
+        # Keep a well-isolated old speaker byte-for-byte when the two estimates
+        # agree on the isolated waveform. This matters when only a second
+        # (or third) person was missing.
+        for j, i in enumerate(order):
+            g, c = old[j], result[j]
+            others = [
+                abs(correlation(g.audio, o.audio))
+                for k, o in enumerate(result)
+                if k != j
+            ]
+            if (
+                affinity[j, i] > 0.955
+                and max(others, default=0) < 0.13
+                and _signal_residual_ratio(c.audio, g.audio) < 0.30
+                and g.speaker_id == c.speaker_id
+            ):
+                result[j] = replace(
+                    g,
+                    origins=tuple(
+                        dict.fromkeys((*g.origins, "retained_consensus_guide"))
+                    ),
+                )
+        rem = x - sum((c.audio for c in result), start=np.zeros_like(x))
+        ratio = float(np.linalg.norm(rem)) / norm
+        if (
+            ratio > 0.25
+            or ratio > 0.62 * old_ratio
+            or not any(ORIGIN in c.origins for c in result)
+        ):
+            return None
+        return result, rem
+    except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+        return None

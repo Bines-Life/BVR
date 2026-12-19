@@ -1,4 +1,4 @@
-"""Join locally verified dialogue images using their original guide slots."""
+"""Join locally verified dialogue images across windows without assuming blind slot order."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ from math import ceil
 import numpy as np
 
 from ..timeline import merge_intervals
+from .consensus_alignment import match_overlap
 from .constants import _WINDOWED_SEPARATION_WINDOW_SECONDS
 from .context import _DecomposerContext
+from .independent_speech import independent_window
 from .program_speakers import guided_window
 from .types import _SpeechCandidate
 
@@ -18,10 +20,39 @@ from .types import _SpeechCandidate
 def guided_dialogue(
     engine: _DecomposerContext, x: np.ndarray, guides: list[_SpeechCandidate]
 ) -> list[_SpeechCandidate] | None:
+    return _join(engine, x, guides)
+
+
+def independent_dialogue(
+    engine: _DecomposerContext, x: np.ndarray, *, minimum: int = 1
+) -> list[_SpeechCandidate] | None:
+    stems = _join(engine, x, None)
+    if stems is not None and len(stems) >= minimum:
+        return stems
+    # A shorter speaker can fall almost entirely on a boundary. On short
+    # recordings retry with full context on both sides. Keep the first verified
+    # mapping when it succeeds and avoid a second traversal of long recordings.
+    size = round(engine.sample_rate * _WINDOWED_SEPARATION_WINDOW_SECONDS)
+    if size < len(x) <= 2 * size:
+        stems = _join(engine, x, None, full_context=True)
+        if stems is not None and len(stems) >= minimum:
+            return stems
+    return None
+
+
+def _join(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    guides: list[_SpeechCandidate] | None,
+    *,
+    full_context: bool = False,
+) -> list[_SpeechCandidate] | None:
     rate = engine.sample_rate
     n = len(x)
     size = round(rate * _WINDOWED_SEPARATION_WINDOW_SECONDS)
     if n <= size:
+        if guides is None:
+            return independent_window(engine, x)
         single = guided_window(engine, x, guides)
         return list(single.values()) if single else None
     # Local calls always include context. Blend the estimates themselves, never
@@ -31,12 +62,38 @@ def guided_dialogue(
     count = ceil(n / (size - 2 * margin))
     out: dict[int, _SpeechCandidate] = {}
     clips: dict[int, list[tuple[float, float]]] = {}
+    prev: dict[int, _SpeechCandidate] = {}
+    prev_start = 0
     for lo, hi in pairwise(np.linspace(0, n, count + 1).round().astype(int)):
         start = max(0, lo - margin)
         end = min(n, hi + margin)
-        local = [replace(g, audio=g.audio[start:end]) for g in guides]
-        block = guided_window(engine, x[start:end], local)
-        if not block:
+        if guides is None:
+            if full_context:
+                start = min(max(0, (lo + hi - size) // 2), n - size)
+                end = start + size
+            independent = independent_window(engine, x[start:end])
+            if not independent:
+                return None
+            block = (
+                match_overlap(
+                    prev,
+                    independent,
+                    start - prev_start,
+                    engine._engine_config.match_threshold,
+                )
+                if prev
+                else dict(enumerate(independent))
+            )
+            if block is not None:
+                if set(block) - set(prev) and set(out) != set(prev):
+                    return None
+                prev, prev_start = block, start
+        else:
+            local = [replace(g, audio=g.audio[start:end]) for g in guides]
+            block = guided_window(engine, x[start:end], local)
+        if not block or (
+            guides is None and len(set(out) | set(block)) > engine.config.max_speakers
+        ):
             return None
         first = max(0, lo - fade)
         last = min(n, hi + fade)
@@ -67,5 +124,10 @@ def guided_dialogue(
     result = []
     for k, c in sorted(out.items()):
         spans = merge_intervals(clips[k])
+        if (
+            guides is None
+            and sum(e - s for s, e in spans) < engine.config.min_speaker_track_seconds
+        ):
+            return None
         result.append(replace(c, clips=tuple((s, e, c.confidence) for s, e in spans)))
     return result

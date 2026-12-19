@@ -6,36 +6,15 @@ from dataclasses import replace
 from itertools import combinations
 
 import numpy as np
-from scipy.signal import istft, stft
 
 from .context import _DecomposerContext
+from .speech_projection import project_speech
 from .stereo_recovery import _restore_turn_edges
 from .stereo_validation import _distinct_voices, _simultaneous, _speech_excerpts
 from .sung_evidence import correlation
 from .types import _SpeechCandidate
 
 ORIGIN = "stereo:dialogue_over_song"
-
-
-def _project(
-    dialogue: np.ndarray, groups: list[np.ndarray], rate: int
-) -> list[np.ndarray]:
-    if len(groups) == 1:
-        return [dialogue]
-
-    def spec(a):
-        return stft(a, nperseg=512, noverlap=384)[2]
-
-    g = np.stack([spec(x) for x in groups])
-    p = np.abs(g) ** 2
-    cut = round(3700 * 512 / rate)
-    p[:, cut:] = p[:, round(2100 * 512 / rate) : cut].mean(axis=1, keepdims=True)
-    p += 1e-16
-    z = g + p / p.sum(axis=0) * (spec(dialogue) - g.sum(axis=0))
-    return [
-        istft(x, nperseg=512, noverlap=384)[1][: len(dialogue)].astype("float32")
-        for x in z
-    ]
 
 
 def guided_window(
@@ -83,7 +62,7 @@ def guided_window(
                     return None
             previous.append(probe)
     ordered = sorted(grouped)
-    signals = _project(
+    signals = project_speech(
         dialogue,
         [sum(grouped[k], start=np.zeros_like(dialogue)) for k in ordered],
         engine.sample_rate,

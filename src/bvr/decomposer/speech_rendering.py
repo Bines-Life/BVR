@@ -13,6 +13,7 @@ from ..timeline import (
     TrackKind,
 )
 from .context import _DecomposerContext
+from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
@@ -129,6 +130,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             elif PROGRAM_ORIGIN in candidate.origins:
                 notes.append("speech separated on a verified spatial dialogue channel")
+            elif CONSENSUS_ORIGIN in candidate.origins:
+                notes.append(
+                    "speech image corroborated across shifted separator inputs"
+                )
             elif MUSIC_PAIR_ORIGIN in candidate.origins:
                 notes.append(
                     "speech images recovered inside verified music-backed overlap intervals; other turns retained"
@@ -154,7 +159,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             models: list[str] = []
             model_origins = [o.removeprefix("guide:") for o in candidate.origins]
-            if STEREO_ORIGIN in candidate.origins:
+            if (
+                STEREO_ORIGIN in candidate.origins
+                or CONSENSUS_ORIGIN in candidate.origins
+            ):
                 models.extend(("silero-vad", "audio-tagger"))
             if PROGRAM_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "spleeter"))
