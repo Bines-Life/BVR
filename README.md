@@ -136,7 +136,7 @@ bvr decompose input.wav --out project/ --overwrite --json
 bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 ```
 
-常规分轨完成后，BVR 会按库内模型给局部人声匹配身份，再将同一人的片段拼成一条轨。只有新增了说话人、整轨身份通过复核且原有语音得到覆盖时才采用该结果。可以在 `metadata.separation_route` 查看是否采用 `gallery_guided`。该选项需要可用的 SepFormer，运行时间随录音长度增加。
+常规分轨完成后，BVR 会按库内模型给局部人声匹配身份，再将同一人的片段拼成一条轨。若剩余语音的不同片段声纹一致，与已分出的说话人有足够区分度，而且声纹库均判为未知，可额外保留一条匿名轨。只有新增了说话人、归属通过复核且原有语音得到覆盖时才采用该结果。可以在 `metadata.separation_route` 查看是否采用 `gallery_guided`。该选项需要可用的 SepFormer，运行时间随录音长度增加。
 
 ### 基准评测
 

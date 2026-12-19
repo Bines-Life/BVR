@@ -7,9 +7,9 @@ from bvr import Decomposer, DecompositionConfig
 from bvr.cli.parser import build_parser
 from bvr.config import EngineConfig
 from bvr.decomposer.gallery_guidance import (
+    _attribute_residual,
     _covers_existing,
     _local_owner,
-    _residual_owner,
 )
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
@@ -85,15 +85,20 @@ def test_gallery_routing_reassembles_permuted_stems_and_protects_unregistered_vo
         ["ambiguous_speaker_identities:1"],
     )
     tracks, residual, warnings = engine._extract_speech_tracks(mixture)
-    if all_enrolled:
-        assert {c.speaker_id for c in tracks} == {"a", "b", "c"}
-        for c in tracks:
-            assert np.corrcoef(c.audio, refs["abc".index(c.speaker_id)])[0, 1] > 0.995
-        np.testing.assert_allclose(
-            sum(c.audio for c in tracks) + residual, mixture, atol=1e-7
-        )
-        assert warnings == []
-    else:
+    expected = {"a", "b", "c" if all_enrolled else None}
+    assert {c.speaker_id for c in tracks} == expected
+    for c in tracks:
+        ref = refs["abc".index(c.speaker_id or "c")]
+        assert np.corrcoef(c.audio, ref)[0, 1] > 0.995
+    np.testing.assert_allclose(
+        sum(c.audio for c in tracks) + residual, mixture, atol=1e-7
+    )
+    assert warnings == []
+    if not all_enrolled:
+        # Without consistent speech evidence the unregistered source must
+        # stay in its original track, even though the two names match.
+        engine._stem_identity_views = lambda _: None
+        tracks, residual, warnings = engine._extract_speech_tracks(mixture)
         assert tracks is old and residual is old_residual
         assert warnings == ["ambiguous_speaker_identities:1"]
         assert not _covers_existing(
@@ -107,11 +112,28 @@ def test_disagreeing_local_identities_and_residual_halves_are_withheld(tmp_path)
     switch = np.r_[_tone(220, 0.1, 1.5), _tone(440, 0.1, 1.5)]
     assert _local_owner(engine, gallery, switch) is None
     assert (
-        _residual_owner(engine, gallery, _candidate(switch, "test", engine._embedder))
+        _attribute_residual(
+            engine, gallery, _candidate(switch, "test", engine._embedder), []
+        )
         is None
     )
-    clean = _tone(220, 0.1, 3.0)
+    clean = _candidate(_tone(220, 0.1, 3.0), "test", engine._embedder)
+    assert _attribute_residual(engine, gallery, clean, []) is clean
+    assert clean.speaker_id == "a"
+
+
+def test_near_tied_registered_voices_cannot_claim_a_mask_or_become_an_outsider(
+    tmp_path,
+):
+    engine = _engine(tmp_path)
+    engine._gallery.upsert_profile("similar", np.array([0.99, 0.14, 0.0]))
+    profiles = engine._gallery.search_snapshot()
+    audio = _tone(220, 0.1, 3.0)
+    other = _candidate(_tone(660, 0.1, 3.0), "test", engine._embedder)
+    assert _local_owner(engine, profiles, audio) is None
     assert (
-        _residual_owner(engine, gallery, _candidate(clean, "test", engine._embedder))
-        == "a"
+        _attribute_residual(
+            engine, profiles, _candidate(audio, "test", engine._embedder), [other]
+        )
+        is None
     )

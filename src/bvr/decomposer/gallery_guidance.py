@@ -72,12 +72,13 @@ def _covers_existing(
     return bool(np.all(error <= 0.25 * energy))
 
 
-def _residual_owner(
+def _attribute_residual(
     engine: _DecomposerContext,
     gallery: GallerySearchSnapshot,
     candidate: _SpeechCandidate,
-) -> str | None:
-    """Require a whole-clip match and corroboration across disjoint speech."""
+    named: list[_SpeechCandidate],
+) -> _SpeechCandidate | None:
+    """Check if the remaining speech consistently belongs to one person."""
     rate, cfg = engine.sample_rate, engine._identity_config
     speech = np.concatenate(
         [
@@ -91,21 +92,40 @@ def _residual_owner(
     ):
         return None
     pooled = _rank_audio(engine, gallery, speech)
-    if decide_match(pooled, cfg).status is not RecognitionStatus.IDENTIFIED:
+    status = decide_match(pooled, cfg).status
+    if status is RecognitionStatus.AMBIGUOUS:
         return None
-    owner = pooled[0]["speaker_id"]
+    owner = pooled[0]["speaker_id"] if status is RecognitionStatus.IDENTIFIED else None
+    if owner is None:
+        # Reuse the independent stem probes from blind recovery. Both must be
+        # closer to one another than to any voice subtracted from the mixture.
+        views = engine._stem_identity_views(candidate)
+        if views is None or not named:
+            return None
+        rivals = np.stack([track.embedding for track in named])
+        if (
+            float(views[0] @ views[1])
+            < float(np.max(views @ rivals.T)) + engine._engine_config.match_margin
+        ):
+            return None
     count = max(2, int(np.ceil(len(speech) / (cfg.embedding_window_seconds * rate))))
     confirmed = False
     for part in np.array_split(speech, count):
         ranked = _rank_audio(engine, gallery, part)
         decision = decide_match(ranked, cfg)
-        if (
+        if owner is None:
+            if decision.status is not RecognitionStatus.UNKNOWN:
+                return None
+        elif (
             ranked[0]["speaker_id"] != owner
             or decision.status is RecognitionStatus.AMBIGUOUS
         ):
             return None
         confirmed |= decision.status is RecognitionStatus.IDENTIFIED
-    return owner if confirmed else None
+    if owner is not None and not confirmed:
+        return None
+    candidate.speaker_id = owner
+    return candidate
 
 
 def _local_pieces(
@@ -186,14 +206,14 @@ def recover_gallery_tracks(
         return None
 
     profiles = gallery.search_snapshot()
-    if len(profiles) <= len(previous):
+    if len(profiles) < 2 or len(profiles) + 1 <= len(previous):
         return None
 
     pieces, weights = _local_pieces(engine, separator, profiles, mixture, win)
     if len(pieces) < max(2, len(previous)):
         return None
     unassigned = mixture.copy()
-    tracks: dict[str, _SpeechCandidate] = {}
+    tracks: dict[str | None, _SpeechCandidate] = {}
     for owner, spans in pieces.items():
         audio = np.zeros_like(mixture)
         for start, piece in spans:
@@ -215,15 +235,19 @@ def recover_gallery_tracks(
             resample_poly(rem, 2, 1)[: len(mixture)], _ORIGIN
         )
         if remainder is not None:
-            residual_id = _residual_owner(engine, profiles, remainder)
-            if residual_id is not None and residual_id in tracks:
-                merged = engine._analyze_candidate(
-                    tracks[residual_id].audio + remainder.audio, _ORIGIN
-                )
-                if merged is not None:
-                    tracks[residual_id] = merged
-            elif residual_id is not None and len(tracks) < limit:
-                tracks[residual_id] = remainder
+            verified = _attribute_residual(
+                engine, profiles, remainder, list(tracks.values())
+            )
+            if verified is not None:
+                residual_id = verified.speaker_id
+                if residual_id in tracks:
+                    merged = engine._analyze_candidate(
+                        tracks[residual_id].audio + verified.audio, _ORIGIN
+                    )
+                    if merged is not None:
+                        tracks[residual_id] = merged
+                elif len(tracks) < limit:
+                    tracks[residual_id] = verified
     proposed = list(tracks.values())
     if len(proposed) < max(2, len(previous) + 1) or (
         engine.config.num_speakers > 0 and len(proposed) != engine.config.num_speakers
@@ -232,7 +256,9 @@ def recover_gallery_tracks(
     engine._assign_known_identities(proposed, snapshot=profiles)
     if any(
         candidate.speaker_id != owner
-        for candidate, owner in zip(proposed, tracks, strict=True)
+        or candidate.identity_ambiguous
+        or candidate.identity_model is None
+        for owner, candidate in tracks.items()
     ):
         return None
     residual = mixture.copy()
