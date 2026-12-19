@@ -99,6 +99,8 @@ class Decomposer(
         gallery_path: Path | str | None = None,
     ):
         self.config = config or DecompositionConfig()
+        if self.config.gallery_guided and gallery_path is None:
+            raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         cfg = self.config
         self._models_dir = Path(models_dir).expanduser() if models_dir else None
         use_blind_separation = (

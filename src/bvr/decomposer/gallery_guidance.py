@@ -1,0 +1,249 @@
+"""Use enrolled identities to assemble local blind separation outputs."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+import numpy as np
+from scipy.signal import resample_poly
+
+from ..audio import normalize_level
+from ..gallery import GallerySearchSnapshot, decide_match
+from ..separation import SepFormerSeparator
+from ..types import RecognitionStatus
+from .audio_ops import _fade_regions, _frame_activity_intervals
+from .context import _DecomposerContext
+from .types import _SpeechCandidate
+
+_ORIGIN = "sepformer:gallery_guided"
+
+
+def _rank_audio(
+    engine: _DecomposerContext, gallery: GallerySearchSnapshot, audio: np.ndarray
+) -> list[dict]:
+    cfg = engine._identity_config
+    piece = normalize_level(
+        audio,
+        target_rms_dbfs=cfg.target_rms_dbfs,
+        peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
+    )
+    vector = engine._identity_embedder.embed(piece, engine.sample_rate)
+    return gallery.search(vector, top_k=2)
+
+
+def _local_owner(
+    engine: _DecomposerContext, gallery: GallerySearchSnapshot, stem: np.ndarray
+) -> str | None:
+    cfg = engine._identity_config
+    width = round(cfg.embedding_window_seconds * engine.sample_rate)
+    last = max(0, len(stem) - width)
+    owner = None
+    for start in dict.fromkeys((0, last // 2, last)):
+        probe = stem[start : start + width]
+        if not np.any(probe):
+            continue
+        ranked = _rank_audio(engine, gallery, probe)
+        if decide_match(ranked, cfg).status is RecognitionStatus.IDENTIFIED:
+            speaker = ranked[0]["speaker_id"]
+            if owner is not None and speaker != owner:
+                return None
+            owner = speaker
+    return owner
+
+
+def _covers_existing(
+    previous: list[_SpeechCandidate], proposed: list[_SpeechCandidate], rate: int
+) -> bool:
+    """Protect existing voices, including anonymous ones, at local mixture gains."""
+    if not previous:
+        return True
+    error = np.zeros(len(previous))
+    energy = np.zeros(len(previous))
+    hop = rate // 2
+    for start in range(0, len(previous[0].audio), hop):
+        span = slice(start, start + hop)
+        anchors = np.stack([c.audio[span] for c in proposed], axis=1).astype(np.float64)
+        observed = np.stack([c.audio[span] for c in previous], axis=1).astype(
+            np.float64
+        )
+        gain, *_ = np.linalg.lstsq(anchors, observed, rcond=1e-3)
+        error += np.sum(np.square(observed - anchors @ gain), axis=0)
+        energy += np.sum(np.square(observed), axis=0)
+    return bool(np.all(error <= 0.25 * energy))
+
+
+def _residual_owner(
+    engine: _DecomposerContext,
+    gallery: GallerySearchSnapshot,
+    candidate: _SpeechCandidate,
+) -> str | None:
+    """Require a whole-clip match and corroboration across disjoint speech."""
+    rate, cfg = engine.sample_rate, engine._identity_config
+    speech = np.concatenate(
+        [
+            candidate.audio[round(s * rate) : round(e * rate)]
+            for s, e, _ in candidate.clips
+        ]
+    )
+    minimum = round(cfg.min_speech_seconds * rate)
+    if len(speech) < 2 * minimum or len(speech) > round(
+        cfg.full_context_max_seconds * rate
+    ):
+        return None
+    pooled = _rank_audio(engine, gallery, speech)
+    if decide_match(pooled, cfg).status is not RecognitionStatus.IDENTIFIED:
+        return None
+    owner = pooled[0]["speaker_id"]
+    count = max(2, int(np.ceil(len(speech) / (cfg.embedding_window_seconds * rate))))
+    confirmed = False
+    for part in np.array_split(speech, count):
+        ranked = _rank_audio(engine, gallery, part)
+        decision = decide_match(ranked, cfg)
+        if (
+            ranked[0]["speaker_id"] != owner
+            or decision.status is RecognitionStatus.AMBIGUOUS
+        ):
+            return None
+        confirmed |= decision.status is RecognitionStatus.IDENTIFIED
+    return owner if confirmed else None
+
+
+def _local_pieces(
+    engine: _DecomposerContext,
+    separator: SepFormerSeparator,
+    profiles: GallerySearchSnapshot,
+    mixture: np.ndarray,
+    win: int,
+) -> tuple[dict[str, list[tuple[int, np.ndarray]]], np.ndarray]:
+    hop = win // 2
+    starts = list(range(0, len(mixture) - win + 1, hop))
+    if starts[-1] + win < len(mixture):
+        starts.append(len(mixture) - win)
+    taper = np.maximum(0.04, np.sin(np.pi * (np.arange(win) + 0.5) / win) ** 2).astype(
+        np.float32
+    )
+    weights = np.zeros_like(mixture)
+    pieces: dict[str, list[tuple[int, np.ndarray]]] = defaultdict(list)
+    for start in starts:
+        chunk = mixture[start : start + win]
+        weights[start : start + win] += taper
+        chunk_norm = np.linalg.norm(chunk)
+        if chunk_norm <= 1e-8:
+            continue
+        raw = np.stack(separator.separate(chunk), axis=1)
+        gains, *_ = np.linalg.lstsq(raw.astype(np.float64), chunk, rcond=1e-5)
+        for channel, gain in zip(raw.T, gains, strict=True):
+            stem = channel * np.float32(gain)
+            if np.linalg.norm(stem) < 0.045 * chunk_norm:
+                continue
+            owner = _local_owner(engine, profiles, stem)
+            if owner is not None:
+                pieces[owner].append((start, stem * taper))
+
+    return pieces, weights
+
+
+def _analyze_local_track(
+    engine: _DecomposerContext, audio: np.ndarray
+) -> _SpeechCandidate | None:
+    rate = engine.sample_rate
+    candidate = engine._analyze_candidate(audio, _ORIGIN)
+    if candidate is None:
+        return None
+    # A VAD boundary can cut a word in a locally identified mask. Retain
+    # energy-backed intervals touching a confirmed speech clip.
+    intervals = [
+        (start, end)
+        for start, end in _frame_activity_intervals(audio, rate)
+        if any(start < right and end > left for left, right, _ in candidate.clips)
+    ]
+    if intervals:
+        candidate.audio = _fade_regions(
+            audio, rate, intervals, fade_ms=engine.config.fade_ms
+        )
+        candidate.clips = tuple((s, e, candidate.confidence) for s, e in intervals)
+        candidate.embedding = engine._embed_track(candidate.audio, intervals)
+    return candidate
+
+
+def recover_gallery_tracks(
+    engine: _DecomposerContext, mixture: np.ndarray, previous: list[_SpeechCandidate]
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    gallery, separator = engine._gallery, engine._blind_separator
+    rate = engine.sample_rate
+    win = 3 * rate
+    limit = (
+        engine.config.num_speakers
+        if engine.config.num_speakers > 0
+        else engine.config.max_speakers
+    )
+    if (
+        gallery is None
+        or separator is None
+        or len(previous) >= limit
+        or len(mixture) <= win
+    ):
+        return None
+
+    profiles = gallery.search_snapshot()
+    if len(profiles) <= len(previous):
+        return None
+
+    pieces, weights = _local_pieces(engine, separator, profiles, mixture, win)
+    if len(pieces) < max(2, len(previous)):
+        return None
+    unassigned = mixture.copy()
+    tracks: dict[str, _SpeechCandidate] = {}
+    for owner, spans in pieces.items():
+        audio = np.zeros_like(mixture)
+        for start, piece in spans:
+            audio[start : start + win] += piece
+        audio /= weights
+        candidate = _analyze_local_track(engine, audio)
+        if candidate is None:
+            continue
+        unassigned -= audio
+        tracks[owner] = candidate
+        if len(tracks) > limit:
+            return None
+
+    source = resample_poly(mixture, 1, 2)
+    source_energy = np.dot(source, source)
+    rem = resample_poly(unassigned, 1, 2)
+    if len(tracks) >= 2 and np.dot(rem, rem) > 0.035 * source_energy:
+        remainder = engine._analyze_candidate(
+            resample_poly(rem, 2, 1)[: len(mixture)], _ORIGIN
+        )
+        if remainder is not None:
+            residual_id = _residual_owner(engine, profiles, remainder)
+            if residual_id is not None and residual_id in tracks:
+                merged = engine._analyze_candidate(
+                    tracks[residual_id].audio + remainder.audio, _ORIGIN
+                )
+                if merged is not None:
+                    tracks[residual_id] = merged
+            elif residual_id is not None and len(tracks) < limit:
+                tracks[residual_id] = remainder
+    proposed = list(tracks.values())
+    if len(proposed) < max(2, len(previous) + 1) or (
+        engine.config.num_speakers > 0 and len(proposed) != engine.config.num_speakers
+    ):
+        return None
+    engine._assign_known_identities(proposed, snapshot=profiles)
+    if any(
+        candidate.speaker_id != owner
+        for candidate, owner in zip(proposed, tracks, strict=True)
+    ):
+        return None
+    residual = mixture.copy()
+    for candidate in proposed:
+        residual -= candidate.audio
+    # SepFormer operates at 8 kHz. Compare the rendered proposals with all
+    # speech-band input energy, including voices missing from the database.
+    rem = resample_poly(residual, 1, 2)
+    if np.dot(rem, rem) > 0.20 * source_energy or not _covers_existing(
+        previous, proposed, rate
+    ):
+        return None
+    proposed.sort(key=lambda c: c.start)
+    return proposed, residual

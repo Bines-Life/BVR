@@ -130,6 +130,14 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。多轨竞争同一姓名时，只有领先其他轨至少 `match_margin` 的唯一最高分轨能获得该姓名。所有匿名轨保留各自的波形和时间线。
 
+如果已注册多位可能出场的说话人，可以让声纹库参与恢复漏掉的人声轨。运行时可以省略人数。
+
+```bash
+bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
+```
+
+常规分轨完成后，BVR 会按库内模型给局部人声匹配身份，再将同一人的片段拼成一条轨。只有新增了说话人、整轨身份通过复核且原有语音得到覆盖时才采用该结果。可以在 `metadata.separation_route` 查看是否采用 `gallery_guided`。该选项需要可用的 SepFormer，运行时间随录音长度增加。
+
 ### 基准评测
 
 安装可选评测指标依赖：

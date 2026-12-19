@@ -56,6 +56,7 @@ class DecompositionConfig:
     fade_ms: float = 15.0
     overwrite: bool = False
     legacy_raw_context: bool = False
+    gallery_guided: bool = False
 
     def __post_init__(self) -> None:
         if self.num_threads < 1:

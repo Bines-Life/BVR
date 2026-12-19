@@ -67,6 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     decompose.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
     decompose.add_argument(
+        "--gallery-guided",
+        action="store_true",
+        help="用声纹库复核并恢复常规路由漏掉的说话人轨道",
+    )
+    decompose.add_argument(
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
     decompose.add_argument("--max-speakers", type=int, default=8)

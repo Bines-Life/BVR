@@ -87,6 +87,41 @@ def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
     return vector
 
 
+@dataclass(frozen=True)
+class GallerySearchSnapshot:
+    """Prototypes and decision thresholds from one SQLite read."""
+
+    embedding_dim: int
+    profiles: tuple[tuple[sqlite3.Row, np.ndarray], ...]
+
+    def __len__(self) -> int:
+        return len(self.profiles)
+
+    def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
+        query = np.asarray(embedding, dtype=np.float32).reshape(-1)
+        if query.shape != (self.embedding_dim,):
+            raise ValueError(f"查询嵌入维度应为 {self.embedding_dim}")
+        query = l2_normalize(query)
+        ranked = [
+            (float(np.clip(np.dot(query, unit), -1.0, 1.0)), row)
+            for row, unit in self.profiles
+        ]
+        ranked.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+        if top_k is not None:
+            ranked = ranked[: max(0, int(top_k))]
+        return [
+            {
+                "speaker_id": row["id"],
+                "display_name": row["display_name"],
+                "score": score,
+                "threshold": row["threshold"],
+                "gallery_threshold": row["gallery_threshold"],
+                "metadata": json.loads(row["metadata"] or "{}"),
+            }
+            for score, row in ranked
+        ]
+
+
 class Gallery:
     """Persistent speaker gallery bound to one embedding model fingerprint."""
 
@@ -495,23 +530,14 @@ class Gallery:
         with self._connection(write=True) as db:
             db.execute("DELETE FROM metadata WHERE key='match_threshold'")
 
-    def search(
-        self,
-        embedding: np.ndarray,
-        *,
-        top_k: int | None = None,
-    ) -> list[dict]:
-        query = np.asarray(embedding, dtype=np.float32).reshape(-1)
-        if query.shape != (self.embedding_dim,):
-            raise ValueError(f"查询嵌入维度应为 {self.embedding_dim}")
-        query = l2_normalize(query)
+    def search_snapshot(self) -> GallerySearchSnapshot:
         with self._connection() as connection:
             rows = connection.execute(
                 """SELECT id, display_name, embedding, threshold, metadata,
                        (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold') AS gallery_threshold
                    FROM profiles"""
             ).fetchall()
-        scored = []
+        profiles = []
         for row in rows:
             vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
             # Older galleries also accepted unnormalized and zero prototypes.
@@ -519,21 +545,11 @@ class Gallery:
                 unit = l2_normalize(vector)
             except ValueError:
                 continue
-            score = float(np.clip(np.dot(query, unit), -1.0, 1.0))
-            scored.append(
-                {
-                    "speaker_id": row["id"],
-                    "display_name": row["display_name"],
-                    "score": score,
-                    "threshold": row["threshold"],
-                    "gallery_threshold": row["gallery_threshold"],
-                    "metadata": json.loads(row["metadata"] or "{}"),
-                }
-            )
-        scored.sort(key=lambda item: (-item["score"], item["speaker_id"]))
-        if top_k is not None:
-            scored = scored[: max(0, int(top_k))]
-        return scored
+            profiles.append((row, unit))
+        return GallerySearchSnapshot(self.embedding_dim, tuple(profiles))
+
+    def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
+        return self.search_snapshot().search(embedding, top_k=top_k)
 
 
 def profile_db_is_locked(path: Path | str, timeout: float = 0.0) -> bool:

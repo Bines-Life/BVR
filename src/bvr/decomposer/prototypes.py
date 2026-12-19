@@ -16,7 +16,7 @@ from ..embedding import (
     weighted_aggregate,
 )
 from ..errors import BvrError
-from ..gallery import decide_match
+from ..gallery import GallerySearchSnapshot, decide_match
 from ..separation import (
     DiarizationResult,
     DiarizationSegment,
@@ -338,8 +338,14 @@ class PrototypeMixin(_DecomposerContext):
             [win.embedding for win in windows], [win.weight for win in windows]
         )
 
-    def _assign_known_identities(self, candidates: list[_SpeechCandidate]) -> list[str]:
-        if self._gallery is None:
+    def _assign_known_identities(
+        self,
+        candidates: list[_SpeechCandidate],
+        *,
+        snapshot: GallerySearchSnapshot | None = None,
+    ) -> list[str]:
+        gallery = snapshot if snapshot is not None else self._gallery
+        if gallery is None:
             return []
         claims: dict[str, list[tuple[float, str, _SpeechCandidate]]] = {}
         unavailable = 0
@@ -357,7 +363,7 @@ class PrototypeMixin(_DecomposerContext):
             if embedding is None:
                 unavailable += 1
                 continue
-            rows = self._gallery.search(embedding, top_k=2)
+            rows = gallery.search(embedding, top_k=2)
             candidate.identity_model = self._identity_config.embedding_model
             decision = decide_match(rows, self._identity_config)
             if decision.status is RecognitionStatus.IDENTIFIED:

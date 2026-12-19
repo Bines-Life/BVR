@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 
 import numpy as np
@@ -15,6 +16,7 @@ from .constants import (
     _WINDOWED_SEPARATION_WINDOW_SECONDS,
 )
 from .context import _DecomposerContext
+from .gallery_guidance import recover_gallery_tracks
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -30,7 +32,29 @@ class SpeechRoutingMixin(_DecomposerContext):
         music_first = self._extract_music_first_speech_tracks(mixture_scaled)
         if music_first is not None:
             return music_first
-        return self._extract_conventional_speech_tracks(mixture_scaled)
+        previous, residual, warnings = self._extract_conventional_speech_tracks(
+            mixture_scaled
+        )
+        if self.config.gallery_guided:
+            try:
+                guided = recover_gallery_tracks(self, mixture_scaled, previous)
+            except (
+                BvrError,
+                RuntimeError,
+                ValueError,
+                OSError,
+                sqlite3.Error,
+                np.linalg.LinAlgError,
+            ) as exc:
+                warnings.append(f"gallery_guidance_unavailable:{exc}")
+            else:
+                if guided is not None:
+                    # Track-specific diagnostics describe the replaced estimates.
+                    failures = [
+                        w for w in warnings if w.partition(":")[0].endswith("_failed")
+                    ]
+                    return guided[0], guided[1], failures
+        return previous, residual, warnings
 
     def _extract_conventional_speech_tracks(
         self, mixture_scaled: np.ndarray

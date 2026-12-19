@@ -18,16 +18,17 @@ class ProjectMetadataMixin(_DecomposerContext):
         gain: float,
     ) -> dict[str, object]:
         cfg = self.config
+        route = "conventional"
+        if music_first is not None:
+            route = f"music_first:{music_first.route}"
+        elif any("sepformer:gallery_guided" in c.origins for c in candidates):
+            route = "gallery_guided"
         return {
             "analysis_sample_rate": self.sample_rate,
             "max_speakers": cfg.max_speakers,
             "speaker_count_estimated": cfg.num_speakers == -1,
             "speakers_extracted": len(candidates),
-            "separation_route": (
-                f"music_first:{music_first.route}"
-                if music_first is not None
-                else "conventional"
-            ),
+            "separation_route": route,
             "music_first_reconstruction_error": (
                 round(music_first.reconstruction_error, 6)
                 if music_first is not None
@@ -97,6 +98,7 @@ class ProjectMetadataMixin(_DecomposerContext):
                 3,
             ),
             "voiceprint_model": cfg.voiceprint_model,
+            "gallery_guided_requested": cfg.gallery_guided,
             "gallery_model": self._identity_config.embedding_model
             if self._gallery is not None
             else None,

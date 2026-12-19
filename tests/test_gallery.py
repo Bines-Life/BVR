@@ -137,3 +137,16 @@ def test_impossible_cohort_calibration_leaves_threshold_intact(tmp_path) -> None
     with pytest.raises(GalleryError, match="相同声纹"):
         gallery.calibrate_threshold(minimum=0.5, apply=True)
     assert gallery.get_profile("a")["gallery_threshold"] == 0.7
+
+
+def test_search_snapshot_keeps_prototypes_and_thresholds_from_the_same_read(tmp_path):
+    gallery = make_gallery(tmp_path / "voices.sqlite3")
+    query = np.array([1, 0, 0])
+    gallery.upsert_profile("alice", query)
+    gallery.set_threshold("alice", 0.7)
+    snapshot = gallery.search_snapshot()
+    old = gallery.search(query)
+    gallery.delete_profile("alice")
+    gallery.upsert_profile("bob", query)
+    assert snapshot.search(query) == old and old[0]["threshold"] == 0.7
+    assert gallery.search(query, top_k=1)[0]["speaker_id"] == "bob"
