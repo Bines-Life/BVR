@@ -104,7 +104,10 @@ class ProjectMetadataMixin(_DecomposerContext):
             "voiceprint_model": cfg.voiceprint_model,
             "gallery_guided_requested": cfg.gallery_guided,
             "gallery_recursive_separation": any(
-                "sepformer:gallery_recursive" in c.origins for c in candidates
+                origin
+                in ("sepformer:gallery_recursive", "sepformer:gallery_rate_recursive")
+                for c in candidates
+                for origin in c.origins
             ),
             "gallery_local_reference": any(
                 "gallery:local_reference" in c.origins for c in candidates

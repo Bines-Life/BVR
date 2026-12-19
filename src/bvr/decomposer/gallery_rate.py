@@ -18,7 +18,7 @@ from .types import _SpeechCandidate
 _ORIGIN = "sepformer:gallery_rate_pair"
 
 
-def pair_masks(
+def rate_masks(
     engine: _DecomposerContext, speech: np.ndarray, band: np.ndarray, *, alternate: bool
 ) -> list[_SpeechCandidate]:
     model_input = resample_poly(speech, 5, 4) if alternate else speech
@@ -99,7 +99,7 @@ def recover_rate_pair(
     *,
     allow_turn_merges: bool,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
-    alternative = pair_masks(engine, speech, band, alternate=True)
+    alternative = rate_masks(engine, speech, band, alternate=True)
     if len(alternative) != 2:
         return None
     wave = _matrix(stems, voice=False) @ _matrix(alternative, voice=False).T
@@ -164,6 +164,131 @@ def recover_rate_pair(
     residual = speech - tracks[0].audio - tracks[1].audio
     if np.linalg.norm(residual) > 0.42 * np.linalg.norm(speech) or not _covers_existing(
         previous, tracks, engine.sample_rate, align_to_clips=allow_turn_merges
+    ):
+        return None
+    return sorted(tracks, key=lambda c: c.start), residual
+
+
+def _next_voice(
+    engine: _DecomposerContext,
+    cohort: _Cohort,
+    native: list[_SpeechCandidate],
+    alternate: list[_SpeechCandidate],
+    taken: dict[str, np.ndarray],
+    mixture_level: float,
+) -> tuple[str, np.ndarray] | None:
+    if not native or not alternate:
+        return None
+    wave = _matrix(native, voice=False) @ _matrix(alternate, voice=False).T
+    voice = _matrix(native, voice=True) @ _matrix(alternate, voice=True).T
+    choices: dict[str, tuple[float, np.ndarray]] = {}
+    duplicates = set()
+    for i, j in enumerate(np.argmax(wave, axis=1)):
+        if (
+            wave[i, j] < np.sqrt(0.5)
+            or np.argmax(wave[:, j]) != i
+            or voice[i, j] < engine._engine_config.match_threshold
+        ):
+            continue
+        first = cohort.probe(engine, native[i])
+        second = cohort.probe(engine, alternate[j])
+        if (
+            first is None
+            or second is None
+            or first.top in taken
+            or first.top != second.top
+            or first.status is not RecognitionStatus.IDENTIFIED
+            or second.status is not RecognitionStatus.IDENTIFIED
+            or not (first.supported or second.supported)
+        ):
+            continue
+        if first.top in choices:
+            duplicates.add(first.top)
+            continue
+        audio = (native[i].audio + alternate[j].audio) * 0.5
+        # Prefer a repeatable voice that explains appreciable mixture energy
+        # before probing weaker speakers in the remaining speech.
+        rank = float(
+            wave[i, j] * voice[i, j] * np.sqrt(np.linalg.norm(audio) / mixture_level)
+        )
+        choices[first.top] = rank, audio
+    for name in duplicates:
+        del choices[name]
+    if not choices:
+        return None
+    owner = max(choices, key=lambda name: choices[name][0])
+    return owner, choices[owner][1]
+
+
+def recover_rate_crowd(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    speech: np.ndarray,
+    native: list[_SpeechCandidate],
+    previous: list[_SpeechCandidate],
+    band: np.ndarray,
+    limit: int,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    cohort = _Cohort(profiles)
+    initial = len(native)
+    mixture_level = float(np.linalg.norm(speech))
+    residual = speech
+    remaining = mixture_level
+    sources: dict[str, np.ndarray] = {}
+    while len(sources) < limit and remaining > 0.13 * mixture_level:
+        if sources:
+            native = rate_masks(engine, residual, band, alternate=False)
+        alternate = rate_masks(engine, residual, band, alternate=True)
+        chosen = _next_voice(engine, cohort, native, alternate, sources, mixture_level)
+        if chosen is None:
+            break
+        owner, estimate = chosen
+        rest = residual - estimate
+        level = float(np.linalg.norm(rest))
+        if level >= 0.99 * remaining:
+            break
+        sources[owner] = estimate
+        residual, remaining = rest, level
+    if (
+        len(sources) <= initial
+        or remaining > 0.18 * mixture_level
+        or (engine.config.num_speakers > 0 and len(sources) != limit)
+        or any(
+            c.speaker_id is not None and c.speaker_id not in sources for c in previous
+        )
+    ):
+        return None
+    tracks = []
+    residual = speech.copy()
+    for estimate in sources.values():
+        track = _analyze_local_track(
+            engine, estimate, "sepformer:gallery_rate_recursive"
+        )
+        if track is None:
+            return None
+        tracks.append(track)
+        residual -= track.audio
+    engine._assign_known_identities(tracks, snapshot=profiles)
+    if any(
+        track.speaker_id != name for track, name in zip(tracks, sources, strict=True)
+    ):
+        return None
+    rendered = _matrix(tracks, voice=False)
+    owners = list(sources)
+    for old in previous:
+        if old.speaker_id is None:
+            continue
+        corr = np.abs((_matrix([old], voice=False) @ rendered.T)[0])
+        best = int(np.argmax(corr))
+        if (
+            owners[best] != old.speaker_id
+            and corr[best] >= np.sqrt(0.5)
+            and corr[best] - corr[owners.index(old.speaker_id)]
+            >= engine._identity_config.match_margin
+        ):
+            return None
+    if np.linalg.norm(residual) > 0.18 * mixture_level or not _covers_existing(
+        previous, tracks, engine.sample_rate
     ):
         return None
     return sorted(tracks, key=lambda c: c.start), residual

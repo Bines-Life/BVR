@@ -12,8 +12,8 @@ from bvr.decomposer.gallery_guidance import (
     _covers_existing,
     _local_owner,
 )
-from bvr.decomposer.gallery_pair import recover_gallery_pair
-from bvr.decomposer.gallery_rate import recover_rate_pair
+from bvr.decomposer.gallery_pair import recover_short_gallery_tracks
+from bvr.decomposer.gallery_rate import recover_rate_crowd, recover_rate_pair
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
 
@@ -87,7 +87,7 @@ def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
     speech = first + second
     profiles = engine._gallery.search_snapshot()
     engine._extractor = SimpleNamespace(extract=lambda _, ref: -2 * ref)
-    result = recover_gallery_pair(engine, speech, [], profiles)
+    result = recover_short_gallery_tracks(engine, speech, [], profiles)
     assert result is not None
     tracks, residual = result
     assert {c.speaker_id for c in tracks} == {"a", None}
@@ -98,7 +98,7 @@ def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
         sum(c.audio for c in tracks) + residual, speech, atol=1e-7
     )
     engine._extractor = SimpleNamespace(extract=lambda mix, ref: mix - ref)
-    alternate = recover_gallery_pair(engine, speech, [], profiles)
+    alternate = recover_short_gallery_tracks(engine, speech, [], profiles)
     assert alternate is not None
     assert all(c.origins == ("sepformer:gallery_rate_pair",) for c in alternate[0])
     assert {c.speaker_id for c in alternate[0]} == {"a", None}
@@ -108,7 +108,7 @@ def test_rival_estimate_confirms_one_registered_voice_and_retains_the_outsider(
         if len(chunk) == len(speech)
         else (chunk, np.zeros_like(chunk), np.zeros_like(chunk))
     )
-    assert recover_gallery_pair(engine, speech, [], profiles) is None
+    assert recover_short_gallery_tracks(engine, speech, [], profiles) is None
 
 
 def test_two_rate_views_can_retire_only_an_unsupported_name_on_the_same_waveform(
@@ -136,7 +136,7 @@ def test_two_rate_views_can_retire_only_an_unsupported_name_on_the_same_waveform
     engine._assign_known_identities([prior], snapshot=snapshot)
     assert prior.speaker_id == "b"
     monkeypatch.setattr(
-        "bvr.decomposer.gallery_rate.pair_masks",
+        "bvr.decomposer.gallery_rate.rate_masks",
         lambda *args, **kwargs: [second, first],
     )
 
@@ -198,7 +198,7 @@ def test_brief_rival_with_two_similar_gallery_matches_can_keep_an_anonymous_trac
     known = _candidate(first, "test", engine._embedder)
     engine._assign_known_identities([known], snapshot=profiles)
     assert known.speaker_id == "a"
-    result = recover_gallery_pair(engine, first + brief, [known], profiles)
+    result = recover_short_gallery_tracks(engine, first + brief, [known], profiles)
     assert result is not None
     tracks, _ = result
     (unnamed,) = (c for c in tracks if c.speaker_id is None)
@@ -417,3 +417,59 @@ def test_local_voice_requires_matching_waveform_and_a_margin_over_the_gallery(tm
     assert not _confirm_local_track(
         engine, engine._gallery.search_snapshot(), anchor, clean, named
     )
+
+
+def test_rate_recursion_removes_only_voices_confirmed_in_both_renders(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path)
+    refs = np.stack([_tone(f, 0.1, 2.5) for f in (220, 440, 660, 880)])
+    gallery = Gallery(
+        tmp_path / "recursive.sqlite",
+        model_id="four",
+        model_sha256="test",
+        embedding_dim=4,
+    )
+    for name, row in zip("abcd", np.eye(4), strict=True):
+        gallery.upsert_profile(name, row)
+    snap = gallery.search_snapshot()
+    engine._track_identity_embedding = lambda c: c.embedding
+
+    def track(audio, origin):
+        vector = np.abs(refs @ audio)
+        return _SpeechCandidate(
+            audio, ((0.0, 2.5, 1.0),), vector / np.linalg.norm(vector), 1.0, (origin,)
+        )
+
+    def masks(_engine, residual, _band, *, alternate):
+        gains = (refs @ residual) / np.sum(refs**2, axis=1)
+        present = [r * gain for r, gain in zip(refs, gains, strict=True) if gain > 0.05]
+        if len(present) > 3:
+            present = [*present[:2], present[2] + present[3]]
+        return [
+            track(wave, "test") for wave in (present[::-1] if alternate else present)
+        ]
+
+    band = np.empty(0)
+    mix = refs.sum(axis=0)
+    initial = masks(engine, mix, band, alternate=False)
+    monkeypatch.setattr("bvr.decomposer.gallery_rate.rate_masks", masks)
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_rate._analyze_local_track",
+        lambda _, y, origin: track(y, origin),
+    )
+    result = recover_rate_crowd(engine, snap, mix, initial, [], band, 4)
+    assert result is not None
+    tracks, residual = result
+    assert {c.speaker_id for c in tracks} == set("abcd")
+    for c in tracks:
+        assert np.corrcoef(c.audio, refs["abcd".index(c.speaker_id)])[0, 1] > 0.999
+    np.testing.assert_allclose(sum(c.audio for c in tracks) + residual, mix, atol=1e-7)
+    protected = replace(tracks[0], speaker_id="previous")
+    assert recover_rate_crowd(engine, snap, mix, initial, [protected], band, 4) is None
+    swapped = replace(tracks[0], speaker_id=tracks[1].speaker_id)
+    assert recover_rate_crowd(engine, snap, mix, initial, [swapped], band, 4) is None
+    monkeypatch.setattr(
+        "bvr.decomposer.gallery_rate.rate_masks", lambda *a, **k: [track(mix, "failed")]
+    )
+    assert recover_rate_crowd(engine, snap, mix, initial, [], band, 4) is None

@@ -29,7 +29,7 @@ from .constants import (
     _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_SECONDS,
 )
 from .context import _DecomposerContext
-from .gallery_pair import recover_gallery_pair
+from .gallery_pair import recover_short_gallery_tracks
 from .music_first_activity import (
     _add_isolated_quiet_speech_activity,
     _classify_vocal_regions,
@@ -299,12 +299,13 @@ class MusicFirstMixin(_DecomposerContext):
             and self._blind_separator is not None
         ):
             try:
-                pair = recover_gallery_pair(
+                pair = recover_short_gallery_tracks(
                     self,
                     speech_vocal_scaled,
                     candidates,
                     self._gallery.search_snapshot(),
                     allow_turn_merges=route == "turn_grouping",
+                    allow_dense=False,
                 )
             except (
                 BvrError,

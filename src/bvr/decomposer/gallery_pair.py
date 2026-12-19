@@ -15,7 +15,7 @@ from .gallery_guidance import (
     _attribute_residual,
     _covers_existing,
 )
-from .gallery_rate import pair_masks, recover_rate_pair
+from .gallery_rate import rate_masks, recover_rate_crowd, recover_rate_pair
 from .types import _SpeechCandidate
 
 _ORIGIN = "sepformer:gallery_pair"
@@ -106,32 +106,49 @@ def _verify_unresolved_voice(
     return mask.speaker_id is None or mask.speaker_id != check.speaker_id
 
 
-def recover_gallery_pair(
+def recover_short_gallery_tracks(
     engine: _DecomposerContext,
     speech: np.ndarray,
     previous: list[_SpeechCandidate],
     profiles: GallerySearchSnapshot,
     *,
     allow_turn_merges: bool = False,
+    allow_dense: bool = True,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     rate, cfg = engine.sample_rate, engine.config
-    prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
+    separator = engine._blind_separator
     if (
-        engine._blind_separator is None
+        separator is None
         or not len(profiles)
-        or (len(previous) >= 2 and len(profiles) <= len(prior_names))
-        or len(prior_names) >= 2
-        or (len(previous) > 2 and not allow_turn_merges)
-        or cfg.max_speakers < 2
-        or cfg.num_speakers not in (-1, 2)
         or not 2 * engine._identity_config.min_speech_seconds * rate
         <= len(speech)
         <= _WINDOWED_SEPARATION_WINDOW_SECONDS * rate
     ):
         return None
+    prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
+    limit = cfg.num_speakers if cfg.num_speakers > 0 else cfg.max_speakers
+    try_pair = (
+        limit >= 2
+        and cfg.num_speakers in (-1, 2)
+        and len(prior_names) < 2
+        and (len(previous) < 2 or len(profiles) > len(prior_names))
+        and (len(previous) <= 2 or allow_turn_merges)
+    )
+    try_crowd = (
+        allow_dense
+        and limit > separator.num_sources
+        and len(profiles) > separator.num_sources
+        and len(previous) <= separator.num_sources
+    )
+    if not (try_pair or try_crowd):
+        return None
     band = butter(4, (2200, 3650), fs=rate, btype="bandpass", output="sos")
-    stems = pair_masks(engine, speech, band, alternate=False)
-    if len(stems) != 2:
+    stems = rate_masks(engine, speech, band, alternate=False)
+    if try_crowd and len(stems) == separator.num_sources:
+        return recover_rate_crowd(
+            engine, profiles, speech, stems, previous, band, limit
+        )
+    if not try_pair or len(stems) != 2:
         return None
     original = None
     vox_error = None
