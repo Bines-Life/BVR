@@ -49,6 +49,7 @@ AudioSet 标签输出是公开数据集的类别概率，不等同于声纹身�
 | `--embedding-model` | 推荐场景 | 默认阈值 | 说明 |
 | --- | --- | ---: | --- |
 | `eres2net_base` | 默认、中文、中英混合 | 0.525 | 综合表现与速度均衡 |
+| `eres2net_wespeaker` | 可选的双模型声纹库 | 0.49875 | 同一段语音各推理一次，对 ERes2Net-Base 和 WeSpeaker ResNet34-LM 的单位向量分别乘以 √3 和 1，拼接并归一化。单次嵌入之间的余弦等于两模型余弦的 3:1 加权平均 |
 | `wespeaker_en_r34_lm` | 英文语音消息、英文会议、VoxCeleb 风格素材 | 0.42 | VoxCeleb 训练；Mini VoxCeleb1 300 trial 的 EER 为 0.67% |
 | `campplus` | 快速模式、兼容旧 CAM++ 声纹库 | 0.50 | 体积小、推理快；复杂噪声下精度低于默认模型 |
 

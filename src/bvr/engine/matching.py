@@ -171,15 +171,15 @@ class _EngineMatchingMixin(_EngineState):
 
         profiles = self.gallery.search_snapshot()
         snr = report.quality.estimated_snr_db
-        # The raw and centered scores were evaluated together on clean ERes2Net
-        # recordings. Preserve calibrated cutoffs and the noisy-input decision.
+        # Corroborate the raw score for these clean-input presets. Explicitly
+        # calibrated cutoffs retain their original score space.
         corroborate = (
             threshold is None
-            and self.config.embedding_model == "eres2net_base"
+            and self.config.embedding_model in ("eres2net_base", "eres2net_wespeaker")
             and self.config.use_full_context_embedding
             and not self.config.legacy_raw_context
             and self.config.match_threshold
-            == SPEAKER_MODEL_MATCH_THRESHOLDS["eres2net_base"]
+            == SPEAKER_MODEL_MATCH_THRESHOLDS[self.config.embedding_model]
             and snr is not None
             and snr >= 15.0
         )

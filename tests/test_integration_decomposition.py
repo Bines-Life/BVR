@@ -15,7 +15,9 @@ from bvr import (
     TrackKind,
     VoiceprintEngine,
 )
+from bvr.errors import ModelMismatchError
 from bvr.evaluation.separation import si_sdr
+from bvr.gallery import Gallery
 
 
 @pytest.mark.integration
@@ -200,7 +202,8 @@ def test_real_dialogue_over_music_keeps_two_active_speech_tracks(tmp_path) -> No
 
 
 @pytest.mark.integration
-def test_gallery_naming_model_is_independent_of_separation(tmp_path) -> None:
+@pytest.mark.parametrize("model", ["wespeaker_en_r34_lm", "eres2net_wespeaker"])
+def test_gallery_naming_model_is_independent_of_separation(tmp_path, model) -> None:
     if os.environ.get("BVR_RUN_INTEGRATION") != "1":
         pytest.skip("set BVR_RUN_INTEGRATION=1 to run model integration tests")
     models = Path(os.environ["BVR_MODELS_DIR"])
@@ -211,11 +214,12 @@ def test_gallery_naming_model_is_independent_of_separation(tmp_path) -> None:
         pytest.skip("reference speaker audio fixtures are unavailable")
     db = tmp_path / "en.sqlite3"
     engine = VoiceprintEngine(
-        EngineConfig(auto_download=False, embedding_model="wespeaker_en_r34_lm"),
+        EngineConfig(auto_download=False, embedding_model=model),
         gallery_path=db,
         models_dir=models,
     )
     engine.enroll("alice", first)
+    assert engine.identify(query).speaker_id == "alice"
     cfg = DecompositionConfig(
         auto_download=False,
         num_speakers=1,
@@ -227,10 +231,9 @@ def test_gallery_naming_model_is_independent_of_separation(tmp_path) -> None:
     )
     anonymous_dir, named_dir = tmp_path / "anonymous", tmp_path / "named"
     anonymous = Decomposer(cfg, models_dir=models).decompose(query, anonymous_dir)
-    named = Decomposer(cfg, models_dir=models, gallery_path=db).decompose(
-        query, named_dir
-    )
-    assert named.metadata["gallery_model"] == "wespeaker_en_r34_lm"
+    decomposer = Decomposer(cfg, models_dir=models, gallery_path=db)
+    named = decomposer.decompose(query, named_dir)
+    assert named.metadata["gallery_model"] == model
     assert named.metadata["voiceprint_model"] == "eres2net_base"
     assert any(track.speaker_id == "alice" for track in named.tracks)
     for old, new in zip(anonymous.tracks, named.tracks, strict=True):
@@ -239,4 +242,25 @@ def test_gallery_naming_model_is_independent_of_separation(tmp_path) -> None:
             named_dir / new.file
         ).read_bytes()
         if new.speaker_id:
-            assert "wespeaker_en_r34_lm" in new.models
+            assert model in new.models
+    # Reopening a compatible gallery reuses its model. A new default gallery
+    # must bind to the original embedder and its compatible vector dimension.
+    alternative = decomposer._identity_embedder
+    decomposer._open_identity_gallery(db)
+    assert decomposer._identity_embedder is alternative
+    incompatible = tmp_path / "incompatible.sqlite3"
+    Gallery(
+        incompatible,
+        model_id=engine.embedding_recipe_id,
+        model_sha256="changed",
+        embedding_dim=alternative.dim,
+    )
+    with pytest.raises(ModelMismatchError):
+        decomposer._open_identity_gallery(incompatible)
+    assert decomposer._identity_embedder is alternative
+    assert decomposer._gallery.path == db
+    default_db = tmp_path / "default.sqlite3"
+    default_db.touch()
+    decomposer._open_identity_gallery(default_db)
+    assert decomposer._identity_embedder is decomposer._embedder
+    assert decomposer._identity_config is decomposer._engine_config

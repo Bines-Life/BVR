@@ -10,7 +10,7 @@ from .types import _MusicFirstState
 
 if TYPE_CHECKING:
     from ..config import EngineConfig
-    from ..embedding import CamPlusEmbedder
+    from ..embedding import SpeakerEmbedder
     from ..gallery import Gallery
     from ..models import ModelPaths
     from ..semantic import SemanticAssessor
@@ -38,7 +38,7 @@ class _DecomposerContext:
     _engine_config: EngineConfig
     _speaker_model_id: str
     _speaker_model_sha256: str
-    _embedder: CamPlusEmbedder
+    _embedder: SpeakerEmbedder
     _segmenter: SileroSegmenter
     _semantic: SemanticAssessor | None
     _diarizer: SherpaDiarizer | None
@@ -49,7 +49,7 @@ class _DecomposerContext:
     _music_first_state: _MusicFirstState | None
     _gallery: Gallery | None
     _identity_config: EngineConfig
-    _identity_embedder: CamPlusEmbedder
+    _identity_embedder: SpeakerEmbedder
     _gallery_warning: str
 
     def __getattr__(self, name: str) -> Any:

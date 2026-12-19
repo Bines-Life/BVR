@@ -26,6 +26,7 @@ from .manifest import (
     ArchiveAsset,
     ModelAsset,
     ModelPaths,
+    speaker_model_components,
 )
 from .storage import (
     default_data_dir,
@@ -65,4 +66,5 @@ __all__ = [
     "ensure_models",
     "file_sha256",
     "model_status",
+    "speaker_model_components",
 ]

@@ -72,7 +72,15 @@ SPEAKER_MODEL_IDS = {
     "campplus": "3dspeaker-campplus-zh-cn-16k-common-v1",
     "eres2net_base": "3dspeaker-eres2net-base-200k-zh-cn-16k-v1",
     "wespeaker_en_r34_lm": "wespeaker-en-voxceleb-resnet34-lm-v1",
+    "eres2net_wespeaker": "bvr-eres2net-base-wespeaker-r34-lm-3to1-v1",
 }
+
+
+def speaker_model_components(name: str) -> tuple[str, ...]:
+    if name == "eres2net_wespeaker":
+        return ("eres2net_base", "wespeaker_en_r34_lm")
+    return (name,)
+
 
 SILERO_VAD_MODEL = ModelAsset(
     key="silero_vad",

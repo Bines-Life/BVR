@@ -7,7 +7,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from ..config import EngineConfig
-from ..embedding import CamPlusEmbedder, extract_windows, weighted_aggregate
+from ..embedding import SpeakerEmbedder, extract_windows, weighted_aggregate
 from ..errors import BvrError
 from .config import DecompositionConfig
 from .music_first_turns import _mask_music_first_turn, _similarity_speaker_groups
@@ -19,7 +19,7 @@ def _embed_music_first_turn(
     original_slice: np.ndarray,
     *,
     projected: bool,
-    embedder: CamPlusEmbedder,
+    embedder: SpeakerEmbedder,
     engine_config: EngineConfig,
 ) -> np.ndarray:
     """Embed projected and unprojected views for stable turn identity."""
@@ -48,7 +48,7 @@ def _group_music_first_turns(
     speech_regions: Sequence[tuple[_ClassifiedVocalRegion, float, float]],
     vocals_scaled: np.ndarray,
     accompaniment_scaled: np.ndarray,
-    embedder: CamPlusEmbedder,
+    embedder: SpeakerEmbedder,
     engine_config: EngineConfig,
     cfg: DecompositionConfig,
     sample_rate: int,

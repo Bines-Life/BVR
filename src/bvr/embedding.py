@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +13,7 @@ import sherpa_onnx
 from .audio import normalize_level
 from .config import EngineConfig
 from .errors import ModelError
-from .models import SPEAKER_MODEL_IDS
+from .models import SPEAKER_MODEL_IDS, ModelPaths, speaker_model_components
 
 
 def l2_normalize(vector: np.ndarray) -> np.ndarray:
@@ -114,8 +115,44 @@ class CamPlusEmbedder:
         return l2_normalize(vector)
 
 
+class FusedSpeakerEmbedder:
+    """Combine unit embeddings so cosine gives a 3:1 weighted score."""
+
+    def __init__(self, primary: CamPlusEmbedder, secondary: CamPlusEmbedder):
+        self.primary = primary
+        self.secondary = secondary
+        self.dim = primary.dim + secondary.dim
+        self.model_id = SPEAKER_MODEL_IDS["eres2net_wespeaker"]
+
+    def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        primary = self.primary.embed(samples, sample_rate)
+        secondary = self.secondary.embed(samples, sample_rate)
+        return l2_normalize(np.concatenate([np.sqrt(3.0) * primary, secondary]))
+
+
+SpeakerEmbedder = CamPlusEmbedder | FusedSpeakerEmbedder
+
+
+def load_speaker_embedder(
+    paths: ModelPaths, config: EngineConfig
+) -> tuple[SpeakerEmbedder, str]:
+    parts = speaker_model_components(config.embedding_model)
+    path, model_id, digest = paths.speaker_model(parts[0])
+    primary = CamPlusEmbedder(path, config, model_id=model_id)
+    if len(parts) == 1:
+        return primary, digest
+    path, model_id, second_digest = paths.speaker_model(parts[1])
+    fused = FusedSpeakerEmbedder(
+        primary, CamPlusEmbedder(path, config, model_id=model_id)
+    )
+    fingerprint = hashlib.sha256(
+        f"{fused.model_id}:{digest}:{second_digest}".encode()
+    ).hexdigest()
+    return fused, fingerprint
+
+
 def extract_windows(
-    embedder: CamPlusEmbedder,
+    embedder: SpeakerEmbedder,
     samples: np.ndarray,
     config: EngineConfig,
 ) -> list[EmbeddingWindow]:

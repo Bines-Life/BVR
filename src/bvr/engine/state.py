@@ -10,7 +10,7 @@ import numpy as np
 
 from ..audio import AudioInput
 from ..config import EngineConfig
-from ..embedding import CamPlusEmbedder
+from ..embedding import SpeakerEmbedder
 from ..enhance import GtcrnDenoiser
 from ..gallery import Gallery
 from ..models import ModelPaths
@@ -29,7 +29,7 @@ class _EngineState:
     _segmenter: SileroSegmenter
     _semantic: SemanticAssessor | None
     _denoiser: GtcrnDenoiser | None
-    _embedder: CamPlusEmbedder
+    _embedder: SpeakerEmbedder
     _speaker_model_id: str
     _speaker_model_sha256: str
     _gallery_path: Path

@@ -208,6 +208,15 @@ bvr enroll alice english_01.wav english_02.wav \
 bvr identify english_question.wav --embedding-model wespeaker_en_r34_lm
 ```
 
+要用两个模型判断相似声线的归属，可以把注册人的原始录音重新注册到一个独立的融合声纹库。这里用两人的干声注册，再将该库用于混音分轨。缺少可靠身份依据的轨道可以保留匿名。
+
+```bash
+bvr enroll alice alice_01.wav alice_02.wav --embedding-model eres2net_wespeaker --gallery fused.sqlite3
+bvr enroll bob bob_01.wav bob_02.wav --embedding-model eres2net_wespeaker --gallery fused.sqlite3
+bvr identify question.wav --embedding-model eres2net_wespeaker --gallery fused.sqlite3
+bvr decompose mix.wav --out project/ --gallery fused.sqlite3 --gallery-guided
+```
+
 验证是否属于某个已注册说话人：
 
 ```bash

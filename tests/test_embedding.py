@@ -5,6 +5,7 @@ import pytest
 
 from bvr.config import EngineConfig
 from bvr.embedding import (
+    FusedSpeakerEmbedder,
     extract_windows,
     l2_normalize,
     mean_pairwise_cosine,
@@ -20,6 +21,28 @@ class FakeEmbedder:
         self.lengths.append(len(samples))
         offset = float(np.mean(samples) if len(samples) else 0.0)
         return l2_normalize(np.array([1.0, offset], dtype=np.float32))
+
+
+def test_fused_cosine_combines_independent_model_scores() -> None:
+    class SliceEmbedder:
+        def __init__(self, start, dim):
+            self.start, self.dim = start, dim
+
+        def embed(self, samples, sample_rate):
+            assert sample_rate == 16000
+            return l2_normalize(samples[self.start : self.start + self.dim])
+
+    primary, secondary = SliceEmbedder(0, 2), SliceEmbedder(2, 3)
+    fused = FusedSpeakerEmbedder(primary, secondary)
+    ref = np.array([3, 4, 0, 1, 0])
+    query = np.array([4, 3, 0, -1, 1])
+    first = primary.embed(ref, 16000) @ primary.embed(query, 16000)
+    second = secondary.embed(ref, 16000) @ secondary.embed(query, 16000)
+    vector = fused.embed(query)
+    assert vector.shape == (fused.dim,) == (5,)
+    assert vector.dtype == np.float32
+    assert np.linalg.norm(vector) == pytest.approx(1)
+    assert fused.embed(ref) @ vector == pytest.approx((3 * first + second) / 4)
 
 
 def test_windows_are_exact_fixed_length_and_cover_tail() -> None:
