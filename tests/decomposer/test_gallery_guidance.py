@@ -24,6 +24,7 @@ from bvr.decomposer.gallery_guidance import (
 from bvr.decomposer.gallery_native import recover_native_identities
 from bvr.decomposer.gallery_pair import recover_short_gallery_tracks
 from bvr.decomposer.gallery_pair_identity import match_complement_tracks
+from bvr.decomposer.gallery_peers import confirm_remaining_identity
 from bvr.decomposer.gallery_rate import PeelState, recover_rate_crowd, recover_rate_pair
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.gallery import Gallery
@@ -88,6 +89,51 @@ def test_gallery_guidance_is_opt_in_and_requires_gallery():
     assert not args.gallery_guided and not DecompositionConfig().gallery_guided
     with pytest.raises(ValueError, match="--gallery"):
         Decomposer(DecompositionConfig(gallery_guided=True))
+
+
+def test_remaining_name_requires_two_distinct_voices_after_each_subtraction(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path)
+    engine._gallery.upsert_profile("a", np.eye(3)[0], threshold=0.95, replace=True)
+    snapshot = engine._gallery.search_snapshot()
+    samples = tuple((row["id"], vec) for row, vec in snapshot.profiles)
+    gallery = replace(snapshot, enrollments=samples + samples)
+    tracks = [
+        _candidate(_tone(f, 0.1, 2), "blind", engine._embedder) for f in (220, 440, 660)
+    ]
+    a, b, c = tracks
+    b.speaker_id, c.speaker_id = "b", "c"
+    mixture = a.audio + b.audio + c.audio
+    engine._track_identity_embedding = lambda tr: (
+        np.array([0.8, 0.6, 0]) if tr is a else tr.embedding
+    )
+    corrupt_last = False
+    calls = []
+
+    def separate(_, mix, band, *, alternate):
+        present = [tr for tr in tracks if mix @ tr.audio > (tr.audio @ tr.audio) / 2]
+        calls.append([tr.speaker_id for tr in present])
+        if corrupt_last and len(present) == 2 and present[-1] is c:
+            return [a, a]  # The remaining known voice has no independent channel.
+        return [replace(tr) for tr in present[::-1]]
+
+    monkeypatch.setattr("bvr.decomposer.gallery_peers.rate_masks", separate)
+    confirmed = confirm_remaining_identity(engine, gallery, mixture, tracks)
+    assert confirmed is not None and [tr.speaker_id for tr in confirmed] == [
+        "a",
+        "b",
+        "c",
+    ]
+    assert calls == [[None, "b", "c"], [None, "b"], [None, "c"]]
+    assert confirmed[0].audio is a.audio and confirmed[1] is b and confirmed[2] is c
+    assert confirmed[0].identity_score >= 0.95 and a.speaker_id is None
+    corrupt_last = True
+    assert confirm_remaining_identity(engine, gallery, mixture, tracks) is None
+    assert confirm_remaining_identity(engine, snapshot, mixture, tracks) is None
+    assert (
+        confirm_remaining_identity(engine, gallery, a.audio + b.audio, [a, b]) is None
+    )
 
 
 def test_native_fragment_join_requires_shared_waveform_and_enrollment(

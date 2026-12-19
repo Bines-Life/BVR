@@ -20,6 +20,7 @@ from .gallery_guidance import corroborate_local_names, recover_gallery_tracks
 from .gallery_native import recover_native_identities
 from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
+from .gallery_peers import confirm_remaining_identity
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -69,9 +70,15 @@ class SpeechRoutingMixin(_DecomposerContext):
                     for track in native:
                         residual -= track.audio
                     previous = native
-                if native is not None or corroborate_local_names(
-                    self, profiles, previous
-                ):
+                names_changed = native is not None or bool(
+                    corroborate_local_names(self, profiles, previous)
+                )
+                confirmed = confirm_remaining_identity(
+                    self, profiles, mixture_scaled, previous
+                )
+                if confirmed is not None:
+                    previous = confirmed
+                if names_changed or confirmed is not None:
                     warnings = [
                         w
                         for w in warnings
