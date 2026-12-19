@@ -136,7 +136,8 @@ def recover_vocal_dialogue(
             for c in parts
         ]
         total = sum(signals, start=empty)
-        ratio = float(np.linalg.norm(dry - total) / max(1e-12, np.linalg.norm(dry)))
+        dry_norm = float(np.linalg.norm(dry))
+        ratio = float(np.linalg.norm(dry - total)) / max(1e-12, dry_norm)
         engine._music_first_state = replace(
             state,
             route="verified_vocal_dialogue",
