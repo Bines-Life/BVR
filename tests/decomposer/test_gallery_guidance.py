@@ -136,6 +136,68 @@ def test_remaining_name_requires_two_distinct_voices_after_each_subtraction(
     )
 
 
+@pytest.mark.parametrize(
+    "condition,accepted",
+    [
+        ("one_weak_target", True),
+        ("only_original_strong", False),
+        ("weak_peer", False),
+        ("extra_target_pair_channel", False),
+        ("extra_strong_pair_channel", False),
+        ("wrong_target", False),
+        ("personal_cutoff", False),
+    ],
+)
+def test_peer_consensus_requires_identity_after_omitting_each_mixture(
+    tmp_path, monkeypatch, condition, accepted
+):
+    engine = _engine(tmp_path)
+    if condition == "personal_cutoff":
+        engine._gallery.set_threshold("a", 0.9)
+    snapshot = engine._gallery.search_snapshot()
+    samples = tuple((row["id"], vec) for row, vec in snapshot.profiles)
+    gallery = replace(snapshot, enrollments=samples + samples)
+    tracks = [
+        _candidate(_tone(f, 0.1, 2), "blind", engine._embedder) for f in (220, 440, 660)
+    ]
+    a, b, c = tracks
+    b.speaker_id, c.speaker_id = "b", "c"
+    engine._track_identity_embedding = lambda tr: tr.embedding
+    weak = np.array([0.72, 0.695, 0.0])
+
+    def separate(_, mix, band, *, alternate):
+        present = [tr for tr in tracks if mix @ tr.audio > (tr.audio @ tr.audio) / 2]
+        result = []
+        for tr in present:
+            vector = tr.embedding
+            if (
+                tr is a
+                and len(present) == 2
+                and (present[-1] is c or condition == "only_original_strong")
+            ):
+                vector = weak[::-1] if condition == "wrong_target" else weak
+            if tr is c and len(present) == 2 and condition == "weak_peer":
+                vector = weak[::-1]
+            result.append(replace(tr, embedding=vector))
+        if len(present) == 2 and (
+            (condition == "extra_target_pair_channel" and present[-1] is c)
+            or (condition == "extra_strong_pair_channel" and present[-1] is b)
+        ):
+            result.append(c if present[-1] is b else b)
+        return result
+
+    monkeypatch.setattr("bvr.decomposer.gallery_peers.rate_masks", separate)
+    result = confirm_remaining_identity(
+        engine, gallery, a.audio + b.audio + c.audio, tracks
+    )
+    if accepted:
+        assert [tr.speaker_id for tr in result] == ["a", "b", "c"]
+        assert result[0].origins[-1] == "gallery:peer_consensus"
+        assert result[0].audio is a.audio
+    else:
+        assert result is None
+
+
 def test_native_fragment_join_requires_shared_waveform_and_enrollment(
     tmp_path, monkeypatch
 ):
