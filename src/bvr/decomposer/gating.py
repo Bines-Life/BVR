@@ -160,6 +160,7 @@ class GatingMixin(_DecomposerContext):
             display_name=candidate.display_name,
             identity_score=candidate.identity_score,
             identity_ambiguous=candidate.identity_ambiguous,
+            identity_needs_vad=candidate.identity_needs_vad,
             cluster_id=candidate.cluster_id,
             cluster_similarity=candidate.cluster_similarity,
             competitor_similarity=candidate.competitor_similarity,
@@ -212,8 +213,8 @@ class GatingMixin(_DecomposerContext):
 
         Applying VAD/region gating to a blind-separation output removes its
         reverberation tails and short low-confidence intervals. SepFormer
-        stems therefore stay continuous; VAD is used only for a speech-presence
-        sanity check, and source association does not trim regions.
+        stems therefore stay continuous. Record the full-span clip so the
+        gallery can find voiced intervals independently when naming it.
         """
         array = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1)
         if len(array) == 0:
@@ -240,4 +241,5 @@ class GatingMixin(_DecomposerContext):
             embedding=embedding,
             confidence=float(speech_probability),
             origins=(origin,),
+            identity_needs_vad=True,
         )

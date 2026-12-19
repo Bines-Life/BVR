@@ -69,3 +69,15 @@ def test_consistency_detects_two_different_clusters() -> None:
     b = l2_normalize(np.array([0.0, 1.0], dtype=np.float32))
     assert mean_pairwise_cosine([a, a]) == pytest.approx(1.0)
     assert mean_pairwise_cosine([a, b]) == pytest.approx(0.0)
+
+
+def test_consistency_uses_every_window_and_is_order_independent() -> None:
+    rng = np.random.default_rng(57)
+    vectors = [l2_normalize(v) for v in rng.normal(size=(65, 8))]
+    expected = np.mean(
+        [np.dot(v, w) for i, v in enumerate(vectors) for w in vectors[i + 1 :]]
+    )
+    assert mean_pairwise_cosine(vectors) == pytest.approx(expected, abs=1e-7)
+    assert mean_pairwise_cosine(vectors[::2] + vectors[1::2]) == pytest.approx(
+        expected, abs=1e-7
+    )

@@ -7,7 +7,7 @@ import argparse
 from .. import __version__
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
-from .common import _add_runtime_options
+from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
 from .diarize import _cmd_diarize
 from .evaluate import (
@@ -67,6 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     decompose.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
     decompose.add_argument(
+        "--gallery-guided",
+        action="store_true",
+        help="用声纹库复核并恢复常规路由漏掉的说话人轨道",
+    )
+    decompose.add_argument(
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
     decompose.add_argument("--max-speakers", type=int, default=8)
@@ -117,11 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")
-    decompose.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，以兼容 v0.3.0 声纹库",
-    )
+    _add_context_options(decompose)
     decompose.add_argument(
         "--no-extraction-consistency",
         action="store_true",
@@ -205,11 +206,7 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("--models-dir", metavar="DIR")
     speaker_eval.add_argument("--offline", action="store_true")
     speaker_eval.add_argument("--threads", type=int, default=None)
-    speaker_eval.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，仅用逐段固定窗口评测",
-    )
+    _add_context_options(speaker_eval)
     speaker_eval.add_argument(
         "--room-responses",
         metavar="DIR",
@@ -270,6 +267,16 @@ def build_parser() -> argparse.ArgumentParser:
     profile_list.add_argument("--json", action="store_true")
     _add_runtime_options(profile_list)
     profile_list.set_defaults(func=_cmd_profiles)
+    profile_calibrate = profiles_sub.add_parser(
+        "calibrate", help="用留一说话人试验校准整库阈值"
+    )
+    profile_calibrate.add_argument("--target-far", type=float, default=0.05)
+    action = profile_calibrate.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true", help="保存到当前声纹库")
+    action.add_argument("--reset", action="store_true", help="清除整库校准阈值")
+    profile_calibrate.add_argument("--json", action="store_true")
+    _add_runtime_options(profile_calibrate)
+    profile_calibrate.set_defaults(func=_cmd_profiles)
     profile_remove = profiles_sub.add_parser("remove")
     profile_remove.add_argument("speaker")
     profile_remove.add_argument("--json", action="store_true")

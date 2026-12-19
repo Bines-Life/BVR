@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -153,14 +154,20 @@ def test_rejection_tolerance_is_model_preset_and_explicitly_configurable() -> No
 def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
     legacy = EngineConfig(use_full_context_embedding=False)
     assert legacy.embedding_recipe_suffix == ":w2.000:h1.000:rms-20.0:peak-1.0"
-    current = EngineConfig()
+    current = EngineConfig(legacy_raw_context=True)
     assert current.embedding_recipe_suffix.endswith(":ctx60.0:cr0.40:agg2")
     assert current.embedding_recipe_suffix != legacy.embedding_recipe_suffix
-    english = EngineConfig(embedding_model="wespeaker_en_r34_lm")
+    english = EngineConfig(
+        embedding_model="wespeaker_en_r34_lm", legacy_raw_context=True
+    )
     assert english.embedding_recipe_suffix.endswith(
         ":ctx60.0:cr0.40:rr0.15:rs0.60:agg3"
     )
     assert english.embedding_recipe_suffix != current.embedding_recipe_suffix
+    for previous in (current, english):
+        assert replace(previous, legacy_raw_context=False).embedding_recipe_suffix == (
+            previous.embedding_recipe_suffix + ":gated-enhancement"
+        )
 
 
 def test_match_threshold_uses_model_preset_unless_explicitly_overridden() -> None:

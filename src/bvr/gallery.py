@@ -3,25 +3,68 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 
+from .config import EngineConfig
+from .embedding import l2_normalize
 from .errors import (
     GalleryError,
     ModelMismatchError,
     ProfileExistsError,
     ProfileNotFoundError,
 )
-from .types import ProfileSummary
+from .types import ProfileSummary, RecognitionStatus
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class GalleryDecision:
+    status: RecognitionStatus
+    reason: str
+    threshold: float
+    margin: float | None
+
+
+def match_cutoff(profile: dict, default: float, override: float | None = None) -> float:
+    if override is not None:
+        return override
+    if profile.get("threshold") is not None:
+        return float(profile["threshold"])
+    if profile.get("gallery_threshold") is not None:
+        return float(profile["gallery_threshold"])
+    return default
+
+
+def decide_match(
+    ranked: list[dict], config: EngineConfig, threshold: float | None = None
+) -> GalleryDecision:
+    """Apply the same open-set decision to recordings, regions and tracks."""
+    cutoff = config.match_threshold if threshold is None else threshold
+    if not ranked:
+        return GalleryDecision(RecognitionStatus.UNKNOWN, "gallery_empty", cutoff, None)
+    top = ranked[0]
+    cutoff = match_cutoff(top, config.match_threshold, threshold)
+    margin = float(top["score"] - ranked[1]["score"]) if len(ranked) > 1 else None
+    if top["score"] < cutoff:
+        return GalleryDecision(
+            RecognitionStatus.UNKNOWN, "below_threshold", cutoff, margin
+        )
+    if margin is not None and margin < config.match_margin:
+        return GalleryDecision(
+            RecognitionStatus.AMBIGUOUS, "candidate_margin_too_small", cutoff, margin
+        )
+    return GalleryDecision(RecognitionStatus.IDENTIFIED, "matched", cutoff, margin)
 
 
 def _utc_now() -> str:
@@ -34,7 +77,7 @@ def _embedding_to_blob(embedding: np.ndarray, dim: int) -> bytes:
         raise ValueError(f"嵌入维度应为 {dim}，实际为 {vector.shape}")
     if not np.all(np.isfinite(vector)):
         raise ValueError("嵌入包含非有限值")
-    return vector.tobytes()
+    return l2_normalize(vector).astype("<f4", copy=False).tobytes()
 
 
 def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
@@ -44,10 +87,64 @@ def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
     return vector
 
 
+@dataclass(frozen=True)
+class GallerySearchSnapshot:
+    """Prototypes and decision thresholds from one SQLite read."""
+
+    embedding_dim: int
+    profiles: tuple[tuple[sqlite3.Row, np.ndarray], ...]
+
+    def __len__(self) -> int:
+        return len(self.profiles)
+
+    def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
+        query = np.asarray(embedding, dtype=np.float32).reshape(-1)
+        if query.shape != (self.embedding_dim,):
+            raise ValueError(f"查询嵌入维度应为 {self.embedding_dim}")
+        query = l2_normalize(query)
+        ranked = [
+            (float(np.clip(np.dot(query, unit), -1.0, 1.0)), row)
+            for row, unit in self.profiles
+        ]
+        ranked.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+        if top_k is not None:
+            ranked = ranked[: max(0, int(top_k))]
+        return [
+            {
+                "speaker_id": row["id"],
+                "display_name": row["display_name"],
+                "score": score,
+                "threshold": row["threshold"],
+                "gallery_threshold": row["gallery_threshold"],
+                "metadata": json.loads(row["metadata"] or "{}"),
+            }
+            for score, row in ranked
+        ]
+
+
 class Gallery:
     """Persistent speaker gallery bound to one embedding model fingerprint."""
 
     SCHEMA_VERSION = "1"
+
+    @staticmethod
+    def stored_model_id(path: Path) -> str | None:
+        """Read the recipe before choosing a naming model; an empty DB has none."""
+        try:
+            uri = path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'"
+                ).fetchone():
+                    return None
+                row = db.execute(
+                    "SELECT value FROM metadata WHERE key='model_id'"
+                ).fetchone()
+                if row is not None and not isinstance(row[0], str):
+                    raise GalleryError("无效的声纹库模型标识")
+                return row[0] if row else None
+        except sqlite3.Error as exc:
+            raise GalleryError(f"无法读取声纹库的模型信息：{exc}") from exc
 
     def __init__(
         self,
@@ -157,6 +254,14 @@ class Gallery:
                         for key, value in expected.items():
                             actual = existing.get(key)
                             if actual != value:
+                                if (
+                                    key == "model_id"
+                                    and value == f"{actual}:gated-enhancement"
+                                ):
+                                    raise ModelMismatchError(
+                                        "此库使用旧版整段原声配方。使用 --legacy-raw-context "
+                                        "（Python: legacy_raw_context=True）读取，或在新库重新注册。"
+                                    )
                                 raise ModelMismatchError(
                                     f"声纹库与当前模型不兼容：{key} 期望 {value!r}，实际 {actual!r}。"
                                     "请使用新声纹库重新注册说话人。"
@@ -271,7 +376,9 @@ class Gallery:
         speaker_id = self._validate_id(speaker_id)
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT * FROM profiles WHERE id=?", (speaker_id,)
+                """SELECT p.*, (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold')
+                   AS gallery_threshold FROM profiles p WHERE id=?""",
+                (speaker_id,),
             ).fetchone()
         if row is None:
             raise ProfileNotFoundError(f"说话人 {speaker_id} 不存在")
@@ -280,6 +387,7 @@ class Gallery:
             "display_name": row["display_name"],
             "embedding": _blob_to_embedding(row["embedding"], self.embedding_dim),
             "threshold": row["threshold"],
+            "gallery_threshold": row["gallery_threshold"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "metadata": json.loads(row["metadata"] or "{}"),
@@ -347,40 +455,101 @@ class Gallery:
             if cursor.rowcount == 0:
                 raise ProfileNotFoundError(f"说话人 {speaker_id} 不存在")
 
-    def search(
-        self,
-        embedding: np.ndarray,
-        *,
-        top_k: int | None = None,
-    ) -> list[dict]:
-        query = np.asarray(embedding, dtype=np.float32).reshape(-1)
-        if query.shape != (self.embedding_dim,):
-            raise ValueError(f"查询嵌入维度应为 {self.embedding_dim}")
-        norm = float(np.linalg.norm(query))
-        if not np.isfinite(norm) or norm <= 1e-12:
-            raise ValueError("查询嵌入无效")
-        query = query / norm
+    def calibrate_threshold(
+        self, *, minimum: float, target_far: float = 0.05, apply: bool = False
+    ) -> dict:
+        """Estimate an open-set cutoff by holding each enrolled identity out.
+
+        Each person counts once at their hardest trial against any other
+        profile, regardless of how many enrollment recordings they supplied.
+        """
+        if not 0 <= minimum <= 1 or not 0 <= target_far <= 1:
+            raise ValueError("minimum 与 target_far 必须在 0 到 1 之间")
+        with self._connection(write=apply) as db:
+            if not apply:
+                # Keep prototypes and recordings in the same snapshot.
+                db.execute("BEGIN")
+            profiles = {}
+            for row in db.execute("SELECT id, embedding FROM profiles"):
+                vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
+                try:
+                    profiles[row["id"]] = l2_normalize(vector)
+                except ValueError:
+                    continue  # Old galleries can contain zero prototypes, as in search().
+            if len(profiles) < 2:
+                raise GalleryError("开放集校准需要至少两位不同的说话人提供有效声纹")
+
+            def best_impostor(speaker: str, probe: np.ndarray) -> float:
+                # Match the precision and inclusive cutoff used by search().
+                return min(
+                    1.0,
+                    max(
+                        float(np.dot(probe, vector))
+                        for name, vector in profiles.items()
+                        if name != speaker
+                    ),
+                )
+
+            hardest: dict[str, float] = {}
+            for row in db.execute("SELECT profile_id, embedding FROM enrollments"):
+                speaker = row["profile_id"]
+                if speaker not in profiles:
+                    continue
+                vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
+                try:
+                    probe = l2_normalize(vector)
+                except ValueError:
+                    continue
+                hardest[speaker] = max(
+                    hardest.get(speaker, -1.0), best_impostor(speaker, probe)
+                )
+            for speaker in profiles.keys() - hardest.keys():
+                hardest[speaker] = best_impostor(speaker, profiles[speaker])
+            scores = sorted(hardest.values(), reverse=True)
+            allowed = math.floor(target_far * len(scores))
+            threshold = minimum
+            if allowed < len(scores):
+                # >= accepts ties, so exclude the first score outside the budget.
+                threshold = max(minimum, math.nextafter(scores[allowed], math.inf))
+            if threshold > 1:
+                raise GalleryError("其他档案中有相同声纹，当前目标误接受率无法达到")
+            if apply:
+                db.execute(
+                    "INSERT OR REPLACE INTO metadata(key, value) VALUES('match_threshold', ?)",
+                    (repr(float(threshold)),),
+                )
+        return {
+            "threshold": threshold,
+            "target_far": target_far,
+            "applied": apply,
+            "cohort_speakers": len(scores),
+            "cohort_false_accepts": sum(v >= threshold for v in scores),
+        }
+
+    def clear_calibrated_threshold(self) -> None:
+        with self._connection(write=True) as db:
+            db.execute("DELETE FROM metadata WHERE key='match_threshold'")
+
+    def search_snapshot(self) -> GallerySearchSnapshot:
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT id, display_name, embedding, threshold, metadata FROM profiles"
+                """SELECT id, display_name, embedding, threshold, metadata,
+                       (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold') AS gallery_threshold
+                   FROM profiles"""
             ).fetchall()
-        scored = []
+        profiles = []
         for row in rows:
             vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
-            score = float(np.dot(query, vector))
-            scored.append(
-                {
-                    "speaker_id": row["id"],
-                    "display_name": row["display_name"],
-                    "score": score,
-                    "threshold": row["threshold"],
-                    "metadata": json.loads(row["metadata"] or "{}"),
-                }
-            )
-        scored.sort(key=lambda item: (-item["score"], item["speaker_id"]))
-        if top_k is not None:
-            scored = scored[: max(0, int(top_k))]
-        return scored
+            # Older galleries also accepted unnormalized and zero prototypes.
+            try:
+                unit = l2_normalize(vector)
+            except ValueError:
+                continue
+            profiles.append((row, unit))
+        return GallerySearchSnapshot(self.embedding_dim, tuple(profiles))
+
+    def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
+        return self.search_snapshot().search(embedding, top_k=top_k)
 
 
 def profile_db_is_locked(path: Path | str, timeout: float = 0.0) -> bool:

@@ -35,6 +35,18 @@ def _cmd_profiles(args: argparse.Namespace) -> int:
         engine.gallery.rename_profile(args.speaker, args.name)
         _emit({"renamed": args.speaker, "display_name": args.name}, json_mode=args.json)
         return 0
+    if args.profiles_command == "calibrate":
+        if args.reset:
+            engine.gallery.clear_calibrated_threshold()
+            _emit({"gallery_threshold": None}, json_mode=args.json)
+        else:
+            result = engine.gallery.calibrate_threshold(
+                minimum=engine.config.match_threshold,
+                target_far=args.target_far,
+                apply=args.apply,
+            )
+            _emit(result, json_mode=args.json)
+        return 0
     if args.profiles_command == "threshold":
         value = None if args.value.lower() == "default" else args.value
         engine.gallery.set_threshold(

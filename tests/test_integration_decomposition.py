@@ -160,3 +160,46 @@ def test_real_dialogue_over_music_keeps_two_active_speech_tracks(tmp_path) -> No
             mask[first:last] = True
         active_rms = float(np.sqrt(np.mean(np.square(samples[mask]))))
         assert active_rms > 0.01
+
+
+@pytest.mark.integration
+def test_gallery_naming_model_is_independent_of_separation(tmp_path) -> None:
+    if os.environ.get("BVR_RUN_INTEGRATION") != "1":
+        pytest.skip("set BVR_RUN_INTEGRATION=1 to run model integration tests")
+    models = Path(os.environ["BVR_MODELS_DIR"])
+    sources = Path(os.environ["BVR_TEST_AUDIO_DIR"])
+    first = sources / "speaker1_a_cn_16k.wav"
+    query = sources / "speaker1_b_cn_16k.wav"
+    if not (first.is_file() and query.is_file()):
+        pytest.skip("reference speaker audio fixtures are unavailable")
+    db = tmp_path / "en.sqlite3"
+    engine = VoiceprintEngine(
+        EngineConfig(auto_download=False, embedding_model="wespeaker_en_r34_lm"),
+        gallery_path=db,
+        models_dir=models,
+    )
+    engine.enroll("alice", first)
+    cfg = DecompositionConfig(
+        auto_download=False,
+        num_speakers=1,
+        max_speakers=1,
+        enable_blind_speaker_separation=False,
+        enable_target_extraction=False,
+        enable_music_separation=False,
+        enable_event_tracks=False,
+    )
+    anonymous_dir, named_dir = tmp_path / "anonymous", tmp_path / "named"
+    anonymous = Decomposer(cfg, models_dir=models).decompose(query, anonymous_dir)
+    named = Decomposer(cfg, models_dir=models, gallery_path=db).decompose(
+        query, named_dir
+    )
+    assert named.metadata["gallery_model"] == "wespeaker_en_r34_lm"
+    assert named.metadata["voiceprint_model"] == "eres2net_base"
+    assert any(track.speaker_id == "alice" for track in named.tracks)
+    for old, new in zip(anonymous.tracks, named.tracks, strict=True):
+        assert old.kind == new.kind
+        assert (anonymous_dir / old.file).read_bytes() == (
+            named_dir / new.file
+        ).read_bytes()
+        if new.speaker_id:
+            assert "wespeaker_en_r34_lm" in new.models

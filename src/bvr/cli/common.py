@@ -51,6 +51,7 @@ def _make_config(args: argparse.Namespace) -> EngineConfig:
             args, "no_full_context_embedding", False
         ),
         "auto_download": not getattr(args, "offline", False),
+        "legacy_raw_context": getattr(args, "legacy_raw_context", False),
         "embedding_model": getattr(args, "embedding_model", "eres2net_base"),
         "top_k": defaults.top_k if not top_k else int(top_k),
         "num_threads": defaults.num_threads if not threads else int(threads),
@@ -69,6 +70,19 @@ def _engine(args: argparse.Namespace) -> VoiceprintEngine:
     )
 
 
+def _add_context_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--no-full-context-embedding",
+        action="store_true",
+        help="禁用整段上下文嵌入，回退到逐段固定窗口（兼容 v0.3.0 声纹库）",
+    )
+    parser.add_argument(
+        "--legacy-raw-context",
+        action="store_true",
+        help="使用旧版整段原声配方，兼容已有 agg2/agg3 声纹库",
+    )
+
+
 def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gallery", metavar="DB", help="声纹库 SQLite 路径")
     parser.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
@@ -84,11 +98,7 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-semantic", action="store_true", help="关闭音乐/动物/环境音语义过滤"
     )
-    parser.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，回退到逐段固定窗口（兼容 v0.3.0 声纹库）",
-    )
+    _add_context_options(parser)
     parser.add_argument("--offline", action="store_true", help="禁止自动下载模型")
     parser.add_argument(
         "--embedding-model",

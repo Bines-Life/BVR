@@ -288,10 +288,7 @@ class MusicFirstMixin(_DecomposerContext):
             )
             warnings.extend(turn_warnings)
             if getattr(self, "_gallery", None) is not None:
-                for candidate in candidates:
-                    if candidate.embedding.size > 0:
-                        self._assign_known_identities([candidate])
-                candidates = self._deduplicate_known(candidates)
+                warnings.extend(self._assign_known_identities(candidates))
             candidates.sort(key=lambda item: item.start)
         residual = mixture_scaled.copy()
         for candidate in candidates:
