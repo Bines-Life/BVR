@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..timeline import Track, TrackKind
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
@@ -34,6 +35,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(STEREO_ORIGIN in c.origins for c in candidates)
                 else ECHO_ORIGIN
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
+                else "mono:activity_checked"
+                if any(ACTIVITY_ORIGIN in c.origins for c in candidates)
                 else "mono:target_checked"
                 if any(PROMPTED_ORIGIN in c.origins for c in candidates)
                 else "mono:independent_speech"

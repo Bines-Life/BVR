@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .activity_evidence import activity_window
 from .anchor_residual import anchored_three
 from .constants import _WINDOWED_SEPARATION_WINDOW_SECONDS
 from .context import _DecomposerContext
@@ -23,7 +24,7 @@ def direct_sources(
     views = None
     if len(x) <= _WINDOWED_SEPARATION_WINDOW_SECONDS * engine.sample_rate:
         views = separation_views(engine, x)
-        stems = independent_window(engine, x, views=views)
+        stems = independent_window(engine, x, views=views, check_activity=False)
         if stems is None or len(stems) < 3:
             triple = anchored_three(engine, x, guides, views)
             if triple:
@@ -32,4 +33,10 @@ def direct_sources(
         stems = independent_dialogue(engine, x, minimum=minimum)
     if stems is None or len(stems) < minimum:
         stems = prompted_dialogue(engine, x, guides, views=views)
+    if views is not None:
+        extra = activity_window(
+            engine, x, views, max(minimum, len(stems or []) + 1), guides
+        )
+        if extra is not None:
+            stems = extra
     return (stems if stems is not None and len(stems) >= minimum else None), views

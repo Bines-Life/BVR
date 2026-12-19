@@ -108,6 +108,10 @@ def _join(
                 out[k] = replace(c, audio=np.zeros_like(x))
                 clips[k] = []
             saved = out[k]
+            if c.origins != saved.origins:
+                saved = out[k] = replace(
+                    saved, origins=tuple(dict.fromkeys((*saved.origins, *c.origins)))
+                )
             if (
                 saved.speaker_id != c.speaker_id
                 or saved.embedding @ c.embedding < engine._engine_config.match_threshold

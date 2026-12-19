@@ -8,6 +8,7 @@ from itertools import permutations
 import numpy as np
 
 from ..errors import BvrError
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .direct_sources import direct_sources
 from .guide_coverage import accounted_speech
@@ -103,7 +104,8 @@ def recover_mono(
             ratio > 0.25
             or ratio > 0.62 * old_ratio
             or not any(
-                ORIGIN in c.origins or PROMPTED_ORIGIN in c.origins for c in result
+                any(o in c.origins for o in (ORIGIN, PROMPTED_ORIGIN, ACTIVITY_ORIGIN))
+                for c in result
             )
         ):
             return None

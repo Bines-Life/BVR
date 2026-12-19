@@ -111,17 +111,46 @@ ECHO_HOLDOUT = {
 }
 
 
-def _sources(music, mono_holdout, echo_holdout):
+ACTIVITY_HOLDOUT = {
+    "6930-81414-0005.flac": (
+        55,
+        "5cb46088fb256ee2f5b8e4f870ae7f15cd4bc6b3511eb07d7cca80b391c16cb5",
+    ),
+    "6930-81414-0006.flac": (
+        56,
+        "8502424401d3089430e4808b8c18d8390f83a7e22382068bc50a384d3fc6feac",
+    ),
+    "7176-92135-0009.flac": (
+        670,
+        "72954880cda234af0d7dc16baf42e07a0b6bb492cf59a682cea02af6b895869f",
+    ),
+    "8455-210777-0023.flac": (
+        995,
+        "cbdd4acc5823a4366816b4509c4aaab2cfc2c17a247e85250b719788bbaf7098",
+    ),
+    "6829-68769-0002.flac": (
+        1860,
+        "f5ed704cd2ea08dea3d6205e10c402b0ce2ab3bd69564badf7aac5e855292d24",
+    ),
+}
+
+
+def _sources(music, mono_holdout, echo_holdout, activity_holdout):
     return (
         SOURCES
         | (MUSIC_SOURCES if music else {})
         | (MONO_HOLDOUT if mono_holdout else {})
         | (ECHO_HOLDOUT if echo_holdout else {})
+        | (ACTIVITY_HOLDOUT if activity_holdout else {})
     )
 
 
-def verify(root, *, music=False, mono_holdout=False, echo_holdout=False):
-    for name, (_, checksum) in _sources(music, mono_holdout, echo_holdout).items():
+def verify(
+    root, *, music=False, mono_holdout=False, echo_holdout=False, activity_holdout=False
+):
+    for name, (_, checksum) in _sources(
+        music, mono_holdout, echo_holdout, activity_holdout
+    ).items():
         path = root / name
         if (
             not path.is_file()
@@ -132,10 +161,12 @@ def verify(root, *, music=False, mono_holdout=False, echo_holdout=False):
             )
 
 
-def fetch(root, *, music=False, mono_holdout=False, echo_holdout=False):
+def fetch(
+    root, *, music=False, mono_holdout=False, echo_holdout=False, activity_holdout=False
+):
     root.mkdir(parents=True, exist_ok=True)
     for name, (locator, expected) in _sources(
-        music, mono_holdout, echo_holdout
+        music, mono_holdout, echo_holdout, activity_holdout
     ).items():
         path = root / name
         if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
@@ -174,10 +205,16 @@ if __name__ == "__main__":
         action="store_true",
         help="include three reserved test-clean recordings",
     )
+    parser.add_argument(
+        "--activity-holdout",
+        action="store_true",
+        help="include four speakers for overlap controls",
+    )
     args = parser.parse_args()
     fetch(
         args.directory,
         music=args.music,
         mono_holdout=args.mono_holdout,
         echo_holdout=args.echo_holdout,
+        activity_holdout=args.activity_holdout,
     )

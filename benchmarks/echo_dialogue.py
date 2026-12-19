@@ -10,6 +10,7 @@ from urllib.request import urlopen
 
 import numpy as np
 import soundfile as sf
+from activity_scenes import activity_cases
 from echo_scenes import cases, challenge_cases, unseen_cases
 from stereo_dialogue import RATE, run
 from stereo_sources import verify
@@ -55,10 +56,20 @@ def main():
         action="store_true",
         help="use three reserved speakers on five frozen scenes",
     )
+    p.add_argument(
+        "--activity-holdout",
+        action="store_true",
+        help="score short overlap, same-reader double takes and room controls",
+    )
     args = p.parse_args()
-    if args.challenge and args.unseen:
+    if sum((args.challenge, args.unseen, args.activity_holdout)) > 1:
         p.error("choose one scene set")
-    verify(args.sources, mono_holdout=not args.unseen, echo_holdout=args.unseen)
+    verify(
+        args.sources,
+        mono_holdout=not (args.unseen or args.activity_holdout),
+        echo_holdout=args.unseen,
+        activity_holdout=args.activity_holdout,
+    )
     rir = room_kernel(args.room, args.fetch_room)
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
@@ -70,7 +81,13 @@ def main():
     )
     report = {}
     for name, mix, refs in (
-        unseen_cases if args.unseen else challenge_cases if args.challenge else cases
+        activity_cases
+        if args.activity_holdout
+        else unseen_cases
+        if args.unseen
+        else challenge_cases
+        if args.challenge
+        else cases
     )(args.sources, rir):
         if args.cases and name not in args.cases:
             continue

@@ -6,6 +6,7 @@ from itertools import combinations
 
 import numpy as np
 
+from .activity_evidence import activity_window
 from .context import _DecomposerContext
 from .shift_consensus import one_dominant_stream, separation_views, stable_groups
 from .speech_projection import project_speech
@@ -17,7 +18,11 @@ ORIGIN = "sepformer:independent_dialogue"
 
 
 def independent_window(
-    engine: _DecomposerContext, x: np.ndarray, *, views: list[np.ndarray] | None = None
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    *,
+    views: list[np.ndarray] | None = None,
+    check_activity: bool = True,
 ) -> list[_SpeechCandidate] | None:
     if views is None:
         views = separation_views(engine, x)
@@ -57,5 +62,9 @@ def independent_window(
             known = [c.speaker_id for c in candidates if c.speaker_id]
             if len(known) != len(set(known)):
                 continue
+            if check_activity and count < 3:
+                extra = activity_window(engine, x, views, count + 1)
+                if extra is not None:
+                    return extra
             return candidates
-    return None
+    return activity_window(engine, x, views, 2) if check_activity else None

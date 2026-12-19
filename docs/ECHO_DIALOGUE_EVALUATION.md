@@ -48,3 +48,5 @@ python benchmarks/mono_overlap.py public-audio short-report --holdout --models-d
 ~~~
 
 声学对照使用 [torchaudio 的数据增强示例](https://github.com/pytorch/audio/blob/main/examples/tutorials/audio_data_augmentation_tutorial.py)中列出的 VOiCES 房间脉冲响应，从 1.01 至 1.30 秒截取并归一化。测试语音来自 [LibriSpeech test-clean](https://www.openslr.org/12/) 等公开录音。下载器校验 SHA-256。每个案例目录有输入、参考、试听分轨和时间线；脚本只在空目录中运行。所有指标使用相同的离线模型缓存、四线程和同一份评测脚本。
+
+后续对照：[用局部发言活动核对候选轨](OVERLAP_ACTIVITY_EVALUATION.md)，包含上述未见说话人漏轨问题和另外留出的测试录音。

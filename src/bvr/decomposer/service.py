@@ -41,6 +41,7 @@ from ..timeline import (
     TrackKind,
 )
 from ..vad import SileroSegmenter
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .anchor_residual import ANCHOR_CHECK
 from .audio_ops import (
     _normalized_with_gain,
@@ -313,7 +314,9 @@ class Decomposer(
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
         checked = echo is not None or any(
-            PROMPTED_ORIGIN in c.origins or ANCHOR_CHECK in c.origins
+            any(
+                o in c.origins for o in (PROMPTED_ORIGIN, ANCHOR_CHECK, ACTIVITY_ORIGIN)
+            )
             for c in candidates
         )
         background_tracks, background_warnings = self._background_tracks(

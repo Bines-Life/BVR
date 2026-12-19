@@ -12,6 +12,7 @@ from ..timeline import (
     TimelineClip,
     TrackKind,
 )
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
@@ -136,6 +137,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             elif PROGRAM_ORIGIN in candidate.origins:
                 notes.append("speech separated on a verified spatial dialogue channel")
+            elif ACTIVITY_ORIGIN in candidate.origins:
+                notes.append(
+                    "overlap in the mixture resolved into independently checked single-voice stems"
+                )
             elif PROMPTED_ORIGIN in candidate.origins:
                 notes.append(
                     "target extraction checked on speech outside each enrollment excerpt"
@@ -174,6 +179,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 or CONSENSUS_ORIGIN in candidate.origins
             ):
                 models.extend(("silero-vad", "audio-tagger"))
+            if ACTIVITY_ORIGIN in candidate.origins:
+                models.extend(
+                    ("silero-vad", "audio-tagger", "pyannote-segmentation-3.0")
+                )
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
             if ECHO_ORIGIN in candidate.origins:
