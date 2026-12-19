@@ -390,6 +390,24 @@ BVR 改为用其他已注册说话人的分轨验证候选姓名。候选人必�
 
 启用本地真实模型的完整测试通过 258 项，默认模式的中文 Alice 集成用例仍然漏认。
 
+### 双模型声纹库与相似声线的音轨归属
+
+本轮把声纹表示和分轨分别控制。分轨沿用 ERes2Net 的匿名声部处理，旧声纹库使用分支 `85f15e5` 的 ERes2Net。新库使用 `59a5840` 的 ERes2Net-Base 和 WeSpeaker ResNet34-LM。两模型读取同一段通过门控的音频，单次提取的单位向量按 √3 和 1 缩放、拼接、归一化。这样两条单次提取声纹间的余弦为两模型余弦的 3:1 加权平均。多句注册仍按 BVR 的质量和时长聚合。两组权重的校验值和配方版本都参与 SQLite 库的兼容性检查。多系统融合参考了 Hyperion 将开发集与独立评测集分开的做法。[Hyperion 说话人识别融合配方](https://github.com/hyperion-ml/hyperion/blob/86c346aaed0a994d36b74a3e5600590ae9e168e4/egs/sre19-cmn2/v1/local/fusion_sre19cmn2_v1.sh)
+
+用历史注册库估计各人的接受阈值有代价。对已通过既有判定且估计信噪比至少 15 dB 的查询，按本人的最低留一注册得分和最相似异人得分取中点，挡住 9 次库外误认中的 6 次，也拒绝了 231 次正确匹配中的 11 次。另做了带收缩的类内协方差白化，在相同查询中额外挡住 1 次误认。把同一白化条件用于既有的分轨姓名时，654 条可提取声纹的轨道中会丢失 96 个已有正确姓名。这两种筛选都只做了离线对照。[Hatch 等人的类内协方差归一化方法](https://www.isca-archive.org/interspeech_2006/hatch06_interspeech.html)
+
+在已有的 14 位 VCTK 说话人上，每人四句 mic1 注册、七句独立 mic2 查询。等权融合时有两位未通过注册一致性检查。2:1 和 3:1 都能注册全部 14 人，据开发组选择 3:1 后固定模型与阈值。在新下载的 VCTK 与 LibriSpeech 中各取 16 位，每人四句注册。每位 VCTK 说话人的另外三句话各有 mic1、mic2 两份同步录音，LibriSpeech 每人另取三句。新样本共 128 条注册、144 条查询，其中 VCTK 的 96 条查询对应 48 次朗读。另复查既有 AISHELL-1 普通话干声。干声识别开启 VAD 和语义门控，关闭增强，每次分别使用完整声纹库及删除本人全部注册录音后的库。所有查询均计入分母。[VCTK 固定数据版本](https://huggingface.co/datasets/sanchit-gandhi/vctk/tree/73ef4ee7d49a6fed4ea1efd65f82b4c95faeb9de) · [LibriSpeech clean/train.100 固定数据版本](https://huggingface.co/datasets/openslr/librispeech_asr/tree/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1) · [AISHELL-1 固定数据版本](https://huggingface.co/datasets/TwinkStart/AISHELL-1/tree/2a509ef3a7a88d3234205eaeecba39fdd2d50518)
+
+| 干声及麦克风 | 查询数 | 库内认对，main / 分支单模型 / 融合 | 库外误认，main / 分支单模型 / 融合 |
+| --- | ---: | ---: | ---: |
+| 开发组 VCTK mic2 | 98 | — / 96 / 96 | — / 7 / 4 |
+| 新 VCTK mic1 | 48 | 46 / 46 / 46 | 13 / 1 / 1 |
+| 新 VCTK mic2 | 48 | 46 / 45 / 45 | 8 / 1 / 1 |
+| 新 LibriSpeech | 48 | 48 / 48 / 48 | 22 / 12 / 9 |
+| 既有 AISHELL-1 普通话 | 32 | — / 32 / 32 | — / 0 / 0 |
+
+在新组，三版的全员注册查询都没有张冠李戴。主线额外认对了 p228 的一句 mic2 录音，两个分支版本都未给这句指派姓名。融合比上一版额外挡住三次 LibriSpeech 冒认，涉及 8238、226、426 三个不同的人。新 VCTK 上两种分支配方逐条给出相同的姓名。此处 main 取远端提交 `180e83c`。新下载文件的 SHA-256 对应固定修订经 Hugging Face 数据服务返回的音频字节。解码单声道后使用 scipy.signal.resample_poly 重采样至 16 kHz，保留 float32。[注册录音、查询录音、原始数据行和逐句判定](gallery-fusion-recordings.csv)
+
 ### 干声查询中的库外误认
 
 原始余弦的第一名可以同时通过分数和分差，却仍是与查询者声线相似的另一个人。`9034ba7` 在默认 ERes2Net-Base 开放集识别中，为至少三人的声纹库增加一次复核。查询声纹和各人原型减去相同的库内均值，再将这个空间中的余弦与原始余弦等权平均。原候选还须在融合分数上通过截止值和领先分差。整段查询、语音区域及用于检查换人的窗口共用一次数据库快照。候选列表仍给出原始余弦，未通过复核的整段返回 `ambiguous / insufficient_gallery_contrast`。
