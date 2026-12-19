@@ -20,6 +20,44 @@ from .types import _SpeechCandidate
 _ORIGIN = "sepformer:gallery_guided"
 
 
+def corroborate_local_names(
+    engine: _DecomposerContext,
+    profiles: GallerySearchSnapshot,
+    tracks: list[_SpeechCandidate],
+) -> int:
+    """Recheck names used to select and assemble the separator windows themselves."""
+    if len(profiles) < 3 or not profiles.enrollments:
+        return 0
+    rejected = []
+    cfg = engine._identity_config
+    for track in tracks:
+        owner = track.speaker_id
+        if not owner or track.origins != (_ORIGIN,):
+            continue
+        vector = engine._track_identity_embedding(track)
+        if vector is None:
+            continue
+        rows = profiles.search(vector, top_k=2)
+        top = rows[0]
+        if (
+            top["speaker_id"] != owner
+            or top["threshold"] is not None
+            or top["gallery_threshold"] is not None
+        ):
+            continue
+        if profiles.supports_centered(
+            vector, owner, cfg.match_threshold, cfg.match_margin
+        ):
+            continue
+        gap = profiles.enrollment_margin(vector, owner)
+        if gap is not None and gap < cfg.match_margin:
+            rejected.append(track)
+    for track in rejected:
+        track.speaker_id = track.display_name = track.identity_score = None
+        track.identity_ambiguous = True
+    return len(rejected)
+
+
 def _rank_audio(
     engine: _DecomposerContext,
     gallery: GallerySearchSnapshot,

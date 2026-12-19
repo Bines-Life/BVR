@@ -12,6 +12,7 @@ from bvr.decomposer.gallery_guidance import (
     _attribute_residual,
     _covers_existing,
     _local_owner,
+    corroborate_local_names,
 )
 from bvr.decomposer.gallery_pair import recover_short_gallery_tracks
 from bvr.decomposer.gallery_rate import recover_rate_crowd, recover_rate_pair
@@ -183,6 +184,64 @@ def test_turn_coverage_respects_slice_boundaries_and_detects_a_missing_voice(tmp
     assert not _covers_existing([gated], voices, 16000)
     assert _covers_existing([gated], voices, 16000, gain_window_seconds=0.1)
     assert not _covers_existing([gated], voices[1:], 16000, gain_window_seconds=0.1)
+
+
+def test_assembled_name_competes_with_individual_enrollments(tmp_path):
+    engine = _engine(tmp_path)
+    engine._track_identity_embedding = lambda track: track.embedding
+    gallery = engine._gallery
+
+    def direction(angle):
+        angle = np.deg2rad(angle)
+        return np.array([np.cos(angle), np.sin(angle), 0])
+
+    def register(name, prototype, examples):
+        gallery.upsert_profile(
+            name,
+            direction(prototype),
+            replace=True,
+            enrollments=[
+                {"embedding": direction(d), "duration_seconds": 2, "quality_score": 1}
+                for d in examples
+            ],
+        )
+
+    register("a", 0, [0, 0])
+    register("b", 180, [180, 180])
+    register("c", -15, [-30, 0])
+    old = gallery.search_snapshot(include_enrollments=True)
+    source = _candidate(
+        _tone(220, 0.1, 2), "sepformer:gallery_guided", engine._embedder
+    )
+    source.embedding = direction(55)
+    engine._assign_known_identities([source], snapshot=old)
+    assert source.speaker_id == "a"
+    track = replace(source)
+    # Updating an enrollment after taking the snapshot must not change its vote.
+    register("c", -15, [-15, -15])
+    assert corroborate_local_names(engine, old, [track]) == 1
+    assert track.speaker_id is track.display_name is track.identity_score is None
+    assert (
+        track.identity_ambiguous
+        and track.audio is source.audio
+        and track.clips == source.clips
+    )
+    for snap in [
+        gallery.search_snapshot(),
+        gallery.search_snapshot(include_enrollments=True),
+    ]:
+        assert corroborate_local_names(engine, snap, [source]) == 0
+    assert (
+        corroborate_local_names(engine, old, [replace(source, origins=("blind",))]) == 0
+    )
+    register("c", -15, [-30, 0])
+    gallery.set_threshold("a", 0.55)
+    assert (
+        corroborate_local_names(
+            engine, gallery.search_snapshot(include_enrollments=True), [source]
+        )
+        == 0
+    )
 
 
 def test_remainder_can_win_a_weak_name_from_an_anchor_without_losing_its_waveform(

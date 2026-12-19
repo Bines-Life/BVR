@@ -94,9 +94,23 @@ class GallerySearchSnapshot:
 
     embedding_dim: int
     profiles: tuple[tuple[sqlite3.Row, np.ndarray], ...]
+    enrollments: tuple[tuple[str, np.ndarray], ...] = ()
 
     def __len__(self) -> int:
         return len(self.profiles)
+
+    def enrollment_margin(self, embedding: np.ndarray, owner: str) -> float | None:
+        """Compare the best individual registration of the owner and any rival."""
+        query = l2_normalize(embedding)
+        own = [
+            float(sample @ query) for name, sample in self.enrollments if name == owner
+        ]
+        others = [
+            float(sample @ query) for name, sample in self.enrollments if name != owner
+        ]
+        if len(own) < 2 or not others:
+            return None
+        return max(own) - max(others)
 
     @cached_property
     def _centered_space(
@@ -560,13 +574,24 @@ class Gallery:
         with self._connection(write=True) as db:
             db.execute("DELETE FROM metadata WHERE key='match_threshold'")
 
-    def search_snapshot(self) -> GallerySearchSnapshot:
+    def search_snapshot(
+        self, *, include_enrollments: bool = False
+    ) -> GallerySearchSnapshot:
         with self._connection() as connection:
+            if include_enrollments:
+                connection.execute("BEGIN")
             rows = connection.execute(
                 """SELECT id, display_name, embedding, threshold, metadata,
                        (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold') AS gallery_threshold
                    FROM profiles"""
             ).fetchall()
+            examples = (
+                connection.execute(
+                    "SELECT profile_id, embedding FROM enrollments"
+                ).fetchall()
+                if include_enrollments
+                else []
+            )
         profiles = []
         for row in rows:
             vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
@@ -576,7 +601,20 @@ class Gallery:
             except ValueError:
                 continue
             profiles.append((row, unit))
-        return GallerySearchSnapshot(self.embedding_dim, tuple(profiles))
+        if not examples:
+            return GallerySearchSnapshot(self.embedding_dim, tuple(profiles))
+        names = {row["id"] for row, _ in profiles}
+        enrollments = []
+        for name, blob in examples:
+            if name in names:
+                vector = _blob_to_embedding(blob, self.embedding_dim)
+                try:
+                    enrollments.append((name, l2_normalize(vector)))
+                except ValueError:
+                    continue
+        return GallerySearchSnapshot(
+            self.embedding_dim, tuple(profiles), tuple(enrollments)
+        )
 
     def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
         return self.search_snapshot().search(embedding, top_k=top_k)
