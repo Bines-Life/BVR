@@ -130,13 +130,15 @@ bvr decompose input.wav --out project/ --overwrite --json
 
 声纹库给轨道命名时与 `identify` 使用相同的歧义保护：最高分必须过阈值且领先第二名至少 `match_margin`。前两名过于接近时不写姓名并把轨道保留为 `speaker_NN`，同时在 `warnings` 增加 `ambiguous_speaker_identities:N`，在对应轨道 `notes` 解释身份被保留为未知。多轨竞争同一姓名时，只有领先其他轨至少 `match_margin` 的唯一最高分轨能获得该姓名。所有匿名轨保留各自的波形和时间线。
 
-如果已注册多位可能出场的说话人，可以让声纹库参与恢复漏掉的人声轨。运行时可以省略人数。
+如果已注册可能出场的说话人，可以让声纹库参与恢复漏掉的人声轨。运行时可以省略人数。
 
 ```bash
 bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 ```
 
-BVR 用注册声纹把各时间窗里属于同一人的语音拼成一条轨。多人同时开口、占满 SepFormer 的三个通道时，它会尝试先取出声纹可确认的人，再从余音中分出其他人。如果已有一条前后声纹一致的匿名轨，BVR 也可以从这条轨提取本段录音的临时声纹，在分离余音时把它与注册者区分开。最终轨要同时通过声纹和波形复核，才能保留为匿名轨。采用新结果需要覆盖原有语音，并新增说话人，或在人数相同时明显减少重建残差。可以在工程的 `metadata.separation_route` 和 `metadata.gallery_recursive_separation` 查看实际采用的路径。该选项需要可用的 SepFormer，密集重叠窗口会多次运行分离模型。
+BVR 用注册声纹把各时间窗里属于同一人的语音拼成一条轨。多人同时开口、占满 SepFormer 的三个通道时，它会尝试先取出声纹可确认的人，再从余音中分出其他人。如果已有一条前后声纹一致的匿名轨，BVR 也可以从这条轨提取本段录音的临时声纹，在分离余音时把它与注册者区分开。最终轨要同时通过声纹和波形复核，才能保留为匿名轨。递归分离需要覆盖原有语音，并新增说话人，或在人数相同时明显减少重建残差。可以在工程的 `metadata.separation_route` 和 `metadata.gallery_recursive_separation` 查看实际采用的路径。该选项需要可用的 SepFormer，密集重叠窗口会多次运行分离模型。
+
+短录音中只注册了一位说话人时，也可以使用同一命令。对不超过 8 秒且检出两条人声候选的录音，BVR 可以用 VoxLock 重估其中一人，再用其余音复核另一人的声纹。两种估计支持不同姓名时，可以把有独立波形证据的第二人保留为匿名轨。音乐优先模式在划为对白的区域上做这项复核，采用结果时会记录 `music_first:gallery_pair`。常规模式下可在音轨的 `notes` 中查看 `sepformer:gallery_pair`。[双人语音实测](docs/EVALUATION.md#用另一位说话人的全带宽估计复核双人音轨)
 
 ### 基准评测
 
