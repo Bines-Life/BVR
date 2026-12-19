@@ -114,6 +114,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="保留 SepFormer 完整连续 stem，不做 VAD/串音遮罩（适合混响和噪声）",
     )
+    decompose.add_argument(
+        "--refine-crowded-speech",
+        action="store_true",
+        help="短单声道对白仍混有多人时，额外搜索并核验四至五人；较慢，无需指定人数",
+    )
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")

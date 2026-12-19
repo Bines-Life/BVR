@@ -25,6 +25,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         enable_target_extraction=not args.no_target_extraction,
         enable_blind_speaker_separation=not args.no_blind_separation,
         continuous_sepformer_stems=args.continuous_sepformer_stems,
+        refine_crowded_speech=args.refine_crowded_speech,
         enable_blind_speaker_discovery=not args.no_blind_speakers,
         enable_music_separation=not args.no_music,
         enable_event_tracks=not args.no_events,

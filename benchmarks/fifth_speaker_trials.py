@@ -76,6 +76,7 @@ if __name__ == "__main__":
         action="store_true",
         help="compare upper-band speech from the same reader and from a fifth reader",
     )
+    p.add_argument("--refine-crowded-speech", action="store_true")
     args = p.parse_args()
     score_mixtures(
         cases(
@@ -83,4 +84,5 @@ if __name__ == "__main__":
         ),
         args.output,
         args.models_dir,
+        refine_crowded_speech=args.refine_crowded_speech,
     )

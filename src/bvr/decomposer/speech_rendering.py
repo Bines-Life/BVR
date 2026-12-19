@@ -27,6 +27,7 @@ from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
+from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .types import (
     _RenderedTrack,
     _SpeechCandidate,
@@ -158,6 +159,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "three voices checked in the original mixture and after removing one speaker"
                 )
+            elif SUBSET_ORIGIN in candidate.origins:
+                notes.append(
+                    "verified concurrent speakers against estimates of individual participants and their subsets"
+                )
             elif AUDITION_ORIGIN in candidate.origins:
                 notes.append(
                     "every pair followed the same two isolated voice cues on unheard speech in both directions"
@@ -227,9 +232,15 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(
                     ("silero-vad", "audio-tagger", "pyannote-segmentation-3.0")
                 )
-            if AUDITION_ORIGIN in candidate.origins:
+            if (
+                AUDITION_ORIGIN in candidate.origins
+                or SUBSET_ORIGIN in candidate.origins
+            ):
                 models.append("convtasnet-libri2mix-16k")
-            if FOUR_ORIGIN in candidate.origins or AUDITION_ORIGIN in candidate.origins:
+            if any(
+                o in candidate.origins
+                for o in (FOUR_ORIGIN, AUDITION_ORIGIN, SUBSET_ORIGIN)
+            ):
                 models.extend(
                     (
                         "silero-vad",

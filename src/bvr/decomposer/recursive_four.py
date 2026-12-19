@@ -27,26 +27,41 @@ def _narrow(separator: SepFormerSeparator, audio: np.ndarray) -> np.ndarray | No
     return (raw * gains[:, None]).astype("float32") if rank == 3 else None
 
 
+def aligned_subset(
+    x: np.ndarray,
+    sources: np.ndarray,
+    ids: list[int],
+    separate: Callable,
+    compare: Callable,
+    minimum: float,
+) -> np.ndarray | None:
+    outside = [i for i in range(len(sources)) if i not in ids]
+    raw = separate(x - sources[outside].sum(axis=0))
+    if raw is None or raw.shape != (len(ids), len(x)) or not np.isfinite(raw).all():
+        return None
+    corr = affinity(compare(sources[ids]), compare(raw))
+    rows, slots = linear_sum_assignment(-corr)
+    return raw[slots] if np.min(corr[rows, slots]) >= minimum else None
+
+
 def _exclusions(
     x: np.ndarray,
     sources: np.ndarray,
     separate: Callable[[np.ndarray], np.ndarray | None],
     compare: Callable[[np.ndarray], np.ndarray],
     minimum: float,
+    *,
+    size: int = 3,
 ) -> np.ndarray | None:
-    """Re-estimate every triple from the original mixture minus its competitors."""
+    """Re-estimate each subset from the original mixture minus its competitors."""
     rows: list[list[np.ndarray]] = [[] for _ in sources]
     count = len(sources)
-    for excluded in combinations(range(count), count - 3):
+    for excluded in combinations(range(count), count - size):
         others = [k for k in range(count) if k not in excluded]
-        raw = separate(x - sources[list(excluded)].sum(axis=0))
-        if raw is None or raw.shape != (3, len(x)) or not np.isfinite(raw).all():
+        aligned = aligned_subset(x, sources, others, separate, compare, minimum)
+        if aligned is None:
             return None
-        corr = affinity(compare(sources[others]), compare(raw))
-        ids, order = linear_sum_assignment(-corr)
-        if np.min(corr[ids, order]) < minimum:
-            return None
-        for k, v in zip(others, raw[order], strict=True):
+        for k, v in zip(others, aligned, strict=True):
             rows[k].append(v)
     return np.asarray(rows)
 

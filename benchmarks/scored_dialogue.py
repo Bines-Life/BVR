@@ -11,12 +11,19 @@ from stereo_dialogue import RATE, run
 from bvr import Decomposer, DecompositionConfig
 
 
-def score_mixtures(scenes, out, models_dir, selected=None):
+def score_mixtures(
+    scenes, out, models_dir, selected=None, *, refine_crowded_speech=False
+):
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise ValueError("use an empty output directory")
     e = Decomposer(
-        DecompositionConfig(auto_download=False, num_threads=4), models_dir=models_dir
+        DecompositionConfig(
+            auto_download=False,
+            num_threads=4,
+            refine_crowded_speech=refine_crowded_speech,
+        ),
+        models_dir=models_dir,
     )
     report = {}
     for name, mix, refs in scenes:

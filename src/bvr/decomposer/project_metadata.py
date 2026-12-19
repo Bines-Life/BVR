@@ -15,6 +15,7 @@ from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
+from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .types import _MusicFirstState, _SpeechCandidate
 from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
@@ -42,6 +43,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(STEREO_ORIGIN in c.origins for c in candidates)
                 else ECHO_ORIGIN
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
+                else SUBSET_ORIGIN
+                if any(SUBSET_ORIGIN in c.origins for c in candidates)
                 else AUDITION_ORIGIN
                 if any(AUDITION_ORIGIN in c.origins for c in candidates)
                 else FOUR_ORIGIN
@@ -125,6 +128,7 @@ class ProjectMetadataMixin(_DecomposerContext):
                 "sepformer-libri3mix" if self._blind_separator is not None else None
             ),
             "continuous_sepformer_stems": cfg.continuous_sepformer_stems,
+            "refine_crowded_speech": cfg.refine_crowded_speech,
             "background_separated": any(
                 track.kind is TrackKind.BACKGROUND for track in tracks
             ),

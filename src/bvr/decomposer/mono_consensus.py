@@ -25,6 +25,7 @@ from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .residual_windows import contains_two_voices
 from .role_context import ORIGIN as CONTEXT_ORIGIN
+from .subset_recovery import recover_subsets
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 from .wideband_dialogue import verified_render, wideband_dialogue
@@ -51,7 +52,9 @@ def recover_mono(
                 return split
         except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
             pass
-    return normal
+    if normal is not None or not engine.config.refine_crowded_speech:
+        return normal
+    return recover_subsets(engine, x, old)
 
 
 def _recover_sources(
