@@ -33,3 +33,5 @@
 - 模型集成测试使用 `BVR_MODELS_DIR`、`BVR_MANDARIN_WORD_SOURCES` 与 `BVR_MANDARIN_SOUNDTRACK_SOURCES`。若本地保留两轮完整真实项目，可另设 `BVR_FAINT_BASE` 和 `BVR_FEEDBACK_EXPORTS` 运行 `tests/test_integration_faint_exports.py`，验证说话人增加量等于背景减少量，且没有动其他说话人。
 
 后续见[第五轮：歌声里的完整词与《何蛊》的同配置对照](MANDARIN_WORD_RETURN_EVALUATION.md)。
+
+针对熊二片尾仍留在背景中的对白，另见[第九轮：仅供试听的回拨实验及未启用原因](MANDARIN_RESIDUAL_COPY_PREVIEW.md)。
