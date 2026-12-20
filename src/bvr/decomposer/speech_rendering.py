@@ -27,6 +27,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .soundtrack_faint import ORIGIN as FAINT_ORIGIN
 from .soundtrack_interjection import ORIGIN as INTERJECTION_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
@@ -222,6 +223,15 @@ class SpeechRenderingMixin(_DecomposerContext):
                     else "region slice"
                 )
             models: list[str] = []
+            if FAINT_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "convtasnet-libri2mix-16k",
+                        "convtasnet-libri3mix-16k",
+                        "pyannote-segmentation-3.0",
+                        "audio-tagger",
+                    )
+                )
             if {"soundtrack:role_consensus", "soundtrack:verified_repeat"}.intersection(
                 candidate.origins
             ):

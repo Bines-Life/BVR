@@ -113,6 +113,8 @@ class _MusicFirstState:
     soundtrack_rejected_turns: int = 0
     soundtrack_background_turns: tuple[tuple[float, float], ...] = ()
     soundtrack_partial_turns: tuple[tuple[float, float], ...] = ()
+    soundtrack_faint_turns: tuple[tuple[float, float], ...] = ()
+    soundtrack_sung_tails: tuple[tuple[float, float], ...] = ()
     soundtrack_role_models: tuple[str, ...] = ()
 
 

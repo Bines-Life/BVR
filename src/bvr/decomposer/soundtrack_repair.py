@@ -11,11 +11,13 @@ from .constants import _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
 from .context import _DecomposerContext
 from .music_first_turns import _signal_residual_ratio
 from .soundtrack_discovery import find_missed_song
+from .soundtrack_faint import restore_faint_turns
 from .soundtrack_gaps import recover_background_turns
 from .soundtrack_interjection import ORIGIN as INTERJECTION_ORIGIN
 from .soundtrack_partial import complete_partial_turns
 from .soundtrack_residual import calibrated, unsupported_turn
 from .soundtrack_roles import correct_roles
+from .soundtrack_tail import return_sung_tails
 from .types import _SpeechCandidate
 
 
@@ -69,12 +71,21 @@ def repair_soundtrack(
         song = old_song.copy()
         edits = []
         sung = []
+        tails = []
+        faint = []
         song_confidence = state.vocal_music_confidence
         proj: list[tuple[float, float]] = []
         holes: list[tuple[float, float]] = []
         partial: list[tuple[float, float]] = []
         if state.vocal_music_intervals:
             kept, song, edits, sung = correct_roles(engine, state, mix, kept, song)
+            keep, tails = return_sung_tails(engine, state, kept, song)
+            if tails:
+                kept = [kept[i] for i in keep]
+                retained = [retained[i] for i in keep]
+                dropped += len(tails)
+                edits.extend(tails)
+                sung.extend(tails)
         elif state.route == "overlap_separation":
             kept, song, edits, sung, song_confidence = find_missed_song(
                 engine, state, mix, kept, song
@@ -109,9 +120,15 @@ def repair_soundtrack(
                     )
                 except (BvrError, RuntimeError, ValueError, OSError):
                     pass  # The verified whole turns are still valid.
+            try:
+                kept, faint = restore_faint_turns(
+                    engine, revised, mix, kept, diar, song
+                )
+            except (BvrError, RuntimeError, ValueError, OSError):
+                pass
     except (BvrError, RuntimeError, ValueError, OSError):
         return tracks, residual
-    if not (dropped or edits or proj or holes):
+    if not (dropped or edits or proj or holes or faint):
         return tracks, residual
     # Apply the actual exported changes, leaving both untouched samples and the
     # optional parallel accompaniment reference alone.
@@ -136,7 +153,7 @@ def repair_soundtrack(
     role_models = ["audio-tagger", "spleeter"]
     if any("voxlock:soundtrack_turn" in t.origins for t in kept):
         role_models.append("voxlock")
-    if any(
+    if tails or any(
         {"soundtrack:paired_roles", INTERJECTION_ORIGIN}.intersection(t.origins)
         for t in kept
     ):
@@ -166,6 +183,8 @@ def repair_soundtrack(
         soundtrack_projection_intervals=tuple(proj),
         soundtrack_background_turns=tuple(holes),
         soundtrack_partial_turns=tuple(partial),
+        soundtrack_faint_turns=tuple(faint),
+        soundtrack_sung_tails=tuple(tails),
         overlap_residual_ratio=ratio,
         unresolved_overlap=unresolved,
         soundtrack_rejected_turns=dropped,

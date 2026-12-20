@@ -30,3 +30,5 @@
 - 六组旧配方及匹配反例：`python benchmarks/mandarin_soundtracks.py sources out --models-dir models --extra-pairs --song-controls --fetch`。
 - 两个新完整词及匹配反例：`python benchmarks/mandarin_interjections.py word-sources word-out --models-dir models --fetch`。首次下载校验录音哈希；之后可以去掉 `--fetch`。录音不随仓库分发。
 - 设置 `BVR_MANDARIN_SOUNDTRACK_SOURCES` 和 `BVR_MODELS_DIR` 后，可运行 `python -m pytest -q tests/test_integration_mandarin_interjection.py`：端到端测试只提供混音；另一个测试单独给修正步骤一个人为混入歌手的候选，检查它取回真实对白，并在没有残留对白时保留歌手。
+
+后续对照见[弱对白与歌唱尾音](MANDARIN_FAINT_DIALOGUE.md)：片尾能取回多少、歌手与新说话人如何区分，以及哪些串音仍在。

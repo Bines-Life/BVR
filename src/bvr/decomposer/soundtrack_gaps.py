@@ -15,6 +15,11 @@ def overlap(a, b, s, e):
     return max(0.0, min(b, e) - max(a, s))
 
 
+def diarized_segments(engine, source):
+    diarized = engine._diarizer.process(normalize_level(source), engine.sample_rate)
+    return diarized.raw_segments or diarized.segments
+
+
 def recover_background_turns(
     engine: _DecomposerContext,
     state: _MusicFirstState,
@@ -53,12 +58,8 @@ def recover_background_turns(
     if not holes:
         return tracks, [], ((), ())
 
-    def diar(x):
-        diarized = engine._diarizer.process(normalize_level(x), r)
-        return diarized.raw_segments or diarized.segments
-
-    dry = diar(state.vocals_scaled)
-    original = diar(mix)
+    dry = diarized_segments(engine, state.vocals_scaled)
+    original = diarized_segments(engine, mix)
     out = list(tracks)
     spans = []
     anchors = []

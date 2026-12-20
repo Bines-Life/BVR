@@ -354,6 +354,7 @@ class Decomposer(
             vocal is not None
             or music_first.verified_overlap_intervals
             or music_first.soundtrack_projection_intervals
+            or music_first.soundtrack_faint_turns
             or music_first.soundtrack_background_turns
             or (
                 music_first.soundtrack_turn_intervals
