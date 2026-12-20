@@ -58,7 +58,7 @@ AudioSet 标签输出是公开数据集的类别概率，不等同于声纹身�
 
 用 `bvr models download --titanet` 预下载权重，注册时选择 `--embedding-model titanet_large` 和独立的 `--gallery` 路径。分轨时传入该库，BVR 会按库内指纹加载命名模型。NVIDIA 将 LibriSpeech 列入训练语料，针对该语料的结果应与其他语料分开评估。[NVIDIA 训练数据说明](https://huggingface.co/nvidia/speakerverification_en_titanet_large#datasets)
 
-在 LibriSpeech 426、8238 的两段三人混音上，TitaNet 在各自全员注册和移除本人的四次导出中均通过波形和姓名验收。声纹模型的表现随录音域变化。在另一组 12 人的 VCTK 干声上，使用初始预设并逐一移除查询者，72 次查询中 TitaNet 误认 30 次，ERes2Net 与 WeSpeaker 融合库误认 4 次。
+在 LibriSpeech 426、8238 的两段三人混音上，TitaNet 在各自全员注册和移除本人的四次导出中均通过波形和姓名验收。声纹模型的表现随录音域变化。在另一组 12 人的 VCTK 干声上，使用初始预设并逐一移除查询者，72 次查询中，TitaNet 的库外误认经注册样本复核从 30 次降至 22 次，ERes2Net 与 WeSpeaker 融合库误认 4 次。[干声与整段分轨对照](EVALUATION.md#从相似声线中辨认库外人)
 
 模型不是自动语言检测器：调用方需按已知语言选择，或在目标数据上实测后固定配置。不同模型及嵌入配方使用不同 SQLite gallery 指纹，切换模型时应使用对应声纹库重新注册。WeSpeaker 英文模型目前只用于声纹验证、辨认和已注册说话人映射，不用于日志聚类；日志聚类继续使用 CAM++ 或 ERes2Net-Base。
 
