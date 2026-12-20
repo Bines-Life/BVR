@@ -33,6 +33,7 @@ from ..separation import (
     SpleeterSeparator,
     TargetSpeakerExtractor,
 )
+from ..separation.variable_count import VariableCountSeparator
 from ..separation.wideband import WidebandSeparator
 from ..timeline import (
     RenderMode,
@@ -52,6 +53,7 @@ from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
 from .config import DecompositionConfig
 from .context import _DecomposerContext
+from .crowded_vocal_bus import recover_crowded_bus
 from .echo_recovery import recover_echo
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
@@ -226,6 +228,11 @@ class Decomposer(
             if self._wideband is not None
             else None
         )
+        self._variable_count = (
+            VariableCountSeparator(self.models.campplus.parent)
+            if cfg.refine_crowded_speech and self._wideband is not None
+            else None
+        )
         self._music = (
             SpleeterSeparator(
                 self.models.spleeter_vocals,
@@ -316,6 +323,16 @@ class Decomposer(
         vocal = recover_vocal_dialogue(
             self, master, mixture_scaled, gain, candidates, residual_scaled
         )
+        if vocal is None and self.config.refine_crowded_speech:
+            vocal = recover_crowded_bus(
+                self,
+                master,
+                mixture_scaled,
+                candidates,
+                residual_scaled,
+                decoded=mixture,
+                gain=gain,
+            )
         if vocal is not None:
             candidates, residual_scaled = vocal
         candidates = transfer_sung_tracks(self, candidates, residual_scaled)

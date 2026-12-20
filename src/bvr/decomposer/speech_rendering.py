@@ -7,6 +7,7 @@ import numpy as np
 from ..audio import (
     normalize_level,
 )
+from ..separation.variable_count import MODEL_ID as VARIABLE_MODEL_ID
 from ..timeline import (
     RenderMode,
     TimelineClip,
@@ -215,6 +216,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                     else "region slice"
                 )
             models: list[str] = []
+            if VARIABLE_MODEL_ID in candidate.origins:
+                models.extend((VARIABLE_MODEL_ID, "spleeter"))
             model_origins = [o.removeprefix("guide:") for o in candidate.origins]
             if (
                 STEREO_ORIGIN in candidate.origins
@@ -285,7 +288,12 @@ class SpeechRenderingMixin(_DecomposerContext):
                     render_mode=(
                         RenderMode.SEPARATED_STEM
                         if any(
-                            item in (STEREO_ORIGIN, ECHO_ORIGIN)
+                            item
+                            in (
+                                STEREO_ORIGIN,
+                                ECHO_ORIGIN,
+                                VARIABLE_MODEL_ID,
+                            )
                             or "voxlock" in item
                             or item.startswith(("sepformer:", "spleeter:"))
                             for item in candidate.origins

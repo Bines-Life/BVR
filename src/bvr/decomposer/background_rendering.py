@@ -12,7 +12,6 @@ from ..soundscape import (
     EventRegion,
     SoundscapeAnalyzer,
     SoundscapeFrame,
-    smooth_and_merge_frames,
 )
 from ..timeline import (
     RenderMode,
@@ -24,6 +23,7 @@ from .audio_ops import (
     _active_rms_dbfs,
     _fade_regions,
 )
+from .background_evidence import supported_regions
 from .context import _DecomposerContext
 from .types import (
     _RenderedTrack,
@@ -81,6 +81,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
         frames: list[SoundscapeFrame] = []
         mixture_frames: list[SoundscapeFrame] = []
         regions: list[EventRegion] = []
+        music_regions: list[EventRegion] = []
         vocals_scaled = accompaniment_scaled = None
         if self._semantic is not None:
             analyzer = SoundscapeAnalyzer(
@@ -99,34 +100,22 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 if has_background
                 else []
             )
-            regions = smooth_and_merge_frames(frames)
-            support_threshold = max(0.20, cfg.event_threshold * 0.8)
-            supported_regions: list[EventRegion] = []
-            for region in regions:
-                if region.family == "unknown":
-                    supported_regions.append(region)
-                    continue
-                families = (
-                    {"music", "singing"}
-                    if region.family in {"music", "singing"}
-                    else {region.family}
+            threshold = max(0.20, cfg.event_threshold * 0.8)
+            regions = supported_regions(frames, mixture_frames, threshold)
+            if (
+                music_first is not None
+                and music_first.accompaniment_reference_residual is not None
+            ):
+                reference = music_first.accompaniment_reference_residual
+                level = rms_dbfs(reference)
+                earlier = (
+                    analyzer.frames(reference, self.sample_rate)
+                    if level is not None and level >= -55.0
+                    else []
                 )
-                supported = False
-                for mixture_frame in mixture_frames:
-                    overlap = min(region.end, mixture_frame.end) - max(
-                        region.start, mixture_frame.start
-                    )
-                    if overlap <= 0.05:
-                        continue
-                    scores = dict(mixture_frame.scores)
-                    if any(
-                        scores.get(name, 0.0) >= support_threshold for name in families
-                    ):
-                        supported = True
-                        break
-                if supported:
-                    supported_regions.append(region)
-            regions = supported_regions
+                music_regions = supported_regions(earlier, mixture_frames, threshold)
+            else:
+                music_regions = regions
         if music_first is not None:
             vocals_scaled = music_first.vocals_scaled
             accompaniment_scaled = music_first.accompaniment_scaled
@@ -164,7 +153,8 @@ class BackgroundRenderingMixin(_DecomposerContext):
         # verified dialogue must occur once in the additive background sum.
         keep_quiet_bed = (
             music_first is not None
-            and music_first.route == "verified_vocal_dialogue"
+            and music_first.route
+            in ("verified_vocal_dialogue", "verified_crowded_dialogue")
             and reconstruction_dc is not None
             and np.linalg.norm(background_original) * gain
             > 1e-4 * np.linalg.norm(mixture_scaled)
@@ -205,31 +195,31 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 )
             )
 
-        def intervals_for(*families: str) -> list[tuple[float, float]]:
+        def intervals_for(*families: str, source=regions) -> list[tuple[float, float]]:
             return [
                 (region.start, region.end)
-                for region in regions
+                for region in source
                 if region.family in families
                 and region.duration >= cfg.min_event_track_seconds
             ]
 
-        def region_conf(families: set[str]) -> float:
+        def region_conf(families: set[str], source=regions) -> float:
             values = [
                 region.confidence
-                for region in regions
+                for region in source
                 if region.family in families
                 and region.duration >= cfg.min_event_track_seconds
             ]
             return float(sum(values) / len(values)) if values else 0.0
 
-        def labels_for(families: set[str]) -> tuple[str, ...]:
+        def labels_for(families: set[str], source=regions) -> tuple[str, ...]:
             values: list[str] = []
-            for region in regions:
+            for region in source:
                 if region.family in families:
                     values.extend(label for label, _ in region.events[:2])
             return tuple(dict.fromkeys(values))[:5]
 
-        music_intervals = intervals_for("music", "singing")
+        music_intervals = intervals_for("music", "singing", source=music_regions)
         if music_first is not None:
             music_intervals = merge_intervals(
                 [*music_intervals, *music_first.music_intervals],
@@ -345,7 +335,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             music_notes = (
                 "background region slice; music is not source-separated from overlapping events",
             )
-        music_confidence = region_conf({"music", "singing"})
+        music_confidence = region_conf({"music", "singing"}, source=music_regions)
         if music_first is not None and music_confidence <= 0.0:
             music_confidence = music_first.music_confidence
         make_track(
@@ -357,6 +347,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             {"music", "singing"},
             music_models,
             music_notes,
+            label_names=labels_for({"music", "singing"}, source=music_regions),
             confidence_override=music_confidence,
         )
         make_track(

@@ -107,6 +107,7 @@ class _MusicFirstState:
     speech_intervals: tuple[tuple[float, float], ...] = ()
     verified_overlap_intervals: tuple[tuple[float, float], ...] = ()
     spatial_overlap_intervals: tuple[tuple[float, float], ...] = ()
+    accompaniment_reference_residual: np.ndarray | None = None
 
 
 @dataclass
