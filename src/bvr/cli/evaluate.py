@@ -29,9 +29,19 @@ from ..evaluation import (
     parse_rttm,
     timeline_to_turns,
 )
+from ..evaluation.stems import evaluate_project_stems
 from ..timeline import TrackKind
 from ..types import AnalysisStatus
 from .common import _emit, _write_json
+
+
+def _cmd_evaluate_stems(args: argparse.Namespace) -> int:
+    report = evaluate_project_stems(
+        Path(args.project), list(map(Path, args.references))
+    )
+    _write_json(args.out, report)
+    _emit(report, json_mode=True)
+    return 0
 
 
 def _cmd_evaluate_separation(args: argparse.Namespace) -> int:

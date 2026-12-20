@@ -14,6 +14,7 @@ from .evaluate import (
     _cmd_evaluate_diarization,
     _cmd_evaluate_separation,
     _cmd_evaluate_speaker,
+    _cmd_evaluate_stems,
 )
 from .models import _cmd_analyze, _cmd_models
 from .profiles import _cmd_profiles
@@ -177,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
         "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
     )
     evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
+    stems = evaluate_sub.add_parser("stems", help="用对齐的干声参考检查已有工程的分轨")
+    stems.add_argument("project", help="含 timeline.json 的工程目录")
+    stems.add_argument("--references", required=True, nargs="+", metavar="AUDIO")
+    stems.add_argument("--out", metavar="JSON")
+    stems.set_defaults(func=_cmd_evaluate_stems)
     separation = evaluate_sub.add_parser(
         "separation", help="评估带干净参考轨的 Libri2Mix 风格分离清单"
     )
