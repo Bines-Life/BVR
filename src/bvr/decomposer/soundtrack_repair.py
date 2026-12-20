@@ -11,6 +11,7 @@ from .cinematic_singer import recover_cinematic_singer
 from .constants import _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
 from .context import _DecomposerContext
 from .music_first_turns import _signal_residual_ratio
+from .soundtrack_completion import complete_owned_turn
 from .soundtrack_discovery import find_missed_song
 from .soundtrack_faint import restore_faint_turns
 from .soundtrack_gaps import recover_background_turns
@@ -150,6 +151,20 @@ def repair_soundtrack(
         background = residual + diff
     else:
         background = residual
+    completed = []
+    if faint and cfg.recover_dialogue_gaps:
+        try:
+            kept, background, completed = complete_owned_turn(
+                engine,
+                mix,
+                kept,
+                background,
+                faint,
+                diar[1],
+                (*revised.vocal_music_intervals, *revised.unclassified_intervals),
+            )
+        except (BvrError, RuntimeError, ValueError, OSError):
+            pass
     if state.vocal_music_intervals:
         try:
             kept, song, copies = restore_residual_copy(engine, state, mix, kept, song)
@@ -197,7 +212,7 @@ def repair_soundtrack(
         state,
         background_models=(
             tuple(dict.fromkeys((*state.background_models, *role_models)))
-            if cinematic
+            if cinematic or completed
             else state.background_models
         ),
         soundtrack_role_models=tuple(dict.fromkeys(role_models)) if edits else (),
@@ -211,6 +226,7 @@ def repair_soundtrack(
         soundtrack_background_turns=tuple(holes),
         soundtrack_partial_turns=tuple(partial),
         soundtrack_faint_turns=tuple(faint),
+        soundtrack_completed_dialogue=tuple(completed),
         soundtrack_sung_tails=tuple(tails),
         soundtrack_singing_from_speech=tuple(
             merge_intervals([*components, *cinematic])

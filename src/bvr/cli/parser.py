@@ -71,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     decompose.add_argument("audio")
     decompose.add_argument(
+        "--recover-dialogue-gaps",
+        action="store_true",
+        help="实验性复核：从背景中补回已有说话人轨上可验证的有声音节（人数未知时）",
+    )
+    decompose.add_argument(
         "--cinematic-vocals",
         action="store_true",
         help="复核配乐中被对白盖住的歌声（需可选模型）",

@@ -57,6 +57,7 @@ class DecompositionConfig:
     overwrite: bool = False
     refine_crowded_speech: bool = False
     cinematic_vocals: bool = False
+    recover_dialogue_gaps: bool = False
 
     def __post_init__(self) -> None:
         if self.num_threads < 1:

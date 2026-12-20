@@ -1,5 +1,6 @@
 """Record models used for local dialogue/song transfers on the exported tracks."""
 
+from .soundtrack_completion import ORIGIN as COMPLETED
 from .soundtrack_faint import ORIGIN as FAINT
 from .soundtrack_interjection import ORIGIN as INTERJECTION
 from .soundtrack_returned_copy import ORIGIN as COPY
@@ -13,6 +14,7 @@ def transfer_models(origins, config):
     if origins.intersection(
         {
             COMPONENT,
+            COMPLETED,
             WORD,
             COPY,
             INTERJECTION,
@@ -33,6 +35,17 @@ def transfer_models(origins, config):
                 "bandit-v2-multilingual",
                 "spleeter",
                 "audio-tagger",
+                config.voiceprint_model,
+            )
+        )
+    if COMPLETED in origins:
+        models.extend(
+            (
+                "spleeter",
+                "audio-tagger",
+                "voxlock",
+                "pyannote-segmentation-3.0",
+                config.diarization_embedding,
                 config.voiceprint_model,
             )
         )
