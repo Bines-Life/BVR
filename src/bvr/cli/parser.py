@@ -17,6 +17,7 @@ from .evaluate import (
     _cmd_evaluate_stems,
     _cmd_evaluate_wsj0mix,
 )
+from .gui import _cmd_gui
 from .models import _cmd_analyze, _cmd_models
 from .profiles import _cmd_profiles
 from .voiceprint import (
@@ -34,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"BVR {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    gui = subparsers.add_parser("gui", help="打开多轨试听窗口")
+    gui.add_argument("path", nargs="?", help="音频文件、工程目录或 timeline.json")
+    gui.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
+    gui.set_defaults(func=_cmd_gui)
 
     models = subparsers.add_parser("models", help="查看或下载并校验 ONNX 模型")
     models_sub = models.add_subparsers(dest="models_command", required=True)
