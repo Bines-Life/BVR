@@ -51,6 +51,7 @@ from .audio_ops import (
 )
 from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
+from .conditioned_turns import split_mixed_turn
 from .config import DecompositionConfig
 from .context import _DecomposerContext
 from .crowded_vocal_bus import recover_crowded_bus
@@ -76,6 +77,8 @@ from .speech_rendering import SpeechRenderingMixin
 from .speech_routing import SpeechRoutingMixin
 from .stereo_recovery import recover_stereo_speakers
 from .sung_transfer import transfer_sung_tracks
+from .turn_export import ORIGIN as TURN_ORIGIN
+from .turn_recovery import recover_turns
 from .types import _MusicFirstState
 from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
@@ -318,8 +321,13 @@ class Decomposer(
             and np.array_equal(master.samples[:, 0], master.samples[:, 1])
         ):
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
+            if mono is None:
+                mono = recover_turns(self, mixture_scaled, candidates, residual_scaled)
             if mono is not None:
                 candidates, residual_scaled = mono
+            split = split_mixed_turn(self, mixture_scaled, candidates)
+            if split is not None:
+                candidates, residual_scaled = split
         vocal = recover_vocal_dialogue(
             self, master, mixture_scaled, gain, candidates, residual_scaled
         )
@@ -368,6 +376,7 @@ class Decomposer(
                         FRAGMENT_ORIGIN,
                         RESIDUAL_ORIGIN,
                         PHRASE_ORIGIN,
+                        TURN_ORIGIN,
                     )
                 )
                 for c in candidates

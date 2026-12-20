@@ -16,6 +16,7 @@ from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
+from .turn_export import ORIGIN as TURN_ORIGIN
 from .types import _MusicFirstState, _SpeechCandidate
 from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
@@ -43,6 +44,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(STEREO_ORIGIN in c.origins for c in candidates)
                 else ECHO_ORIGIN
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
+                else TURN_ORIGIN
+                if any(TURN_ORIGIN in c.origins for c in candidates)
                 else SUBSET_ORIGIN
                 if any(SUBSET_ORIGIN in c.origins for c in candidates)
                 else AUDITION_ORIGIN

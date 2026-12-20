@@ -29,6 +29,7 @@ from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
+from .turn_export import ORIGIN as TURN_ORIGIN
 from .types import (
     _RenderedTrack,
     _SpeechCandidate,
@@ -160,6 +161,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "three voices checked in the original mixture and after removing one speaker"
                 )
+            elif TURN_ORIGIN in candidate.origins:
+                notes.append(
+                    "separated overlap verified against independent solo turns, two model outputs and isolated pairs"
+                )
             elif SUBSET_ORIGIN in candidate.origins:
                 notes.append(
                     "verified concurrent speakers against estimates of individual participants and their subsets"
@@ -238,21 +243,23 @@ class SpeechRenderingMixin(_DecomposerContext):
             if (
                 AUDITION_ORIGIN in candidate.origins
                 or SUBSET_ORIGIN in candidate.origins
+                or TURN_ORIGIN in candidate.origins
             ):
                 models.append("convtasnet-libri2mix-16k")
             if any(
                 o in candidate.origins
-                for o in (FOUR_ORIGIN, AUDITION_ORIGIN, SUBSET_ORIGIN)
+                for o in (FOUR_ORIGIN, AUDITION_ORIGIN, SUBSET_ORIGIN, TURN_ORIGIN)
             ):
                 models.extend(
                     (
                         "silero-vad",
                         "audio-tagger",
                         "pyannote-segmentation-3.0",
-                        "convtasnet-libri3mix-16k",
                         "sepformer-libri3mix",
                     )
                 )
+                if TURN_ORIGIN not in candidate.origins or len(candidates) == 3:
+                    models.append("convtasnet-libri3mix-16k")
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
             if (
@@ -293,6 +300,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                                 STEREO_ORIGIN,
                                 ECHO_ORIGIN,
                                 VARIABLE_MODEL_ID,
+                                TURN_ORIGIN,
                             )
                             or "voxlock" in item
                             or item.startswith(("sepformer:", "spleeter:"))
