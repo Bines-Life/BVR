@@ -6,6 +6,7 @@ from scipy.signal import istft, stft
 
 from ..audio import normalize_level
 from .music_first_activity import _fit_music_stems
+from .soundtrack_copy import supported_copy
 from .sung_evidence import correlation, scores
 
 
@@ -93,4 +94,9 @@ def remaining_words(engine, mix, voice, prior, cues, owner, lo, hi):
     delta = _shared_bins(target, fitted[0], prior)
     if norm(delta) < 0.12 * norm(left) or norm(left - delta) >= 0.96 * norm(left):
         return None
+    # The first subtraction is intentionally limited to the independent vocal
+    # estimate. Recover a remaining copy only where the original mix confirms it.
+    tail = supported_copy(target - delta, left - delta, actual - delta, prior, other)
+    if norm(left - delta - tail) < 0.97 * norm(left - delta):
+        delta += tail
     return delta

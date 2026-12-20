@@ -12,6 +12,7 @@ from .context import _DecomposerContext
 from .music_first_turns import _signal_residual_ratio
 from .soundtrack_discovery import find_missed_song
 from .soundtrack_gaps import recover_background_turns
+from .soundtrack_interjection import ORIGIN as INTERJECTION_ORIGIN
 from .soundtrack_partial import complete_partial_turns
 from .soundtrack_residual import calibrated, unsupported_turn
 from .soundtrack_roles import correct_roles
@@ -135,7 +136,10 @@ def repair_soundtrack(
     role_models = ["audio-tagger", "spleeter"]
     if any("voxlock:soundtrack_turn" in t.origins for t in kept):
         role_models.append("voxlock")
-    if any("soundtrack:paired_roles" in t.origins for t in kept):
+    if any(
+        {"soundtrack:paired_roles", INTERJECTION_ORIGIN}.intersection(t.origins)
+        for t in kept
+    ):
         role_models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
     if any(
         {"soundtrack:role_consensus", "soundtrack:verified_repeat"}.intersection(

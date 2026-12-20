@@ -27,6 +27,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .soundtrack_interjection import ORIGIN as INTERJECTION_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .turn_export import ORIGIN as TURN_ORIGIN
@@ -231,7 +232,9 @@ class SpeechRenderingMixin(_DecomposerContext):
                         "sepformer-libri3mix",
                     )
                 )
-            if "soundtrack:paired_roles" in candidate.origins:
+            if {"soundtrack:paired_roles", INTERJECTION_ORIGIN}.intersection(
+                candidate.origins
+            ):
                 models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
             if VARIABLE_MODEL_ID in candidate.origins:
                 models.extend((VARIABLE_MODEL_ID, "spleeter"))

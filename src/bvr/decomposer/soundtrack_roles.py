@@ -12,6 +12,7 @@ from ..timeline import merge_intervals
 from .audio_ops import _fade_regions
 from .soundtrack_consensus import consensus_turn
 from .soundtrack_cues import prompted_part, spoken_cues, voice_activity
+from .soundtrack_interjection import recover_interjection, transfer_interjection
 from .soundtrack_pair import competing_song, separate_roles
 from .soundtrack_repeat import remaining_words
 from .soundtrack_residual import restore_projection
@@ -99,6 +100,16 @@ def correct_roles(engine, state, mix, tracks, song):
                     idx, y, _, _ = extra
                     answer = (idx, y)
                     consensus = True
+            if answer is None and in_song and not active:
+                short = recover_interjection(
+                    engine, mix, state.vocals_scaled, cues, tracks, lo, hi
+                )
+                if short is not None:
+                    idx, part, spans = short
+                    out[idx], intervals = transfer_interjection(
+                        out[idx], song, part, lo, hi, spans, rate
+                    )
+                    edits.extend(intervals)
             if answer is None:
                 continue
             idx, y = answer
