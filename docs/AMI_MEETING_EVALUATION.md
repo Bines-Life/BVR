@@ -1,6 +1,6 @@
 # AMI 真实会议：人数、独白归属和重叠覆盖
 
-使用 [AMI Meeting Corpus 的公开 IHM 版本](https://huggingface.co/datasets/diarizers-community/ami/tree/8cdaae2eaf968f3b000b6eb1204ab9b8db006ed0)，录音与说话人时间标注来自 AMI Consortium（CC BY 4.0）。输入是头戴麦克风的**混合**声道。BVR 只收到混音；标注只用于选段与导出后的评分。仓库不分发录音。
+使用 [AMI Meeting Corpus 的公开 IHM 版本](https://huggingface.co/datasets/diarizers-community/ami/tree/8cdaae2eaf968f3b000b6eb1204ab9b8db006ed0)，录音与说话人时间标注来自 AMI Consortium（CC BY 4.0）。输入是头戴麦克风的**混合**声道。BVR 只收到混音；标注只用于选段与导出后的评分。仓库不分发录音。新版本的对照和个人麦克风评分见[真实会议分轨](MEETING_TURN_RECOVERY.md)。
 
 为 EN2002b、TS3003a、ES2004c 三场会议各固定四个互不相交的 8 秒片段：单人、两人轮流、两人有重叠、三人有重叠。按标注选择，要求每人至少 0.8 秒发言、0.4 秒独白，选择时没有参考 BVR 的输出。完整起点见 [评测脚本](../benchmarks/ami_meeting_trials.py)。这一小组偏向有独白锚点的片段，不代表整个 AMI，也不测试长录音的跨段身份保持。
 
