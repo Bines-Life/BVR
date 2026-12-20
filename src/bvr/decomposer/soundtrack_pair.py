@@ -43,6 +43,7 @@ def separate_roles(
     active: list[int],
     song_refs,
     tracks,
+    proposals=None,
 ):
     rate = engine.sample_rate
     x = full[lo:hi]
@@ -60,12 +61,16 @@ def separate_roles(
     ):
         return None
     pair = engine._pair_separator.separate(v)
+    if proposals is not None:
+        proposals["pair"] = pair
     if pair is None or len(pair) != 2:
         return None
     energy = np.linalg.norm(pair, axis=1)
     if energy.min() < 0.16 * np.linalg.norm(v) or abs(correlation(*pair)) > 0.40:
         return None
     alt = engine._wideband.separate(v)
+    if proposals is not None:
+        proposals["alternate"] = alt
     if alt is None:
         return None
     agreement = np.array([[correlation(lane, q) for q in alt] for lane in pair])

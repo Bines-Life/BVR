@@ -7,10 +7,13 @@ from math import ceil
 import numpy as np
 
 from ..audio import normalize_level
+from ..errors import BvrError
 from ..timeline import merge_intervals
 from .audio_ops import _fade_regions
-from .soundtrack_cues import prompted_part, spoken_cues
+from .soundtrack_consensus import consensus_turn
+from .soundtrack_cues import prompted_part, spoken_cues, voice_activity
 from .soundtrack_pair import competing_song, separate_roles
+from .soundtrack_repeat import remaining_words
 from .soundtrack_residual import restore_projection
 from .sung_evidence import correlation, scores
 
@@ -38,22 +41,6 @@ def _regions(song, tracks, length, rate):
                         if any(x <= mid < y for x, y, _ in t.clips)
                     ],
                 )
-
-
-def _activity(engine, z):
-    r = engine.sample_rate
-    pad = round(0.25 * r)
-    segments = engine._segmenter.segments(normalize_level(np.pad(z, (pad, pad))), r)
-    return merge_intervals(
-        [
-            (
-                max(0, (s.start_sample - pad) / r - 0.05),
-                min(len(z) / r, (s.end_sample - pad) / r + 0.05),
-            )
-            for s in segments
-            if s.end_sample > pad and s.start_sample < pad + len(z)
-        ]
-    )
 
 
 def correct_roles(engine, state, mix, tracks, song):
@@ -92,14 +79,26 @@ def correct_roles(engine, state, mix, tracks, song):
         ]
         if len(active) > 2 or (in_song and active):
             continue
-        pair = separate_roles(engine, mix, v, cues, lo, hi, active, song_refs, tracks)
+        proposals = {}
+        pair = separate_roles(
+            engine, mix, v, cues, lo, hi, active, song_refs, tracks, proposals
+        )
         has_singer = False
+        consensus = False
         if pair is not None:
             idx, y, singer, has_singer = pair
         else:
             if len(active) > 1:
                 continue
             answer = prompted_part(engine, x, v, cues, lo, hi)
+            if answer is None and in_song and not active:
+                extra = consensus_turn(
+                    engine, mix, v, lo, hi, cues, known_song=True, proposals=proposals
+                )
+                if extra is not None:
+                    idx, y, _, _ = extra
+                    answer = (idx, y)
+                    consensus = True
             if answer is None:
                 continue
             idx, y = answer
@@ -139,16 +138,23 @@ def correct_roles(engine, state, mix, tracks, song):
             sung.append((lo / rate, hi / rate))
             edits.append((lo / rate, hi / rate))
             continue
-        spans = _activity(engine, y)
+        spans = voice_activity(engine, y)
         if not spans:
             continue
         new = _fade_regions(y, rate, spans, fade_ms=engine.config.fade_ms)
-        if in_song and pair is None:
+        repeated = None
+        if in_song and pair is None and not consensus:
             # The prompted estimate can have the correct words at the wrong
             # level. Otherwise an attenuated copy remains audible in the song.
             delta = restore_projection(v, x, new, rate)
             if delta is not None:
                 new += delta
+            try:
+                repeated = remaining_words(engine, x, v, new, cues, idx, lo, hi)
+            except (BvrError, RuntimeError, ValueError, OSError):
+                pass  # Keep the initial, independently supported dialogue estimate.
+            if repeated is not None:
+                new += repeated
         old = tracks[idx].audio[sl]
         t = out[idx]
         clips = list(t.clips)
@@ -181,8 +187,15 @@ def correct_roles(engine, state, mix, tracks, song):
                 dict.fromkeys(
                     (
                         *t.origins,
-                        "voxlock:soundtrack_turn",
+                        "soundtrack:role_consensus"
+                        if consensus
+                        else "voxlock:soundtrack_turn",
                         *(("soundtrack:paired_roles",) if pair is not None else ()),
+                        *(
+                            ("soundtrack:verified_repeat",)
+                            if repeated is not None
+                            else ()
+                        ),
                     )
                 )
             ),

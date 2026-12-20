@@ -37,6 +37,9 @@ class ProjectMetadataMixin(_DecomposerContext):
             "max_speakers": cfg.max_speakers,
             "speaker_count_estimated": cfg.num_speakers == -1,
             "speakers_extracted": len(candidates),
+            "soundtrack_partial_turns": list(music_first.soundtrack_partial_turns)
+            if music_first
+            else [],
             "soundtrack_background_turns": list(music_first.soundtrack_background_turns)
             if music_first
             else [],

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from bvr.decomposer.soundtrack_pair import competing_song
+from bvr.decomposer.soundtrack_repeat import _shared_bins
 from bvr.decomposer.soundtrack_residual import restore_projection
 
 
@@ -34,3 +35,20 @@ def test_transferring_singer_preserves_a_short_word_on_the_same_guide():
     kept = guide - moved
     assert np.linalg.norm(kept - word) < 0.05 * np.linalg.norm(word)
     assert np.linalg.norm(moved - singer) < 0.05 * np.linalg.norm(singer)
+
+
+def test_second_pass_moves_repeated_speech_only_inside_existing_support():
+    r = 16000
+    t = np.arange(2 * r) / r
+    phrase = (
+        0.15 * np.sin(2 * np.pi * (440 * t + 31 * t * t)) * (t > 0.4) * (t < 1.4)
+    ).astype("float32")
+    sung = (0.09 * np.sin(2 * np.pi * 1170 * t)).astype("float32")
+    prior = 0.75 * phrase
+    remaining = 0.25 * phrase + sung
+    # The blind lane still leaks some singer. The independent residual contains both.
+    shift = _shared_bins(0.25 * phrase + 0.35 * sung, remaining, prior)
+    assert not np.any(shift[prior == 0])
+    assert np.linalg.norm(remaining - shift - sung) < 0.15 * np.linalg.norm(
+        0.25 * phrase
+    )

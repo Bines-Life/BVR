@@ -221,6 +221,16 @@ class SpeechRenderingMixin(_DecomposerContext):
                     else "region slice"
                 )
             models: list[str] = []
+            if {"soundtrack:role_consensus", "soundtrack:verified_repeat"}.intersection(
+                candidate.origins
+            ):
+                models.extend(
+                    (
+                        "convtasnet-libri2mix-16k",
+                        "convtasnet-libri3mix-16k",
+                        "sepformer-libri3mix",
+                    )
+                )
             if "soundtrack:paired_roles" in candidate.origins:
                 models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
             if VARIABLE_MODEL_ID in candidate.origins:

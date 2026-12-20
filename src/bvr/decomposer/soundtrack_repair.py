@@ -10,7 +10,9 @@ from .audio_ops import _fade_regions
 from .constants import _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
 from .context import _DecomposerContext
 from .music_first_turns import _signal_residual_ratio
+from .soundtrack_discovery import find_missed_song
 from .soundtrack_gaps import recover_background_turns
+from .soundtrack_partial import complete_partial_turns
 from .soundtrack_residual import calibrated, unsupported_turn
 from .soundtrack_roles import correct_roles
 from .types import _SpeechCandidate
@@ -66,16 +68,46 @@ def repair_soundtrack(
         song = old_song.copy()
         edits = []
         sung = []
+        song_confidence = state.vocal_music_confidence
         proj: list[tuple[float, float]] = []
         holes: list[tuple[float, float]] = []
+        partial: list[tuple[float, float]] = []
         if state.vocal_music_intervals:
             kept, song, edits, sung = correct_roles(engine, state, mix, kept, song)
+        elif state.route == "overlap_separation":
+            kept, song, edits, sung, song_confidence = find_missed_song(
+                engine, state, mix, kept, song
+            )
+            keep = [
+                i
+                for i, t in enumerate(kept)
+                if "soundtrack:only_singer" not in t.origins
+            ]
+            dropped += len(kept) - len(keep)
+            retained = [retained[i] for i in keep]
+            kept = [kept[i] for i in keep]
         if state.route == "overlap_separation" and state.unresolved_overlap:
-            kept, holes = recover_background_turns(engine, state, kept, mix)
+            revised = (
+                replace(
+                    state,
+                    vocal_music_intervals=tuple(
+                        merge_intervals([*state.vocal_music_intervals, *sung])
+                    ),
+                )
+                if sung
+                else state
+            )
+            kept, holes, diar = recover_background_turns(engine, revised, kept, mix)
             # A large residual can be music or sound effects. Recalibrate
             # existing speakers only after verifying actual missing dialogue.
             if holes:
-                kept, proj = calibrated(engine, state, mix, kept)
+                kept, proj = calibrated(engine, revised, mix, kept)
+                try:
+                    kept, partial = complete_partial_turns(
+                        engine, revised, mix, kept, diar, song
+                    )
+                except (BvrError, RuntimeError, ValueError, OSError):
+                    pass  # The verified whole turns are still valid.
     except (BvrError, RuntimeError, ValueError, OSError):
         return tracks, residual
     if not (dropped or edits or proj or holes):
@@ -105,16 +137,31 @@ def repair_soundtrack(
         role_models.append("voxlock")
     if any("soundtrack:paired_roles" in t.origins for t in kept):
         role_models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
+    if any(
+        {"soundtrack:role_consensus", "soundtrack:verified_repeat"}.intersection(
+            t.origins
+        )
+        for t in kept
+    ):
+        role_models.extend(
+            (
+                "convtasnet-libri2mix-16k",
+                "convtasnet-libri3mix-16k",
+                "sepformer-libri3mix",
+            )
+        )
     engine._music_first_state = replace(
         state,
-        soundtrack_role_models=tuple(role_models) if edits else (),
+        soundtrack_role_models=tuple(dict.fromkeys(role_models)) if edits else (),
         singing_rendered=song,
+        vocal_music_confidence=song_confidence,
         vocal_music_intervals=tuple(
             merge_intervals([*state.vocal_music_intervals, *sung])
         ),
         soundtrack_turn_intervals=tuple(edits),
         soundtrack_projection_intervals=tuple(proj),
         soundtrack_background_turns=tuple(holes),
+        soundtrack_partial_turns=tuple(partial),
         overlap_residual_ratio=ratio,
         unresolved_overlap=unresolved,
         soundtrack_rejected_turns=dropped,

@@ -6,6 +6,7 @@ import numpy as np
 from scipy.signal import istft, stft
 
 from ..audio import normalize_level
+from ..timeline import merge_intervals
 from .context import _DecomposerContext
 from .sung_evidence import correlation, scores
 from .types import _SpeechCandidate
@@ -116,3 +117,19 @@ def prompted_part(
     ):
         return None
     return cue.owner, y
+
+
+def voice_activity(engine, z):
+    r = engine.sample_rate
+    pad = round(0.25 * r)
+    segments = engine._segmenter.segments(normalize_level(np.pad(z, (pad, pad))), r)
+    return merge_intervals(
+        [
+            (
+                max(0, (s.start_sample - pad) / r - 0.05),
+                min(len(z) / r, (s.end_sample - pad) / r + 0.05),
+            )
+            for s in segments
+            if s.end_sample > pad and s.start_sample < pad + len(z)
+        ]
+    )

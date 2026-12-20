@@ -59,9 +59,9 @@ SOURCES = (
 )
 
 
-def check_sources(root, fetch):
+def check_sources(root, fetch, sources=SOURCES):
     root.mkdir(parents=True, exist_ok=True)
-    for row, name, digest in SOURCES:
+    for row, name, digest in sources:
         path = root / (name + ".wav")
         if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
             continue

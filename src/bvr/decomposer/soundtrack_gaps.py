@@ -23,7 +23,7 @@ def recover_background_turns(
 ):
     r = engine.sample_rate
     if engine._diarizer is None:
-        return tracks, []
+        return tracks, [], ((), ())
     holes = []
     for s, e in state.speech_intervals:
         if (
@@ -51,7 +51,7 @@ def recover_background_turns(
             continue
         holes.append((s, e))
     if not holes:
-        return tracks, []
+        return tracks, [], ((), ())
 
     def diar(x):
         diarized = engine._diarizer.process(normalize_level(x), r)
@@ -127,4 +127,4 @@ def recover_background_turns(
             ),
         )
         spans.append((s, e))
-    return out, spans
+    return out, spans, (dry, original)

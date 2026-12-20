@@ -10,6 +10,7 @@ from urllib.request import urlopen
 
 import numpy as np
 import soundfile as sf
+from mandarin_extra_pairs import EXTRA_PAIRS, EXTRA_SOURCES
 from mandarin_fragments import check_sources
 
 RATE = 16000
@@ -67,10 +68,14 @@ def _utterance(path):
     return x[max(0, ix[0] - 480) : ix[-1] + 481]
 
 
-def fixtures(root: Path, *, fetch=False):
+def fixtures(root: Path, *, fetch=False, extra_pairs=False, song_controls=False):
     check_sources(root / "aishell", fetch)
+    if extra_pairs:
+        check_sources(root / "aishell", fetch, EXTRA_SOURCES)
     rms = lambda x: np.sqrt(np.mean(x * x))
-    for case, utterance, preceding, singer, digest in PAIRS:
+    for case, utterance, preceding, singer, digest in PAIRS + (
+        EXTRA_PAIRS if extra_pairs else ()
+    ):
         path = root / (singer + ".wav")
         if not path.exists() and fetch:
             with urlopen(MIR + path.name, timeout=30) as res:
@@ -124,6 +129,11 @@ def fixtures(root: Path, *, fetch=False):
                     target * 0.72 / rms(b[ix])
                 )
             yield f"{case}-{role}{db}", refs, start, ix
+            if song_controls and role == "both" and db == 0:
+                # The preceding reader provides a valid prompt but never speaks over the song.
+                control = refs.copy()
+                control[0, start:] = 0
+                yield f"{case}-song-after-dialogue", control, start, ix
 
 
 def score(project: Path, refs: np.ndarray, start: int, indices: np.ndarray):
@@ -167,6 +177,16 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--models-dir", type=Path, required=True)
     p.add_argument("--fetch", action="store_true")
+    p.add_argument(
+        "--song-controls",
+        action="store_true",
+        help="keep the preceding reader but omit all dialogue over the song",
+    )
+    p.add_argument(
+        "--extra-pairs",
+        action="store_true",
+        help="also score two additional disjoint readers and singers",
+    )
     args = p.parse_args()
     if args.output.exists() and any(args.output.iterdir()):
         p.error("use a new output directory")
@@ -176,7 +196,12 @@ def main():
         models_dir=args.models_dir,
     )
     rows = {}
-    for name, refs, start, ix in fixtures(args.sources, fetch=args.fetch):
+    for name, refs, start, ix in fixtures(
+        args.sources,
+        fetch=args.fetch,
+        extra_pairs=args.extra_pairs,
+        song_controls=args.song_controls,
+    ):
         dest = args.output / name
         e.decompose((refs.sum(0), RATE), dest)
         rows[name] = score(dest, refs, start, ix)
