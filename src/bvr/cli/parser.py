@@ -54,6 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",
     )
+    download.add_argument(
+        "--cinematic-vocals", action="store_true", help="另行下载影视歌声复核模型"
+    )
     download.add_argument("--json", action="store_true")
     download.set_defaults(func=_cmd_models)
 
@@ -67,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
         "decompose", help="把混合音频分解为带标签、时间对齐的多轨工程"
     )
     decompose.add_argument("audio")
+    decompose.add_argument(
+        "--cinematic-vocals",
+        action="store_true",
+        help="复核配乐中被对白盖住的歌声（需可选模型）",
+    )
     decompose.add_argument("--out", required=True, help="输出项目目录")
     decompose.add_argument(
         "--gallery", metavar="DB", help="可选声纹库，用于给已注册说话人命名"

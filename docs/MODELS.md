@@ -1,6 +1,6 @@
 # 外部模型
 
-BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方发布地址下载，并在落盘前校验大小和 SHA-256。
+BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的发布地址下载，并在落盘前校验大小和 SHA-256。
 
 | 组件 | 用途 | 上游 | 许可 |
 | --- | --- | --- | --- |
@@ -16,6 +16,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | `convtasnet_libri2mix_16k/pytorch_model.bin` | 短对白中逐对核对不同人的前后两段语音（Libri2Mix 16 kHz） | [Joris Cosentino / Asteroid 模型卡](https://huggingface.co/JorisCos/ConvTasNet_Libri2Mix_sepclean_16k/blob/e1ef95ab7a037950f3a606b9a56760cf94701d3d/README.md) | CC BY-SA；上游元数据标注 4.0，正文许可声明指向 3.0 |
 | `convtasnet_libri3mix_16k/pytorch_model.bin` | 短对白高频归属的独立复核（Libri3Mix 16 kHz） | [Joris Cosentino / Asteroid](https://huggingface.co/JorisCos/ConvTasNet_Libri3Mix_sepclean_16k) | CC BY-SA 4.0 |
 | `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
+| BandIt v2 双输出权重（可选） | 复核影视配乐中的歌声 | [原始多语言 DnR 模型](https://zenodo.org/records/12701995)、[固定版本的 FP16 转换](https://huggingface.co/ph99/bandit-v2-fp16/tree/3abc5166ca729575cb7804af5c7c28d7588ee66f) | CC BY-SA 4.0 |
 
 ## 固定校验值
 
@@ -43,6 +44,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从固定的官方�
 | pyannote 分段模型压缩包（下载后解包并删除） | 6,958,444 | `24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488` |
 | VoxLock int8 压缩包（下载后解包并删除） | 72,508,647 | `bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b` |
 | Spleeter int8 压缩包（下载后解包并删除） | 48,623,481 | `c5dc8edfa08cc9a6d82670fcca15cfe671e446385e1a28c9da8c1816d238ea17` |
+| bandit_v2/bandit-v2-fp16.bin（可选） | 57,244,688 | d7e2e4c71ba09219d7258e384965036001d9f0a8be5ea47b2916c242f1b81063 |
 
 如果上游替换了同名 release 文件，固定 SHA 校验会失败，而不会静默加载变化后的权重。此时需要显式审查新文件、更新清单和模型 ID，并使用新声纹库重新注册。
 
@@ -58,3 +60,16 @@ AudioSet 标签输出是公开数据集的类别概率，不等同于声纹身�
 
 模型不是自动语言检测器：调用方需按已知语言选择，或在目标数据上实测后固定配置。不同模型及嵌入配方使用不同 SQLite gallery 指纹，切换模型时应使用对应声纹库重新注册。WeSpeaker 英文模型目前只用于声纹验证、辨认和已注册说话人映射，不用于日志聚类；日志聚类继续使用 CAM++ 或 ERes2Net-Base。
 
+
+## 影视歌声复核（可选）
+
+这一步用于人数未知、已分出至少两条对白、检测到配乐、却没有导出歌声轨的重叠分离项目。先安装 `bvr[sepformer]`，再运行：
+
+```sh
+bvr models download --cinematic-vocals
+bvr decompose video.mp4 --out result --offline --cinematic-vocals
+```
+
+两个选项都不是默认值。Python 调用可设置 `DecompositionConfig(cinematic_vocals=True)`。模型只使用 PyTorch CPU 算子，不依赖系统音频框架或 GPU。它先取影视音乐，再从中取人声，同时交换分离顺序作为复核。两次估计共享模型，不能当作独立真值。它不会用影视模型的对白输出替换说话人轨。
+
+原始权重作者为 Karn Watcharasupat、Chih-Wei Wu、Iroro Orife（[多语言 DnR 发行](https://zenodo.org/records/12701995)）。使用 [MarginGloss 的非官方转换](https://huggingface.co/ph99/bandit-v2-fp16/blob/3abc5166ca729575cb7804af5c7c28d7588ee66f/README.md)：保留对白和音乐两个输出，矩阵转为 FP16。原权重及转换遵循 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)；BVR 校验文件后在内存中解包，不随代码分发权重。

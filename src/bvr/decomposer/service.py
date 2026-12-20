@@ -122,8 +122,12 @@ class Decomposer(
             and find_spec("torch") is not None
             and find_spec("speechbrain") is not None
         )
+        if cfg.cinematic_vocals and find_spec("torch") is None:
+            raise ModelError("影视歌声复核需要 PyTorch，请安装 bvr[sepformer]")
+        self._cinematic = None
         self.models: ModelPaths = ensure_models(
             self._models_dir,
+            include_cinematic=cfg.cinematic_vocals,
             include_denoiser=False,
             include_semantic=cfg.enable_event_tracks,
             include_diarization=cfg.enable_diarization,

@@ -46,6 +46,16 @@ class ProjectMetadataMixin(_DecomposerContext):
             "soundtrack_faint_turns": list(music_first.soundtrack_faint_turns)
             if music_first
             else [],
+            "soundtrack_singing_from_background": list(
+                music_first.soundtrack_singing_from_background
+            )
+            if music_first
+            else [],
+            "soundtrack_singing_from_speech": list(
+                music_first.soundtrack_singing_from_speech
+            )
+            if music_first
+            else [],
             "soundtrack_sung_tails": list(music_first.soundtrack_sung_tails)
             if music_first
             else [],
@@ -161,6 +171,7 @@ class ProjectMetadataMixin(_DecomposerContext):
             ),
             "continuous_sepformer_stems": cfg.continuous_sepformer_stems,
             "refine_crowded_speech": cfg.refine_crowded_speech,
+            "cinematic_vocals": cfg.cinematic_vocals,
             "background_separated": any(
                 track.kind is TrackKind.BACKGROUND for track in tracks
             ),

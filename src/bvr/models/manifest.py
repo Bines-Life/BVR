@@ -280,7 +280,17 @@ SPLEETER_ARCHIVE = ArchiveAsset(
     ),
 )
 
+CINEMATIC_MODEL = ModelAsset(
+    key="bandit-v2-multilingual",
+    filename="bandit_v2/bandit-v2-fp16.bin",
+    url="https://huggingface.co/ph99/bandit-v2-fp16/resolve/3abc5166ca729575cb7804af5c7c28d7588ee66f/bandit-v2-fp16.bin",
+    size=57_244_688,
+    sha256="d7e2e4c71ba09219d7258e384965036001d9f0a8be5ea47b2916c242f1b81063",
+    license="CC-BY-SA-4.0",
+)
+
 MODEL_ASSETS = (
+    CINEMATIC_MODEL,
     CAMPPUS_MODEL,
     ERES2NET_BASE_MODEL,
     WESPEAKER_EN_R34_LM_MODEL,
@@ -319,6 +329,7 @@ class ModelPaths:
     sepformer_libri3mix: Path | None = None
     convtasnet_libri3mix_16k: Path | None = None
     convtasnet_libri2mix_16k: Path | None = None
+    cinematic: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:

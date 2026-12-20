@@ -38,6 +38,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
         include_target_extraction=not args.voiceprint_only,
         include_blind_separation=not args.voiceprint_only,
         include_wideband=not args.voiceprint_only,
+        include_cinematic=args.cinematic_vocals,
         include_music_separation=not args.voiceprint_only,
         include_eres2net=True,
         include_wespeaker_en=True,

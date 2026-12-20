@@ -7,6 +7,7 @@ import numpy as np
 from ..errors import BvrError
 from ..timeline import merge_intervals
 from .audio_ops import _fade_regions
+from .cinematic_singer import recover_cinematic_singer
 from .constants import _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
 from .context import _DecomposerContext
 from .music_first_turns import _signal_residual_ratio
@@ -18,6 +19,7 @@ from .soundtrack_provenance import transfer_models
 from .soundtrack_residual import calibrated, unsupported_turn
 from .soundtrack_returned_copy import restore_residual_copy
 from .soundtrack_roles import correct_roles
+from .soundtrack_sung_component import remove_sung_components
 from .soundtrack_tail import return_sung_tails
 from .soundtrack_words import recover_returning_words
 from .types import _SpeechCandidate
@@ -77,6 +79,7 @@ def repair_soundtrack(
         faint = []
         words = []
         copies = []
+        components = []
         song_confidence = state.vocal_music_confidence
         proj: list[tuple[float, float]] = []
         holes: list[tuple[float, float]] = []
@@ -158,7 +161,23 @@ def repair_soundtrack(
             edits.extend(words)
         except (BvrError, RuntimeError, ValueError, OSError):
             pass
-    if not (changed or copies or words):
+        try:
+            kept, song, components = remove_sung_components(engine, state, kept, song)
+            edits.extend(components)
+            sung.extend(components)
+        except (BvrError, RuntimeError, ValueError, OSError):
+            pass
+    cinematic = []
+    if cfg.cinematic_vocals and not (state.vocal_music_intervals or sung):
+        try:
+            kept, background, song, cinematic, song_confidence = (
+                recover_cinematic_singer(engine, state, mix, kept, background, song)
+            )
+            edits.extend(cinematic)
+            sung.extend(cinematic)
+        except (BvrError, RuntimeError, ValueError, OSError):
+            pass
+    if not (changed or copies or words or components or cinematic):
         return tracks, residual
     ratio = state.overlap_residual_ratio
     unresolved = state.unresolved_overlap
@@ -188,6 +207,10 @@ def repair_soundtrack(
         soundtrack_partial_turns=tuple(partial),
         soundtrack_faint_turns=tuple(faint),
         soundtrack_sung_tails=tuple(tails),
+        soundtrack_singing_from_speech=tuple(
+            merge_intervals([*components, *cinematic])
+        ),
+        soundtrack_singing_from_background=tuple(cinematic),
         soundtrack_returned_words=tuple(words),
         soundtrack_residual_copies=tuple(copies),
         overlap_residual_ratio=ratio,

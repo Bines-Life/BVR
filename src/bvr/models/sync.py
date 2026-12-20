@@ -10,6 +10,7 @@ from .manifest import (
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
     CAMPPUS_MODEL,
+    CINEMATIC_MODEL,
     CONVTASNET_LIBRI2MIX,
     CONVTASNET_LIBRI3MIX,
     ERES2NET_BASE_MODEL,
@@ -50,6 +51,7 @@ def ensure_models(
     include_target_extraction: bool = False,
     include_blind_separation: bool = False,
     include_wideband: bool = False,
+    include_cinematic: bool = False,
     include_music_separation: bool = False,
     include_eres2net: bool = False,
     include_wespeaker_en: bool = False,
@@ -76,6 +78,8 @@ def ensure_models(
                 SEPFORMER_MASKNET,
             )
         )
+    if include_cinematic:
+        required.append(CINEMATIC_MODEL)
     if include_wideband:
         required.extend((CONVTASNET_LIBRI3MIX, CONVTASNET_LIBRI2MIX))
     if include_denoiser:
@@ -86,12 +90,15 @@ def ensure_models(
             if _matches(path, asset):
                 continue
             if not download:
+                command = "bvr models download" + (
+                    " --cinematic-vocals" if asset == CINEMATIC_MODEL else ""
+                )
                 if path.exists():
                     raise ModelChecksumError(
-                        f"模型 {asset.key} 校验失败（{path}）；请重新运行 `bvr models download`"
+                        f"模型 {asset.key} 校验失败（{path}）；请重新运行 `{command}`"
                     )
                 raise ModelUnavailableError(
-                    f"缺少模型 {asset.key}（{path}）；请运行 `bvr models download`"
+                    f"缺少模型 {asset.key}（{path}）；请运行 `{command}`"
                 )
             _download_asset(asset, root)
         if include_semantic:
@@ -124,6 +131,7 @@ def ensure_models(
             )
 
     return ModelPaths(
+        cinematic=(root / CINEMATIC_MODEL.filename) if include_cinematic else None,
         convtasnet_libri2mix_16k=(root / CONVTASNET_LIBRI2MIX.filename)
         if include_wideband
         else None,

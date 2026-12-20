@@ -3,6 +3,7 @@
 from .soundtrack_faint import ORIGIN as FAINT
 from .soundtrack_interjection import ORIGIN as INTERJECTION
 from .soundtrack_returned_copy import ORIGIN as COPY
+from .soundtrack_sung_component import ORIGIN as COMPONENT
 from .soundtrack_words import ORIGIN as WORD
 
 
@@ -11,6 +12,7 @@ def transfer_models(origins, config):
     models = []
     if origins.intersection(
         {
+            COMPONENT,
             WORD,
             COPY,
             INTERJECTION,
@@ -25,6 +27,17 @@ def transfer_models(origins, config):
         {"soundtrack:verified_repeat", "soundtrack:role_consensus"}
     ):
         models.append("sepformer-libri3mix")
+    if "soundtrack:cinematic_singer" in origins:
+        models.extend(
+            (
+                "bandit-v2-multilingual",
+                "spleeter",
+                "audio-tagger",
+                config.voiceprint_model,
+            )
+        )
+    if COMPONENT in origins:
+        models.extend(("audio-tagger", config.voiceprint_model))
     if origins.intersection({WORD, COPY}):
         models.extend(
             (
