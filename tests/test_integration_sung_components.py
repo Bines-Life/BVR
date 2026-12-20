@@ -110,6 +110,9 @@ def test_real_cinematic_transfer_preserves_all_the_other_audio():
         "speech.speaker_01",
         "speech.speaker_02",
     ]
+    assert {
+        t["track_id"] for t in tl["tracks"] if "bandit-v2-multilingual" in t["models"]
+    } == {"speech.speaker_02", "background", "music.vocals"}
     assert not (old / "tracks/music.vocals.wav").exists()
     assert (
         tl["metadata"]["soundtrack_singing_from_background"]

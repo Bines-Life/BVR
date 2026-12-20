@@ -195,6 +195,11 @@ def repair_soundtrack(
     role_models = ["audio-tagger", "spleeter", *transfer_models(origins, cfg)]
     engine._music_first_state = replace(
         state,
+        background_models=(
+            tuple(dict.fromkeys((*state.background_models, *role_models)))
+            if cinematic
+            else state.background_models
+        ),
         soundtrack_role_models=tuple(dict.fromkeys(role_models)) if edits else (),
         singing_rendered=song,
         vocal_music_confidence=song_confidence,
