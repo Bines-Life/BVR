@@ -62,6 +62,8 @@ def transfer_models(origins, config):
         )
     elif FAINT in origins:
         models.extend(("pyannote-segmentation-3.0", "audio-tagger"))
-    if origins.intersection({WORD, "voxlock:soundtrack_turn"}):
+    if INTERJECTION in origins:
+        models.append(config.voiceprint_model)
+    if origins.intersection({WORD, INTERJECTION, "voxlock:soundtrack_turn"}):
         models.append("voxlock")
     return list(dict.fromkeys(models))

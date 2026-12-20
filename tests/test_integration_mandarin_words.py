@@ -135,7 +135,12 @@ def test_a_different_preceding_reader_does_not_acquire_the_word(tmp_path, monkey
     from mandarin_soundtracks import RATE
     from mandarin_word_returns import per_speaker, with_different_reader
 
-    selected = {"research-stranger-hold-c", "innovate-stranger-dev-b"}
+    selected = {
+        "research-stranger-dev-a",
+        "research-stranger-hold-c",
+        "research-stranger-hold-d",
+        "innovate-stranger-dev-b",
+    }
     for name, refs, start, ix in with_different_reader(
         word_cases(sources), Path(others) / "aishell"
     ):
@@ -150,3 +155,25 @@ def test_a_different_preceding_reader_does_not_acquire_the_word(tmp_path, monkey
         # may quite correctly export a separate track for the newcomer.
         assert reader["cue_gain"] > 0.7 and abs(reader["word_gain"]) < 0.03
     assert not selected
+
+
+@pytest.mark.integration
+def test_brief_word_over_song_cannot_inherit_an_unrelated_reader(tmp_path, monkeypatch):
+    # A separator can isolate the word cleanly yet still assign it to the reader
+    # from the introduction. Exercise both routes on the same word and singer.
+    held = os.environ.get("BVR_MANDARIN_BRIEF_READERS")
+    words = os.environ.get("BVR_MANDARIN_HELD_WORDS")
+    if not held or not words:
+        pytest.skip("requires reserved Mandarin words and separate preceding readers")
+    _, engine = _inputs(monkeypatch, "BVR_MANDARIN_HELD_WORDS")
+    from mandarin_word_returns import held_out, per_speaker, with_held_out_reader
+
+    selected = [row for row in held_out(Path(words)) if row[0] == "accelerate"]
+    seen = 0
+    for name, refs, start, ix in with_held_out_reader(selected, Path(held)):
+        dest = tmp_path / name
+        engine.decompose((refs.sum(0), 16000), dest)
+        row = max(per_speaker(dest, refs, start, ix), key=lambda s: s["cue_gain"])
+        assert row["cue_gain"] > 0.7 and abs(row["word_gain"]) < 0.03
+        seen += 1
+    assert seen == 2

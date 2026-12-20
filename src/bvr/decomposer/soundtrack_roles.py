@@ -10,6 +10,7 @@ from ..audio import normalize_level
 from ..errors import BvrError
 from ..timeline import merge_intervals
 from .audio_ops import _fade_regions
+from .interjection_identity import keep_reader_bursts
 from .soundtrack_consensus import consensus_turn
 from .soundtrack_cues import prompted_part, spoken_cues, voice_activity
 from .soundtrack_interjection import recover_interjection, transfer_interjection
@@ -185,6 +186,14 @@ def correct_roles(engine, state, mix, tracks, song):
             sung.append((lo / rate, hi / rate))
         else:
             if in_song:
+                refs = [
+                    t.audio[c.lo : min(c.hi, c.lo + 5 * rate)]
+                    for c in cues
+                    if c.owner == idx and (c.hi <= lo or c.lo >= hi)
+                ]
+                spans = keep_reader_bursts(engine, new, spans, refs)
+                if not spans:
+                    continue
                 song[sl] -= new
             clips.extend(((lo / rate + s, lo / rate + e, 0.85) for s, e in spans))
             clips.sort()

@@ -8,6 +8,7 @@ from scipy.ndimage import maximum_filter1d
 from ..errors import BvrError
 from .audio_ops import _fade_regions
 from .context import _DecomposerContext
+from .interjection_identity import keep_reader_bursts
 from .soundtrack_cues import Cue
 from .sung_evidence import correlation
 from .types import _SpeechCandidate
@@ -137,7 +138,9 @@ def recover_interjection(
     spans = _bursts(y, mix[lo:hi], r)
     if not spans:
         return None
-    return c.owner, _fade_regions(y, r, spans, fade_ms=engine.config.fade_ms), spans
+    part = _fade_regions(y, r, spans, fade_ms=engine.config.fade_ms)
+    kept = keep_reader_bursts(engine, part, spans, [cue])
+    return (c.owner, part, kept) if kept else None
 
 
 def transfer_interjection(track, song, part, lo, hi, spans, rate):

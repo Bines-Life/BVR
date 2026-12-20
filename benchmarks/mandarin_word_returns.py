@@ -60,11 +60,27 @@ def held_out(root: Path, fetch=False):
 
 def with_different_reader(cases, readers_dir: Path):
     check_sources(readers_dir, False)
+    return _replace_reader(
+        cases, readers_dir, [(case, reader) for case, _, reader, _, _ in PAIRS]
+    )
+
+
+def with_held_out_reader(cases, readers_dir: Path, fetch=False):
+    from mandarin_sung_roles import READERS
+
+    enrolled = READERS[1::2]
+    check_sources(readers_dir, fetch, enrolled)
+    return _replace_reader(
+        cases, readers_dir, [(reader, reader) for _, reader, _ in enrolled]
+    )
+
+
+def _replace_reader(cases, readers_dir, readers):
     for name, refs, start, indices in cases:
         if name.endswith("-control"):
             continue
         length = np.flatnonzero(refs[0, :start])[-1] + 1
-        for case, _, reader, _, _ in PAIRS:
+        for case, reader in readers:
             q = np.zeros(length, np.float32)
             other = _utterance(readers_dir / (reader + ".wav"))
             q[: min(length, len(other))] = other[:length]
@@ -124,21 +140,29 @@ def main():
     )
     p.add_argument("output", type=Path)
     p.add_argument("--models-dir", type=Path, required=True)
+    p.add_argument(
+        "--holdout-readers", type=Path, help="另取两位普通话读者替换四个词的前文"
+    )
+    p.add_argument("--threads", type=int, default=2)
     p.add_argument("--fetch", action="store_true")
     args = p.parse_args()
     if args.output.exists() and any(args.output.iterdir()):
         p.error("use a new output directory")
     check_sources(args.other_readers, args.fetch)
     engine = Decomposer(
-        DecompositionConfig(auto_download=False, num_threads=2),
+        DecompositionConfig(auto_download=False, num_threads=args.threads),
         models_dir=args.models_dir,
     )
     cases = list(word_cases(args.word_sources, args.fetch))
+    extra = list(held_out(args.word_sources, args.fetch))
     rows = {}
     for name, refs, start, ix in chain(
         cases,
-        held_out(args.word_sources, args.fetch),
+        extra,
         with_different_reader(cases, args.other_readers),
+        with_held_out_reader([*cases, *extra], args.holdout_readers, args.fetch)
+        if args.holdout_readers
+        else (),
     ):
         dest = args.output / name
         engine.decompose((refs.sum(0), RATE), dest)

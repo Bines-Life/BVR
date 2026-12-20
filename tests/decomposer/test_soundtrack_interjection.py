@@ -7,6 +7,30 @@ import numpy as np
 from bvr.decomposer.soundtrack_interjection import _bursts, _proposal, _view
 
 
+def test_rejecting_one_burst_keeps_another_and_conserves_the_song(monkeypatch):
+    from bvr.decomposer import interjection_identity as identity
+    from bvr.decomposer.soundtrack_interjection import transfer_interjection
+    from bvr.decomposer.types import _SpeechCandidate
+
+    sr = 1000
+    engine = SimpleNamespace(sample_rate=sr)
+    word = np.zeros(sr, np.float32)
+    word[100:300], word[600:800] = 0.25, -0.125
+    # Both references rule out the first burst; the second reference recognizes
+    # the second burst. Neither the rejected clip nor its audio may reach speech.
+    monkeypatch.setattr(
+        identity, "distinct_from_reader", lambda _, y, q: y[0] > 0 or q == 1
+    )
+    spans = identity.keep_reader_bursts(engine, word, [(0.1, 0.3), (0.6, 0.8)], [1, 2])
+    silence = np.zeros(3 * sr, np.float32)
+    track = _SpeechCandidate(silence, (), np.zeros(0), 0.8, ())
+    song = np.full_like(silence, 0.5)
+    new, moved = transfer_interjection(track, song, word, sr, 2 * sr, spans, sr)
+    assert moved == [(1.6, 1.8)] and not np.any(new.audio[:1600])
+    np.testing.assert_array_equal(new.audio[1600:1800], -0.125)
+    np.testing.assert_array_equal(song + new.audio, 0.5)
+
+
 def test_reference_cannot_leak_into_a_silent_center():
     rng = np.random.default_rng(21)
     rate, flank, width = 16000, 16800, 14400
