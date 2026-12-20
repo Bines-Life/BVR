@@ -120,6 +120,10 @@ def test_full_recording_requires_one_supporting_registration(engine):
     engine.gallery.set_threshold("alice", result.threshold)
     assert engine.identify(query).speaker_id == "alice"
 
+    same_recording = (tone(1, 0, 4), 16000)
+    engine.enroll("alice", [same_recording, same_recording], replace=True)
+    assert engine.identify(query).speaker_id == "alice"
+
 
 def test_inconsistent_recording_retains_confident_region_evidence(engine):
     query = two_turns(tone(1, 0), tone(0, 1))

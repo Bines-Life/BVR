@@ -119,10 +119,13 @@ class GallerySearchSnapshot:
         samples = [v for name, v in self.enrollments if name == owner]
         if len(samples) < 2:
             return True
-        genuine = mean_cosines_to_others(samples)
+        # Repeating the same registration adds no same-speaker observation.
+        templates = np.unique(np.stack(samples), axis=0)
+        if len(templates) < 2:
+            return True
+        genuine = mean_cosines_to_others(list(templates))
         rivals = [v for row, v in self.profiles if row["id"] != owner]
         # Each other identity contributes once, independent of its sample count.
-        templates = np.stack(samples)
         background = templates @ np.mean(rivals, axis=0, dtype=np.float64)
         if np.any(genuine <= background):
             return True
