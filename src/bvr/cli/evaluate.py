@@ -15,7 +15,7 @@ from ..audio import load_audio, normalize_level
 from ..config import EngineConfig
 from ..decomposer import Decomposer, DecompositionConfig
 from ..engine import VoiceprintEngine
-from ..errors import EnrollmentError
+from ..errors import EnrollmentError, ModelUnavailableError
 from ..evaluation import (
     apply_room_response,
     diarization_metrics,
@@ -30,9 +30,32 @@ from ..evaluation import (
     timeline_to_turns,
 )
 from ..evaluation.stems import evaluate_project_stems
+from ..evaluation.wsj0mix import export_wsj0mix
 from ..timeline import TrackKind
 from ..types import AnalysisStatus
 from .common import _emit, _write_json
+
+
+def _cmd_evaluate_wsj0mix(args: argparse.Namespace) -> int:
+    try:
+        import torch
+    except ImportError as exc:
+        raise ModelUnavailableError("WSJ0-Mix 需要安装 bvr[sepformer]") from exc
+    previous_threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(1)
+        project = export_wsj0mix(
+            Path(args.mixture),
+            Path(args.output),
+            sources=args.sources,
+            checkpoint=Path(args.checkpoint) if args.checkpoint else None,
+        )
+    finally:
+        torch.set_num_threads(previous_threads)
+    print(
+        f"已导出 {args.sources} 路匿名人声，模型 {project.models[0]}，工程目录 {args.output}"
+    )
+    return 0
 
 
 def _cmd_evaluate_stems(args: argparse.Namespace) -> int:

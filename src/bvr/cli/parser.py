@@ -15,6 +15,7 @@ from .evaluate import (
     _cmd_evaluate_separation,
     _cmd_evaluate_speaker,
     _cmd_evaluate_stems,
+    _cmd_evaluate_wsj0mix,
 )
 from .models import _cmd_analyze, _cmd_models
 from .profiles import _cmd_profiles
@@ -183,6 +184,18 @@ def build_parser() -> argparse.ArgumentParser:
     stems.add_argument("--references", required=True, nargs="+", metavar="AUDIO")
     stems.add_argument("--out", metavar="JSON")
     stems.set_defaults(func=_cmd_evaluate_stems)
+    wsj = evaluate_sub.add_parser(
+        "wsj0mix", help="用固定人数的 WSJ0-Mix 基准模型导出匿名分轨"
+    )
+    wsj.add_argument("mixture", help="输入混音")
+    wsj.add_argument("output", help="输出工程目录")
+    wsj.add_argument(
+        "--sources", choices=(2, 3), type=int, required=True, help="已知说话人数"
+    )
+    wsj.add_argument(
+        "--checkpoint", metavar="DIR", help="从本地目录加载固定版本的检查点"
+    )
+    wsj.set_defaults(func=_cmd_evaluate_wsj0mix)
     separation = evaluate_sub.add_parser(
         "separation", help="评估带干净参考轨的 Libri2Mix 风格分离清单"
     )

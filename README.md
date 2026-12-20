@@ -161,12 +161,16 @@ uv pip install -e '.[eval]'
 ```bash
 bvr evaluate separation --librimix-root /data/LibriMix --subset test --mode min --limit 100
 bvr evaluate separation --manifest cases.jsonl --out separation.json
+bvr evaluate wsj0mix three-voices.wav anonymous-project --sources 3
+bvr evaluate stems anonymous-project --references ref0.wav ref1.wav ref2.wav
 bvr evaluate speaker trials.txt --root /data/VoxCeleb1 --p-target 0.01
 bvr evaluate speaker trials.txt --root /data/VoxCeleb1 --room-responses rirs/short
 bvr evaluate diarization --reference meeting.rttm --timeline project/timeline.json --collar 0.25
 ```
 
 `evaluate speaker --room-responses` 会让唯一语音按排序后循环经过目录内房间响应，验证完整 BVR 链路的混响鲁棒性。评测口径、数据准备和当前已运行的公开数据子集结果见 [docs/EVALUATION.md](docs/EVALUATION.md)。
+
+已知有两位或三位说话人时，安装 `bvr[sepformer]` 后可用 `evaluate wsj0mix` 直接从混音导出匿名 WAV。`--sources` 选择固定路数的模型，`evaluate stems` 可对照干声逐轨核查。[固定路数实测](docs/EVALUATION.md#三组匿名接话录音的跨分支复验)
 
 ### 声纹识别
 

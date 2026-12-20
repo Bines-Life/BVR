@@ -63,19 +63,24 @@ bvr evaluate stems project/ --references ref0.wav ref1.wav --out audit.json
 | 多人分离分支 `2ecffb1`，自动人数，提供两个 Conv-TasNet 权重 | 9 | 7 | 7 |
 | 直接运行 16 kHz LibriMix Conv-TasNet，按实际人数选二路或三路模型 | 9 | 8 | 5 |
 | SpeechBrain WSJ0-2Mix，只评六份已知双人混音 | 6 | 6 | 5 |
+| SpeechBrain WSJ0-3Mix，只评三份已知三人混音 | 3 | 3 | 1 |
 
 留出组 A 的三人接话中，当前分支靠自动人数导出的三轨对对应参考分别为 12.1、9.5、20.2 dB，其中三路参考在配对轨的窗内能量均超过 99%。在同一母带上指定三人也得到三条导出轨，但第三路参考在所有输出中的最高 SI-SDR 只有 −33.1 dB。原组三人接话在上述 BVR 分支中均未分齐，直接运行三路 Conv-TasNet 也未通过。[Conv-TasNet 二路权重](https://huggingface.co/JorisCos/ConvTasNet_Libri2Mix_sepclean_16k/tree/e1ef95ab7a037950f3a606b9a56760cf94701d3d) · [三路权重](https://huggingface.co/JorisCos/ConvTasNet_Libri3Mix_sepclean_16k/tree/4d2ee438cee8cc31708770028ab2332287da4f01)
 
 原组双人同句在默认模式下只导出一轨。固定双人 SpeechBrain 模型用单声道混音导出两条连续匿名轨，在母带上用最小二乘恢复两轨的极性与增益，各轨对其参考为 8.28、7.49 dB，配对窗内能量占比为 95.92%、99.89%。在留出组 A 的双人同句上，这个模型只有 6.2、5.8 dB，而当前分支默认模式达到 9.2、11.2 dB。[SpeechBrain 模型与训练数据](https://huggingface.co/speechbrain/sepformer-wsj02mix/tree/3a2826343a10e2d2e8a75f79aeab5ff3a2473531)
 
-在安装 `bvr[sepformer]` 的环境中，从仓库根目录运行以下命令可复验这两个案例。基准脚本按固定修订下载模型，也支持通过 `--checkpoint DIR` 使用已下载的四个模型文件。两种方式都校验权重和配置文件。
+原组三人接话用固定三路 WSJ0-3Mix 模型导出了三条独立人声轨。按参考顺序 SI-SDR 为 9.72、11.04、18.07 dB；第二位接话者仍有约 7% 的参考能量落在对应第一轨的窗内。两个留出组三人样例均通过整段检查，但 A 组两路的 SI-SDR 低于 2 dB，B 组第三路在其配对轨的窗内能量约为 67%。同一批九段音频，BVR 默认自动模式通过连续性检查 7 段，按已知人数运行固定路数的 WSJ0-Mix 通过 6 段。[SpeechBrain 三路模型](https://huggingface.co/speechbrain/sepformer-wsj03mix/tree/21e78b44a378092c34fff32ba8e788a73584f474)
+
+安装 `bvr[sepformer]` 后，可用 `bvr evaluate wsj0mix` 单独从混音导出匿名工程，`--sources` 选择已知的两人或三人。命令把混音转成 16 kHz 单声道作为工程母带，模型在 8 kHz 分离后还原为同长的 16 kHz 人声 WAV。干声参考只在后续 `evaluate stems` 评分时使用。默认按固定修订下载模型，也支持通过 `--checkpoint DIR` 使用已下载的四个模型文件。两种方式均校验权重和配置文件。
 
 ```bash
 python benchmarks/cmu_handoff.py cases
 bvr decompose cases/held-a-handoff/mix.wav --out three-person --threads 1
 bvr evaluate stems three-person --references cases/held-a-handoff/ref{0,1,2}.wav
-python benchmarks/wsj02mix.py cases/duet/mix.wav two-person
+bvr evaluate wsj0mix cases/duet/mix.wav two-person --sources 2
 bvr evaluate stems two-person --references cases/duet/ref{0,1}.wav
+bvr evaluate wsj0mix cases/handoff/mix.wav three-person-fixed --sources 3
+bvr evaluate stems three-person-fixed --references cases/handoff/ref{0,1,2}.wav
 ```
 
 ## 2. 声纹 trial 评测
