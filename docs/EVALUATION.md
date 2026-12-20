@@ -49,6 +49,35 @@ bvr evaluate stems project/ --references ref0.wav ref1.wav --out audit.json
 | 相似声线接话，第三人同时说话 | 3 / 1 | 两路接话参考分别有 99.998% 和 99.930% 的能量落在对应唯一导出轨的窗内，第三路缺少清晰轨 |
 | 同一人连续两句，另一人同时说话 | 2 / 2 | 整段一对一通过，两轨对各自主参考为 17.38 和 16.88 dB |
 
+### 三组匿名接话录音的跨分支复验
+
+保留前述三段混音，再从同一批读者另取未用过的句子，并加入 bdl、rms、ksp 的新录音。三组各生成双人同句、三人接话和双人连续两句三个场景，共九份母带。两个留出组从各自 split 的第 400 行起，在 25 行中取三人共有的前三句。逐条校验了 15 个源文件的 SHA-256，重新从网络生成的九条混音及 21 条干声参考与分轨时的 float32 采样逐点相同。[录音清单和校验值](../benchmarks/cmu_handoff_sources.csv)
+
+下表的连续性检查要求整段通过一对一检查，每条配对的 SI-SDR 至少为 6 dB，该路参考至少 90% 的能量落在指向其配对轨的 250 ms 窗内，同时没有拆轨或混轨标记。门槛用于筛选试听样例。表中每行均独立运行，测试集包含同一组人的多段混音。[逐例分数、能量份额和母带哈希](cmu-anonymous-exports.csv)
+
+| 实现与输入条件 | 混音数 | 整段一对一 | 连续性通过 |
+| --- | ---: | ---: | ---: |
+| 远端 main `180e83c`，自动人数 | 9 | 3 | 3 |
+| 当前分支 `4f84160`，自动人数 | 9 | 7 | 7 |
+| 当前分支，提供实际人数 | 9 | 7 | 6 |
+| 多人分离分支 `2ecffb1`，自动人数，提供两个 Conv-TasNet 权重 | 9 | 7 | 7 |
+| 直接运行 16 kHz LibriMix Conv-TasNet，按实际人数选二路或三路模型 | 9 | 8 | 5 |
+| SpeechBrain WSJ0-2Mix，只评六份已知双人混音 | 6 | 6 | 5 |
+
+留出组 A 的三人接话中，当前分支靠自动人数导出的三轨对对应参考分别为 12.1、9.5、20.2 dB，其中三路参考在配对轨的窗内能量均超过 99%。在同一母带上指定三人也得到三条导出轨，但第三路参考在所有输出中的最高 SI-SDR 只有 −33.1 dB。原组三人接话在上述 BVR 分支中均未分齐，直接运行三路 Conv-TasNet 也未通过。[Conv-TasNet 二路权重](https://huggingface.co/JorisCos/ConvTasNet_Libri2Mix_sepclean_16k/tree/e1ef95ab7a037950f3a606b9a56760cf94701d3d) · [三路权重](https://huggingface.co/JorisCos/ConvTasNet_Libri3Mix_sepclean_16k/tree/4d2ee438cee8cc31708770028ab2332287da4f01)
+
+原组双人同句在默认模式下只导出一轨。固定双人 SpeechBrain 模型用单声道混音导出两条连续匿名轨，在母带上用最小二乘恢复两轨的极性与增益，各轨对其参考为 8.28、7.49 dB，配对窗内能量占比为 95.92%、99.89%。在留出组 A 的双人同句上，这个模型只有 6.2、5.8 dB，而当前分支默认模式达到 9.2、11.2 dB。[SpeechBrain 模型与训练数据](https://huggingface.co/speechbrain/sepformer-wsj02mix/tree/3a2826343a10e2d2e8a75f79aeab5ff3a2473531)
+
+在安装 `bvr[sepformer]` 的环境中，从仓库根目录运行以下命令可复验这两个案例。基准脚本按固定修订下载模型，也支持通过 `--checkpoint DIR` 使用已下载的四个模型文件。两种方式都校验权重和配置文件。
+
+```bash
+python benchmarks/cmu_handoff.py cases
+bvr decompose cases/held-a-handoff/mix.wav --out three-person --threads 1
+bvr evaluate stems three-person --references cases/held-a-handoff/ref{0,1,2}.wav
+python benchmarks/wsj02mix.py cases/duet/mix.wav two-person
+bvr evaluate stems two-person --references cases/duet/ref{0,1}.wav
+```
+
 ## 2. 声纹 trial 评测
 
 支持 VoxCeleb 常见空白分隔 trial 列表 `file1 file2 label`，也支持 CSV/JSONL 清单：
