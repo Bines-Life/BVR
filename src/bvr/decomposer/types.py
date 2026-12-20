@@ -108,6 +108,11 @@ class _MusicFirstState:
     verified_overlap_intervals: tuple[tuple[float, float], ...] = ()
     spatial_overlap_intervals: tuple[tuple[float, float], ...] = ()
     accompaniment_reference_residual: np.ndarray | None = None
+    soundtrack_turn_intervals: tuple[tuple[float, float], ...] = ()
+    soundtrack_projection_intervals: tuple[tuple[float, float], ...] = ()
+    soundtrack_rejected_turns: int = 0
+    soundtrack_background_turns: tuple[tuple[float, float], ...] = ()
+    soundtrack_role_models: tuple[str, ...] = ()
 
 
 @dataclass

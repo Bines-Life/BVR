@@ -37,6 +37,9 @@ class ProjectMetadataMixin(_DecomposerContext):
             "max_speakers": cfg.max_speakers,
             "speaker_count_estimated": cfg.num_speakers == -1,
             "speakers_extracted": len(candidates),
+            "soundtrack_background_turns": list(music_first.soundtrack_background_turns)
+            if music_first
+            else [],
             "separation_route": (
                 f"music_first:{music_first.route}"
                 if music_first is not None
@@ -78,6 +81,17 @@ class ProjectMetadataMixin(_DecomposerContext):
             "music_first_speech_turns": (
                 music_first.speech_turns if music_first is not None else None
             ),
+            "soundtrack_turn_intervals": list(music_first.soundtrack_turn_intervals)
+            if music_first
+            else [],
+            "soundtrack_projection_intervals": list(
+                music_first.soundtrack_projection_intervals
+            )
+            if music_first
+            else [],
+            "soundtrack_rejected_turns": music_first.soundtrack_rejected_turns
+            if music_first
+            else 0,
             "music_first_vocal_music_intervals": (
                 [list(interval) for interval in music_first.vocal_music_intervals]
                 if music_first is not None

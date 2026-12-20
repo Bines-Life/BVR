@@ -357,7 +357,9 @@ class BackgroundRenderingMixin(_DecomposerContext):
             singing_intervals,
             vocals_scaled,
             {"singing"},
-            music_first.background_models
+            music_first.soundtrack_role_models
+            if music_first and music_first.soundtrack_role_models
+            else music_first.background_models
             if music_first and music_first.transferred_singing_intervals
             else ("audio-tagger", "spleeter")
             if vocals_scaled is not None
@@ -365,7 +367,9 @@ class BackgroundRenderingMixin(_DecomposerContext):
             (
                 (
                     (
-                        "corroborated singing transferred from separated speech; excluded from background"
+                        "local speech/singing role checked on the exported waveforms"
+                        if music_first and music_first.soundtrack_turn_intervals
+                        else "corroborated singing transferred from separated speech; excluded from background"
                         if music_first and music_first.transferred_singing_intervals
                         else "music-first Spleeter vocal stem classified as singing; subtracted from background"
                         if music_first is not None

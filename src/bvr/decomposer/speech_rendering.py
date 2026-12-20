@@ -221,6 +221,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                     else "region slice"
                 )
             models: list[str] = []
+            if "soundtrack:paired_roles" in candidate.origins:
+                models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
             if VARIABLE_MODEL_ID in candidate.origins:
                 models.extend((VARIABLE_MODEL_ID, "spleeter"))
             model_origins = [o.removeprefix("guide:") for o in candidate.origins]

@@ -71,6 +71,7 @@ from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
 from .sepformer_recovery import SepFormerRecoveryMixin
 from .sepformer_windows import SepFormerWindowMixin
+from .soundtrack_repair import repair_soundtrack
 from .speech_finalization import SpeechFinalizationMixin
 from .speech_peeling import SpeechPeelingMixin
 from .speech_rendering import SpeechRenderingMixin
@@ -344,10 +345,20 @@ class Decomposer(
         if vocal is not None:
             candidates, residual_scaled = vocal
         candidates = transfer_sung_tracks(self, candidates, residual_scaled)
+        candidates, residual_scaled = repair_soundtrack(
+            self, mixture_scaled, candidates, residual_scaled
+        )
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
         music_first = self._music_first_state
         if music_first is not None and (
-            vocal is not None or music_first.verified_overlap_intervals
+            vocal is not None
+            or music_first.verified_overlap_intervals
+            or music_first.soundtrack_projection_intervals
+            or music_first.soundtrack_background_turns
+            or (
+                music_first.soundtrack_turn_intervals
+                and music_first.overlap_residual_ratio is not None
+            )
         ):
             # The music-first RMS flag was recomputed on the final candidates;
             # background classification can independently raise the same warning.
