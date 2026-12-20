@@ -66,6 +66,17 @@ bvr models download
 
 模型默认下载到用户缓存目录，可用 `BVR_MODELS_DIR` 或 `--models-dir` 改写；声纹库默认放在用户数据目录，可用 `BVR_DATA_DIR` 或 `--gallery` 改写。首次下载会校验固定大小和 SHA-256；模型清单与许可见 [docs/MODELS.md](docs/MODELS.md)。
 
+## 图形界面
+
+```bash
+python -m pip install -e '.[gui]'
+bvr gui
+```
+
+拖入音频，点「分解音轨」并选择保存位置。输出保存在新建的 `文件名.bvr/` 工程目录。已有工程可直接拖入，或用 `bvr gui project/` 打开。
+
+点击频谱或拖动游标定位。「播放输入」和「播放输出」从同一位置切换。每轨可单独试听、静音，有声时高亮。含背景残差的工程默认静音伴奏、动物声和环境切片，避免混音时重复叠加。
+
 ## 命令行
 
 ### 多轨分解
