@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import EngineConfig
-from .embedding import l2_normalize
+from .embedding import l2_normalize, mean_cosines_to_others
 from .errors import (
     GalleryError,
     ModelMismatchError,
@@ -111,6 +111,23 @@ class GallerySearchSnapshot:
         if len(own) < 2 or not others:
             return None
         return max(own) - max(others)
+
+    def supports_recording(self, embedding: np.ndarray, owner: str) -> bool:
+        """Check each registration against same-speaker and background means."""
+        if len(self) < 3:
+            return True
+        samples = [v for name, v in self.enrollments if name == owner]
+        if len(samples) < 2:
+            return True
+        genuine = mean_cosines_to_others(samples)
+        rivals = [v for row, v in self.profiles if row["id"] != owner]
+        # Each other identity contributes once, independent of its sample count.
+        templates = np.stack(samples)
+        background = templates @ np.mean(rivals, axis=0, dtype=np.float64)
+        if np.any(genuine <= background):
+            return True
+        scores = templates @ l2_normalize(embedding)
+        return bool(np.any(scores >= (genuine + background) / 2))
 
     @cached_property
     def _centered_space(

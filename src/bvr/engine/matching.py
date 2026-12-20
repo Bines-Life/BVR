@@ -169,11 +169,10 @@ class _EngineMatchingMixin(_EngineState):
                 analysis=report,
             )
 
-        profiles = self.gallery.search_snapshot()
         snr = report.quality.estimated_snr_db
         # Corroborate the raw score for these clean-input presets. Explicitly
         # calibrated cutoffs retain their original score space.
-        corroborate = (
+        default_recipe = (
             threshold is None
             and self.config.embedding_model
             in ("eres2net_base", "eres2net_wespeaker", "titanet_large")
@@ -181,9 +180,16 @@ class _EngineMatchingMixin(_EngineState):
             and not self.config.legacy_raw_context
             and self.config.match_threshold
             == SPEAKER_MODEL_MATCH_THRESHOLDS[self.config.embedding_model]
-            and snr is not None
-            and snr >= 15.0
         )
+        corroborate = default_recipe and snr is not None and snr >= 15.0
+        # A sustained noise floor compresses the frame levels and can move a
+        # genuine recording away from every clean registration.
+        check_samples = (
+            default_recipe
+            and internal.full_context_level_range_db is not None
+            and internal.full_context_level_range_db >= 15.0
+        )
+        profiles = self.gallery.search_snapshot(include_enrollments=check_samples)
         ranked = (
             profiles.search(internal.embedding, top_k=requested_top_k + 1)
             if internal.embedding is not None
@@ -205,6 +211,20 @@ class _EngineMatchingMixin(_EngineState):
             profiles, internal.embedding, ranked, threshold, corroborate
         )
         status, reason = decision.status, decision.reason
+        if (
+            check_samples
+            and status is RecognitionStatus.IDENTIFIED
+            and internal.embedding is not None
+            and ranked[0]["threshold"] is None
+            and ranked[0]["gallery_threshold"] is None
+            and not profiles.supports_recording(
+                internal.embedding, ranked[0]["speaker_id"]
+            )
+        ):
+            status, reason = (
+                RecognitionStatus.UNKNOWN,
+                "insufficient_enrollment_support",
+            )
         region_matches = self._region_matches(
             internal, profiles, threshold, corroborate
         )

@@ -95,6 +95,32 @@ def test_close_region_winners_do_not_invent_multiple_speakers(engine):
     assert result.candidates[0].margin < engine.config.match_margin
 
 
+def test_full_recording_requires_one_supporting_registration(engine):
+    class Speech:
+        def assess(self, samples, sample_rate):
+            return SemanticAssessment(speech_probability=1.0)
+
+    engine._semantic = Speech()
+    engine.enroll(
+        "alice", [(tone(1, 0, 4), 16000), (tone(1, 0.04, 4), 16000)], replace=True
+    )
+    engine.gallery.upsert_profile("bob", np.array([0.5, -0.866]), replace=True)
+    engine.gallery.upsert_profile("third", np.array([0.42, -0.91]))
+    signal = tone(0.65, np.sqrt(1 - 0.65**2), 4)
+    assert engine.identify((signal, 16000)).speaker_id == "alice"
+    envelope = np.where(np.arange(len(signal)) % 1600 < 640, 0.05, 1.0)
+    query = ((signal * envelope).astype(np.float32), 16000)
+    result = engine.identify(query)
+    assert result.status is RecognitionStatus.UNKNOWN
+    assert result.reason == "insufficient_enrollment_support"
+    assert result.candidates[0].speaker_id == "alice"
+    assert result.score > result.threshold
+    assert engine.identify((tone(1, 0.04, 4), 16000)).speaker_id == "alice"
+    assert engine.identify(query, threshold=result.threshold).speaker_id == "alice"
+    engine.gallery.set_threshold("alice", result.threshold)
+    assert engine.identify(query).speaker_id == "alice"
+
+
 def test_inconsistent_recording_retains_confident_region_evidence(engine):
     query = two_turns(tone(1, 0), tone(0, 1))
     result = engine.identify(query)

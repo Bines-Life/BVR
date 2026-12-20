@@ -200,7 +200,9 @@ bvr identify question.wav --top-k 5
 
 使用默认 ERes2Net-Base 声纹库时，至少三人且录音估计信噪比达到 15 dB，`identify` 会再检查候选人在减去库内声纹均值后能否与其他人区分开。证据不足时返回 `ambiguous`，原始候选分数仍可在结果中查看。调用时指定阈值、设置个人或整库阈值、采用非默认模型阈值时，使用对应的原始余弦判定。[开放集逐句实测](docs/EVALUATION.md#干声查询中的库外误认)
 
-英文声纹场景可显式选择在 VoxCeleb 上训练的 WeSpeaker ResNet34-LM；模型与阈值会随 `--embedding-model` 切换，声纹库不能跨模型复用：
+对于原始语音各段都通过门控、语音帧电平起伏达到 15 dB 的整段录音，ERes2Net、双模型融合和 TitaNet 的默认配方还会复核注册样本。在至少三人的库中，若候选人有多份录音，至少一份须对查询给出足够的同人证据。缺少支持时返回 `unknown / insufficient_enrollment_support`，候选列表保留原始余弦。
+
+英文声纹场景可显式选择在 VoxCeleb 上训练的 WeSpeaker ResNet34-LM。切换模型时使用对应模型的独立声纹库。也可用 `titanet_large` 注册英语朗读音频，再将该库用于音轨命名。[声纹模型、许可和预下载方式](docs/MODELS.md#声纹模型选择)
 
 ```bash
 bvr enroll alice english_01.wav english_02.wav \

@@ -32,6 +32,7 @@ from .types import (
     _estimate_snr_db,
     _region_quality,
     _RegionInternal,
+    _speech_level_range_db,
     _WindowInternal,
 )
 
@@ -319,6 +320,7 @@ class _EngineAnalysisMixin(_EngineState):
         analysis_reason: str
         embedding: np.ndarray | None = None
         consistency = 1.0
+        level_range_db = None
 
         if basic_reasons:
             status = AnalysisStatus.LOW_QUALITY
@@ -376,6 +378,12 @@ class _EngineAnalysisMixin(_EngineState):
                     embedding = self._full_context_embedding(
                         audio.samples, context_samples, region_reports
                     )
+                    if self._semantic is not None and all(
+                        r.accepted and not r.denoised for r in region_reports
+                    ):
+                        level_range_db = _speech_level_range_db(
+                            audio.samples, raw_segments, cfg.sample_rate
+                        )
                 else:
                     embedding = weighted_aggregate(embeddings, weights)
                 total_quality_weight = sum(
@@ -424,6 +432,7 @@ class _EngineAnalysisMixin(_EngineState):
             windows=tuple(all_windows),
             regions=tuple(region_internals),
             consistency=consistency,
+            full_context_level_range_db=level_range_db,
         )
 
     def analyze(self, source: AudioInput) -> AnalysisReport:
