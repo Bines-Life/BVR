@@ -13,11 +13,13 @@ from .music_first_turns import _signal_residual_ratio
 from .soundtrack_discovery import find_missed_song
 from .soundtrack_faint import restore_faint_turns
 from .soundtrack_gaps import recover_background_turns
-from .soundtrack_interjection import ORIGIN as INTERJECTION_ORIGIN
 from .soundtrack_partial import complete_partial_turns
+from .soundtrack_provenance import transfer_models
 from .soundtrack_residual import calibrated, unsupported_turn
+from .soundtrack_returned_copy import restore_residual_copy
 from .soundtrack_roles import correct_roles
 from .soundtrack_tail import return_sung_tails
+from .soundtrack_words import recover_returning_words
 from .types import _SpeechCandidate
 
 
@@ -73,6 +75,8 @@ def repair_soundtrack(
         sung = []
         tails = []
         faint = []
+        words = []
+        copies = []
         song_confidence = state.vocal_music_confidence
         proj: list[tuple[float, float]] = []
         holes: list[tuple[float, float]] = []
@@ -128,18 +132,34 @@ def repair_soundtrack(
                 pass
     except (BvrError, RuntimeError, ValueError, OSError):
         return tracks, residual
-    if not (dropped or edits or proj or holes or faint):
+    # Final moves are equal and opposite between speaker and song. Compute any
+    # earlier change to the background first, so it remains bit-identical.
+    changed = bool(dropped or edits or proj or holes or faint)
+    if changed:
+        diff = old_song - song
+        retained_ids = {id(c) for c in retained}
+        for c in tracks:
+            if id(c) not in retained_ids:
+                diff += c.audio
+        for old, new in zip(retained, kept, strict=True):
+            if old.audio is not new.audio:
+                diff += old.audio - new.audio
+        background = residual + diff
+    else:
+        background = residual
+    if state.vocal_music_intervals:
+        try:
+            kept, song, copies = restore_residual_copy(engine, state, mix, kept, song)
+            edits.extend(copies)
+        except (BvrError, RuntimeError, ValueError, OSError):
+            pass
+        try:
+            kept, song, words = recover_returning_words(engine, state, mix, kept, song)
+            edits.extend(words)
+        except (BvrError, RuntimeError, ValueError, OSError):
+            pass
+    if not (changed or copies or words):
         return tracks, residual
-    # Apply the actual exported changes, leaving both untouched samples and the
-    # optional parallel accompaniment reference alone.
-    diff = old_song - song
-    retained_ids = {id(c) for c in retained}
-    for c in tracks:
-        if id(c) not in retained_ids:
-            diff += c.audio
-    for old, new in zip(retained, kept, strict=True):
-        if old.audio is not new.audio:
-            diff += old.audio - new.audio
     ratio = state.overlap_residual_ratio
     unresolved = state.unresolved_overlap
     if ratio is not None and state.speech_intervals:
@@ -150,27 +170,10 @@ def repair_soundtrack(
         total = sum((t.audio for t in kept), start=np.zeros_like(mix))
         ratio = _signal_residual_ratio(target, total * (mask > 0))
         unresolved = ratio > _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
-    role_models = ["audio-tagger", "spleeter"]
-    if any("voxlock:soundtrack_turn" in t.origins for t in kept):
-        role_models.append("voxlock")
-    if tails or any(
-        {"soundtrack:paired_roles", INTERJECTION_ORIGIN}.intersection(t.origins)
-        for t in kept
-    ):
-        role_models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
-    if any(
-        {"soundtrack:role_consensus", "soundtrack:verified_repeat"}.intersection(
-            t.origins
-        )
-        for t in kept
-    ):
-        role_models.extend(
-            (
-                "convtasnet-libri2mix-16k",
-                "convtasnet-libri3mix-16k",
-                "sepformer-libri3mix",
-            )
-        )
+    origins = {o for t in kept for o in t.origins}
+    if tails:
+        origins.add("soundtrack:paired_roles")
+    role_models = ["audio-tagger", "spleeter", *transfer_models(origins, cfg)]
     engine._music_first_state = replace(
         state,
         soundtrack_role_models=tuple(dict.fromkeys(role_models)) if edits else (),
@@ -185,6 +188,8 @@ def repair_soundtrack(
         soundtrack_partial_turns=tuple(partial),
         soundtrack_faint_turns=tuple(faint),
         soundtrack_sung_tails=tuple(tails),
+        soundtrack_returned_words=tuple(words),
+        soundtrack_residual_copies=tuple(copies),
         overlap_residual_ratio=ratio,
         unresolved_overlap=unresolved,
         soundtrack_rejected_turns=dropped,
@@ -192,4 +197,4 @@ def repair_soundtrack(
         if state.accompaniment_reference_residual is None
         else state.accompaniment_reference_residual,
     )
-    return kept, residual + diff
+    return kept, background

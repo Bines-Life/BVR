@@ -27,8 +27,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
-from .soundtrack_faint import ORIGIN as FAINT_ORIGIN
-from .soundtrack_interjection import ORIGIN as INTERJECTION_ORIGIN
+from .soundtrack_provenance import transfer_models
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .turn_export import ORIGIN as TURN_ORIGIN
@@ -222,30 +221,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                     if any(item.startswith("sepformer:") for item in candidate.origins)
                     else "region slice"
                 )
-            models: list[str] = []
-            if FAINT_ORIGIN in candidate.origins:
-                models.extend(
-                    (
-                        "convtasnet-libri2mix-16k",
-                        "convtasnet-libri3mix-16k",
-                        "pyannote-segmentation-3.0",
-                        "audio-tagger",
-                    )
-                )
-            if {"soundtrack:role_consensus", "soundtrack:verified_repeat"}.intersection(
-                candidate.origins
-            ):
-                models.extend(
-                    (
-                        "convtasnet-libri2mix-16k",
-                        "convtasnet-libri3mix-16k",
-                        "sepformer-libri3mix",
-                    )
-                )
-            if {"soundtrack:paired_roles", INTERJECTION_ORIGIN}.intersection(
-                candidate.origins
-            ):
-                models.extend(("convtasnet-libri2mix-16k", "convtasnet-libri3mix-16k"))
+            models: list[str] = transfer_models(candidate.origins, self.config)
             if VARIABLE_MODEL_ID in candidate.origins:
                 models.extend((VARIABLE_MODEL_ID, "spleeter"))
             model_origins = [o.removeprefix("guide:") for o in candidate.origins]

@@ -57,10 +57,10 @@ SOURCES = (
 )
 
 
-def word_cases(root, fetch=False):
-    check_sources(root, fetch, SOURCES)
+def word_cases(root, fetch=False, *, words=WORDS, sources=SOURCES):
+    check_sources(root, fetch, sources)
     rms = lambda x: max(1.0e-8, np.sqrt(np.mean(x * x)))
-    for name, _, utterance, cue, lo, hi, singer, digest in WORDS:
+    for name, _, utterance, cue, lo, hi, singer, digest in words:
         path = root / (singer + ".wav")
         if not path.exists() and fetch:
             with urlopen(MIR + path.name, timeout=30) as response:

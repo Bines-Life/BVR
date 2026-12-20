@@ -8,6 +8,7 @@ from scipy.signal import istft, stft
 from ..audio import normalize_level
 from ..timeline import merge_intervals
 from .context import _DecomposerContext
+from .soundtrack_gaps import overlap
 from .sung_evidence import correlation, scores
 from .types import _SpeechCandidate
 
@@ -19,6 +20,20 @@ class Cue:
     hi: int
     prompt: np.ndarray
     vector: np.ndarray
+
+
+def anchored_cues(group, speaker, cues, rate):
+    """Use only the audio actually embedded for each independent cue."""
+    return [
+        c
+        for c in cues
+        if sum(
+            overlap(c.lo / rate, min(c.hi / rate, c.lo / rate + 5), z.start, z.end)
+            for z in group
+            if z.speaker == speaker
+        )
+        >= 0.5 * min(5, (c.hi - c.lo) / rate)
+    ]
 
 
 def spoken_cues(

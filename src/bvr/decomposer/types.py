@@ -115,6 +115,8 @@ class _MusicFirstState:
     soundtrack_partial_turns: tuple[tuple[float, float], ...] = ()
     soundtrack_faint_turns: tuple[tuple[float, float], ...] = ()
     soundtrack_sung_tails: tuple[tuple[float, float], ...] = ()
+    soundtrack_residual_copies: tuple[tuple[float, float], ...] = ()
+    soundtrack_returned_words: tuple[tuple[float, float], ...] = ()
     soundtrack_role_models: tuple[str, ...] = ()
 
 
