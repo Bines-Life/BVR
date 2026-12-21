@@ -356,6 +356,7 @@ class MusicFirstMixin(_DecomposerContext):
             reconstruction_error=reconstruction_error,
             route=route,
             speech_turns=len(speech_regions),
+            speech_intervals=tuple((s, e) for _, s, e in speech_regions),
             background_models=tuple(
                 dict.fromkeys(
                     (

@@ -59,6 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",
     )
+    download.add_argument(
+        "--cinematic-vocals", action="store_true", help="另行下载影视歌声复核模型"
+    )
     download.add_argument("--json", action="store_true")
     download.set_defaults(func=_cmd_models)
 
@@ -72,6 +75,16 @@ def build_parser() -> argparse.ArgumentParser:
         "decompose", help="把混合音频分解为带标签、时间对齐的多轨工程"
     )
     decompose.add_argument("audio")
+    decompose.add_argument(
+        "--recover-dialogue-gaps",
+        action="store_true",
+        help="实验性复核：从背景中补回已有说话人轨上可验证的有声音节（人数未知时）",
+    )
+    decompose.add_argument(
+        "--cinematic-vocals",
+        action="store_true",
+        help="复核配乐中被对白盖住的歌声（需可选模型）",
+    )
     decompose.add_argument("--out", required=True, help="输出项目目录")
     decompose.add_argument(
         "--gallery", metavar="DB", help="可选声纹库，用于给已注册说话人命名"
@@ -129,6 +142,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--continuous-sepformer-stems",
         action="store_true",
         help="保留 SepFormer 完整连续 stem，不做 VAD/串音遮罩（适合混响和噪声）",
+    )
+    decompose.add_argument(
+        "--refine-crowded-speech",
+        action="store_true",
+        help="短单声道对白仍混有多人时，额外搜索并核验四至五人；较慢，无需指定人数",
     )
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")

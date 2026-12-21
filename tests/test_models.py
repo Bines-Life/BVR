@@ -32,6 +32,8 @@ def test_manifest_pins_checksums_and_sizes() -> None:
 def test_status_reports_missing_models_without_network(tmp_path) -> None:
     rows = model_status(tmp_path)
     assert len(rows) == len(MODEL_ASSETS)
+    assert {r["key"] for r in rows} == {a.key for a in MODEL_ASSETS}
+    assert "convtasnet_libri3mix_16k" in {r["key"] for r in rows}
     assert all(not row["present"] and not row["valid"] for row in rows)
 
 

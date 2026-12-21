@@ -135,6 +135,51 @@ class _AdaptiveRuntimeMixin(_AdaptiveState):
         has_last = ((sample_count - self.window_size) % self.window_shift) > 0
         return base + int(has_last)
 
+    def _label_windows(self, windows: np.ndarray) -> np.ndarray:
+        try:
+            output = self._session.run(
+                [self._output_name],
+                {self._input_name: windows},
+            )[0]
+        except Exception as exc:
+            raise ModelError(f"pyannote 分段推理失败：{exc}") from exc
+        output = np.asarray(output)
+        if (
+            output.ndim != 3
+            or output.shape[0] != len(windows)
+            or output.shape[2] != self.num_classes
+        ):
+            raise ModelError(f"pyannote 分段输出形状异常：{output.shape}")
+        return self.powerset_mapping[np.argmax(output, axis=2)]
+
+    def local_activity(
+        self, signals: list[np.ndarray], offset: int
+    ) -> tuple[np.ndarray, np.ndarray, float] | None:
+        """Frame-aligned local speaker slots for several versions of the same excerpt."""
+        if not signals or offset < 0:
+            return None
+        n = len(signals[0])
+        if (
+            not n
+            or offset + n > self.window_size
+            or any(s.shape != (n,) for s in signals)
+        ):
+            return None
+        windows = np.zeros((len(signals), 1, self.window_size), dtype=np.float32)
+        windows[:, 0, offset : offset + n] = np.stack(signals)
+        with self._lock:
+            labels = self._label_windows(windows)
+        center = (
+            self.receptive_field_size // 2
+            + np.arange(labels.shape[1]) * self.receptive_field_shift
+        )
+        keep = (center >= offset) & (center < offset + n)
+        return (
+            labels[:, keep, :],
+            center[keep] - offset,
+            self.receptive_field_shift / self.sample_rate,
+        )
+
     def _run_segmentation(self, audio: np.ndarray) -> np.ndarray:
         total = self._chunk_count(len(audio))
         if total == 0:
@@ -151,29 +196,14 @@ class _AdaptiveRuntimeMixin(_AdaptiveState):
                 offset = chunk_index * self.window_shift
                 chunk = audio[offset : min(len(audio), offset + self.window_size)]
                 windows[row, 0, : len(chunk)] = chunk
-            try:
-                output = self._session.run(
-                    [self._output_name],
-                    {self._input_name: windows},
-                )[0]
-            except Exception as exc:
-                raise ModelError(f"pyannote 分段推理失败：{exc}") from exc
-            output = np.asarray(output)
-            if (
-                output.ndim != 3
-                or output.shape[0] != batch_end - batch_start
-                or output.shape[2] != self.num_classes
-            ):
-                raise ModelError(f"pyannote 分段输出形状异常：{output.shape}")
+            labels = self._label_windows(windows)
             if output_frames is None:
-                output_frames = int(output.shape[1])
+                output_frames = int(labels.shape[1])
                 raw_labels = np.empty(
                     (total, output_frames, self.local_speaker_slots),
                     dtype=np.uint8,
                 )
             assert raw_labels is not None
-            raw_labels[batch_start:batch_end] = self.powerset_mapping[
-                np.argmax(output, axis=2)
-            ]
+            raw_labels[batch_start:batch_end] = labels
         assert raw_labels is not None
         return raw_labels

@@ -12,7 +12,6 @@ from ..soundscape import (
     EventRegion,
     SoundscapeAnalyzer,
     SoundscapeFrame,
-    smooth_and_merge_frames,
 )
 from ..timeline import (
     RenderMode,
@@ -24,6 +23,7 @@ from .audio_ops import (
     _active_rms_dbfs,
     _fade_regions,
 )
+from .background_evidence import supported_regions
 from .context import _DecomposerContext
 from .types import (
     _RenderedTrack,
@@ -39,21 +39,49 @@ class BackgroundRenderingMixin(_DecomposerContext):
         mixture_scaled: np.ndarray,
         gain: float,
         duration: float,
+        *,
+        reconstruction_dc: float | None = None,
     ) -> tuple[list[_RenderedTrack], list[str]]:
         cfg = self.config
         warnings: list[str] = []
         music_first = getattr(self, "_music_first_state", None)
         residual_level = rms_dbfs(residual_scaled)
         has_background = residual_level is not None and residual_level >= -55.0
-        if not has_background and music_first is None:
+        if not has_background and music_first is None and reconstruction_dc is None:
             return [], warnings
         rendered: list[_RenderedTrack] = []
         background_original = np.ascontiguousarray(
             residual_scaled / gain, dtype=np.float32
         )
+        if reconstruction_dc is not None:
+            background_original += reconstruction_dc
+            # An independently rebuilt speech bus can leave a quiet but
+            # measurable remainder. Keep it for additive playback without
+            # classifying an almost-silent signal as another sound event.
+            if not has_background and music_first is None:
+                if np.linalg.norm(background_original) * gain > 1e-4 * np.linalg.norm(
+                    mixture_scaled
+                ):
+                    rendered.append(
+                        _RenderedTrack(
+                            track_id="background",
+                            kind=TrackKind.BACKGROUND,
+                            label="Background residual after speech extraction",
+                            audio=background_original,
+                            render_mode=RenderMode.RESIDUAL_MIX,
+                            clips=(
+                                TimelineClip(
+                                    0, round(duration * 1000), labels=("background",)
+                                ),
+                            ),
+                            notes=("quiet reconstruction remainder",),
+                        )
+                    )
+                return rendered, warnings
         frames: list[SoundscapeFrame] = []
         mixture_frames: list[SoundscapeFrame] = []
         regions: list[EventRegion] = []
+        music_regions: list[EventRegion] = []
         vocals_scaled = accompaniment_scaled = None
         if self._semantic is not None:
             analyzer = SoundscapeAnalyzer(
@@ -72,34 +100,22 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 if has_background
                 else []
             )
-            regions = smooth_and_merge_frames(frames)
-            support_threshold = max(0.20, cfg.event_threshold * 0.8)
-            supported_regions: list[EventRegion] = []
-            for region in regions:
-                if region.family == "unknown":
-                    supported_regions.append(region)
-                    continue
-                families = (
-                    {"music", "singing"}
-                    if region.family in {"music", "singing"}
-                    else {region.family}
+            threshold = max(0.20, cfg.event_threshold * 0.8)
+            regions = supported_regions(frames, mixture_frames, threshold)
+            if (
+                music_first is not None
+                and music_first.accompaniment_reference_residual is not None
+            ):
+                reference = music_first.accompaniment_reference_residual
+                level = rms_dbfs(reference)
+                earlier = (
+                    analyzer.frames(reference, self.sample_rate)
+                    if level is not None and level >= -55.0
+                    else []
                 )
-                supported = False
-                for mixture_frame in mixture_frames:
-                    overlap = min(region.end, mixture_frame.end) - max(
-                        region.start, mixture_frame.start
-                    )
-                    if overlap <= 0.05:
-                        continue
-                    scores = dict(mixture_frame.scores)
-                    if any(
-                        scores.get(name, 0.0) >= support_threshold for name in families
-                    ):
-                        supported = True
-                        break
-                if supported:
-                    supported_regions.append(region)
-            regions = supported_regions
+                music_regions = supported_regions(earlier, mixture_frames, threshold)
+            else:
+                music_regions = regions
         if music_first is not None:
             vocals_scaled = music_first.vocals_scaled
             accompaniment_scaled = music_first.accompaniment_scaled
@@ -133,7 +149,17 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 ),
             )
         )
-        if has_background:
+        # The music track is a parallel view. Even a quiet bed left by the
+        # verified dialogue must occur once in the additive background sum.
+        keep_quiet_bed = (
+            music_first is not None
+            and music_first.route
+            in ("verified_vocal_dialogue", "verified_crowded_dialogue")
+            and reconstruction_dc is not None
+            and np.linalg.norm(background_original) * gain
+            > 1e-4 * np.linalg.norm(mixture_scaled)
+        )
+        if has_background or keep_quiet_bed:
             background_models = (
                 music_first.background_models
                 if music_first is not None
@@ -169,31 +195,31 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 )
             )
 
-        def intervals_for(*families: str) -> list[tuple[float, float]]:
+        def intervals_for(*families: str, source=regions) -> list[tuple[float, float]]:
             return [
                 (region.start, region.end)
-                for region in regions
+                for region in source
                 if region.family in families
                 and region.duration >= cfg.min_event_track_seconds
             ]
 
-        def region_conf(families: set[str]) -> float:
+        def region_conf(families: set[str], source=regions) -> float:
             values = [
                 region.confidence
-                for region in regions
+                for region in source
                 if region.family in families
                 and region.duration >= cfg.min_event_track_seconds
             ]
             return float(sum(values) / len(values)) if values else 0.0
 
-        def labels_for(families: set[str]) -> tuple[str, ...]:
+        def labels_for(families: set[str], source=regions) -> tuple[str, ...]:
             values: list[str] = []
-            for region in regions:
+            for region in source:
                 if region.family in families:
                     values.extend(label for label, _ in region.events[:2])
             return tuple(dict.fromkeys(values))[:5]
 
-        music_intervals = intervals_for("music", "singing")
+        music_intervals = intervals_for("music", "singing", source=music_regions)
         if music_first is not None:
             music_intervals = merge_intervals(
                 [*music_intervals, *music_first.music_intervals],
@@ -224,9 +250,16 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 return
             source = source_scaled if source_scaled is not None else residual_scaled
             merged = merge_intervals(intervals)
-            masked_scaled = _fade_regions(
-                source, self.sample_rate, merged, fade_ms=cfg.fade_ms
-            )
+            if (
+                track_id == "music.vocals"
+                and music_first is not None
+                and music_first.singing_rendered is not None
+            ):
+                masked_scaled = music_first.singing_rendered
+            else:
+                masked_scaled = _fade_regions(
+                    source, self.sample_rate, merged, fade_ms=cfg.fade_ms
+                )
             masked_level = _active_rms_dbfs(
                 masked_scaled,
                 self.sample_rate,
@@ -283,18 +316,26 @@ class BackgroundRenderingMixin(_DecomposerContext):
             if accompaniment_scaled is not None
             else (("audio-tagger",) if self._semantic is not None else ())
         )
-        music_notes = (
-            (
-                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum"
-                if music_first is not None
-                else "Spleeter accompaniment masked to music regions",
+        if music_first is not None and music_first.verified_overlap_intervals:
+            music_models = (*music_models, "sepformer-libri3mix")
+            music_notes = (
+                "accompaniment refined in verified dialogue intervals; parallel view outside the reconstruction sum",
             )
-            if accompaniment_scaled is not None
-            else (
+        elif music_first and music_first.route.startswith("stereo_dialogue_over_"):
+            music_notes = (
+                "accompaniment estimated from the isolated music channel; parallel view outside the reconstruction sum",
+            )
+        elif music_first is not None:
+            music_notes = (
+                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum",
+            )
+        elif accompaniment_scaled is not None:
+            music_notes = ("Spleeter accompaniment masked to music regions",)
+        else:
+            music_notes = (
                 "background region slice; music is not source-separated from overlapping events",
             )
-        )
-        music_confidence = region_conf({"music", "singing"})
+        music_confidence = region_conf({"music", "singing"}, source=music_regions)
         if music_first is not None and music_confidence <= 0.0:
             music_confidence = music_first.music_confidence
         make_track(
@@ -306,6 +347,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             {"music", "singing"},
             music_models,
             music_notes,
+            label_names=labels_for({"music", "singing"}, source=music_regions),
             confidence_override=music_confidence,
         )
         make_track(
@@ -315,13 +357,21 @@ class BackgroundRenderingMixin(_DecomposerContext):
             singing_intervals,
             vocals_scaled,
             {"singing"},
-            ("audio-tagger", "spleeter")
+            music_first.soundtrack_role_models
+            if music_first and music_first.soundtrack_role_models
+            else music_first.background_models
+            if music_first and music_first.transferred_singing_intervals
+            else ("audio-tagger", "spleeter")
             if vocals_scaled is not None
             else ("audio-tagger",),
             (
                 (
                     (
-                        "music-first Spleeter vocal stem classified as singing; subtracted from background"
+                        "local speech/singing role checked on the exported waveforms"
+                        if music_first and music_first.soundtrack_turn_intervals
+                        else "corroborated singing transferred from separated speech; excluded from background"
+                        if music_first and music_first.transferred_singing_intervals
+                        else "music-first Spleeter vocal stem classified as singing; subtracted from background"
                         if music_first is not None
                         else "Spleeter vocal stem masked to singing regions"
                     ),
