@@ -1,0 +1,65 @@
+"""Check the actual exports of the two reported videos, including additive ownership."""
+
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "video,lo,hi", [("BV1MHUsY1EQu", 147.5, 154.975), ("BV14bC1zAEES", 23.0, 31.0)]
+)
+def test_reported_soundtrack_exports(video, lo, hi):
+    baseline = os.environ.get("BVR_FEEDBACK_BASE")
+    updated = os.environ.get("BVR_FEEDBACK_EXPORTS")
+    if not baseline or not updated:
+        pytest.skip("requires original and newly rendered full user video projects")
+    old = Path(baseline) / video / "bvr"
+    new = Path(updated) / video
+
+    def waves(d):
+        tl = json.loads((d / "timeline.json").read_text())
+        r = tl["sample_rate"]
+        read = lambda t: sf.read(
+            d / t["file"], start=round(lo * r), stop=round(hi * r), dtype="float32"
+        )[0]
+        x = {
+            kind: [read(t) for t in tl["tracks"] if t["kind"] == kind]
+            for kind in ("speech", "music_vocals", "background")
+        }
+        return sum(x["speech"]), sum(x["music_vocals"]), sum(x["background"]), tl
+
+    before, song, bg, _ = waves(old)
+    after, new_song, new_bg, tl = waves(new)
+    assert not np.any(before) and np.sqrt(np.mean(after**2)) > 0.018
+    assert (old / "master.wav").read_bytes() == (new / "master.wav").read_bytes() and (
+        old / "tracks/music.wav"
+    ).read_bytes() == (new / "tracks/music.wav").read_bytes()
+    np.testing.assert_allclose(
+        before + song + bg, after + new_song + new_bg, atol=2e-5, rtol=0
+    )
+    if video == "BV1MHUsY1EQu":
+        np.testing.assert_allclose(song - new_song, after, atol=2e-5, rtol=0)
+        assert (
+            np.linalg.norm(new_song) < 0.48 * np.linalg.norm(song)
+            and np.linalg.norm(new_song) > 0
+        )
+        speech_files = list((new / "tracks").glob("speech.*.wav"))
+        assert all(
+            (old / "tracks/speech.speaker_02.wav").read_bytes() != f.read_bytes()
+            for f in speech_files
+        )
+        assert any(
+            (old / "tracks/speech.speaker_03.wav").read_bytes() == f.read_bytes()
+            for f in speech_files
+        )
+    else:
+        np.testing.assert_allclose(bg - new_bg, after, atol=2e-5, rtol=0)
+        rate = tl["sample_rate"]
+        for start, end in [(24.4, 25.4), (28.05, 29.55)]:
+            phrase = after[round((start - lo) * rate) : round((end - lo) * rate)]
+            assert np.sqrt(np.mean(phrase**2)) > 0.025

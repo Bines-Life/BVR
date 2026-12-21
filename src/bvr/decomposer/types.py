@@ -102,6 +102,25 @@ class _MusicFirstState:
     overlap_residual_ratio: float | None = None
     unresolved_overlap: bool = False
     conservative_embedding_fallbacks: int = 0
+    singing_rendered: np.ndarray | None = None
+    transferred_singing_intervals: tuple[tuple[float, float], ...] = ()
+    speech_intervals: tuple[tuple[float, float], ...] = ()
+    verified_overlap_intervals: tuple[tuple[float, float], ...] = ()
+    spatial_overlap_intervals: tuple[tuple[float, float], ...] = ()
+    accompaniment_reference_residual: np.ndarray | None = None
+    soundtrack_turn_intervals: tuple[tuple[float, float], ...] = ()
+    soundtrack_projection_intervals: tuple[tuple[float, float], ...] = ()
+    soundtrack_rejected_turns: int = 0
+    soundtrack_background_turns: tuple[tuple[float, float], ...] = ()
+    soundtrack_partial_turns: tuple[tuple[float, float], ...] = ()
+    soundtrack_completed_dialogue: tuple[tuple[float, float], ...] = ()
+    soundtrack_faint_turns: tuple[tuple[float, float], ...] = ()
+    soundtrack_singing_from_background: tuple[tuple[float, float], ...] = ()
+    soundtrack_singing_from_speech: tuple[tuple[float, float], ...] = ()
+    soundtrack_sung_tails: tuple[tuple[float, float], ...] = ()
+    soundtrack_residual_copies: tuple[tuple[float, float], ...] = ()
+    soundtrack_returned_words: tuple[tuple[float, float], ...] = ()
+    soundtrack_role_models: tuple[str, ...] = ()
 
 
 @dataclass

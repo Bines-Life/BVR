@@ -33,6 +33,8 @@ from ..separation import (
     SpleeterSeparator,
     TargetSpeakerExtractor,
 )
+from ..separation.variable_count import VariableCountSeparator
+from ..separation.wideband import WidebandSeparator
 from ..timeline import (
     RenderMode,
     TimelineClip,
@@ -41,30 +43,45 @@ from ..timeline import (
     TrackKind,
 )
 from ..vad import SileroSegmenter
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
+from .anchor_residual import ANCHOR_CHECK
 from .audio_ops import (
     _normalized_with_gain,
     _resample_to_master,
 )
 from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
+from .conditioned_turns import split_mixed_turn
 from .config import DecompositionConfig
 from .context import _DecomposerContext
+from .crowded_vocal_bus import recover_crowded_bus
+from .echo_recovery import recover_echo
+from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
+from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
+from .music_overlap import recover_music_overlap
+from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
+from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
+from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
+from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
 from .sepformer_recovery import SepFormerRecoveryMixin
 from .sepformer_windows import SepFormerWindowMixin
+from .soundtrack_repair import repair_soundtrack
 from .speech_finalization import SpeechFinalizationMixin
 from .speech_peeling import SpeechPeelingMixin
 from .speech_rendering import SpeechRenderingMixin
 from .speech_routing import SpeechRoutingMixin
-from .types import (
-    _MusicFirstState,
-    _RenderedTrack,
-)
+from .stereo_recovery import recover_stereo_speakers
+from .sung_transfer import transfer_sung_tracks
+from .turn_export import ORIGIN as TURN_ORIGIN
+from .turn_recovery import recover_turns
+from .types import _MusicFirstState
+from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
 
 
@@ -105,8 +122,12 @@ class Decomposer(
             and find_spec("torch") is not None
             and find_spec("speechbrain") is not None
         )
+        if cfg.cinematic_vocals and find_spec("torch") is None:
+            raise ModelError("影视歌声复核需要 PyTorch，请安装 bvr[sepformer]")
+        self._cinematic = None
         self.models: ModelPaths = ensure_models(
             self._models_dir,
+            include_cinematic=cfg.cinematic_vocals,
             include_denoiser=False,
             include_semantic=cfg.enable_event_tracks,
             include_diarization=cfg.enable_diarization,
@@ -205,6 +226,21 @@ class Decomposer(
                     self._blind_separation_warning = (
                         f"blind_speaker_separation_unavailable:{exc}"
                     )
+        self._wideband = (
+            WidebandSeparator(self.models.campplus.parent, cfg.auto_download)
+            if self._blind_separator is not None
+            else None
+        )
+        self._pair_separator = (
+            WidebandSeparator(self.models.campplus.parent, cfg.auto_download, sources=2)
+            if self._wideband is not None
+            else None
+        )
+        self._variable_count = (
+            VariableCountSeparator(self.models.campplus.parent)
+            if cfg.refine_crowded_speech and self._wideband is not None
+            else None
+        )
         self._music = (
             SpleeterSeparator(
                 self.models.spleeter_vocals,
@@ -266,19 +302,113 @@ class Decomposer(
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
-        rendered_tracks: list[_RenderedTrack] = []
-        rendered_tracks.extend(self._speech_rendered_tracks(candidates, gain, duration))
+        candidates, residual_scaled = recover_music_overlap(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        program = separate_program_dialogue(
+            self, master, mixture_scaled, gain, candidates
+        )
+        if program is not None:
+            candidates, residual_scaled, speech_warnings = program
+        recovered = recover_stereo_speakers(
+            self, master, mixture_scaled, gain, candidates
+        )
+        if recovered is not None:
+            candidates = recovered
+            residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
+        echo = recover_echo(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        if echo is not None:
+            candidates, residual_scaled = echo
+        elif master.channels == 1 or (
+            master.channels == 2
+            and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+        ):
+            mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
+            if mono is None:
+                mono = recover_turns(self, mixture_scaled, candidates, residual_scaled)
+            if mono is not None:
+                candidates, residual_scaled = mono
+            split = split_mixed_turn(self, mixture_scaled, candidates)
+            if split is not None:
+                candidates, residual_scaled = split
+        vocal = recover_vocal_dialogue(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        if vocal is None and self.config.refine_crowded_speech:
+            vocal = recover_crowded_bus(
+                self,
+                master,
+                mixture_scaled,
+                candidates,
+                residual_scaled,
+                decoded=mixture,
+                gain=gain,
+            )
+        if vocal is not None:
+            candidates, residual_scaled = vocal
+        candidates = transfer_sung_tracks(self, candidates, residual_scaled)
+        candidates, residual_scaled = repair_soundtrack(
+            self, mixture_scaled, candidates, residual_scaled
+        )
+        rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        music_first = self._music_first_state
+        if music_first is not None and (
+            vocal is not None
+            or music_first.verified_overlap_intervals
+            or music_first.soundtrack_projection_intervals
+            or music_first.soundtrack_faint_turns
+            or music_first.soundtrack_background_turns
+            or (
+                music_first.soundtrack_turn_intervals
+                and music_first.overlap_residual_ratio is not None
+            )
+        ):
+            # The music-first RMS flag was recomputed on the final candidates;
+            # background classification can independently raise the same warning.
+            speech_warnings = [
+                w
+                for w in speech_warnings
+                if w != "possible_unresolved_speech_in_background"
+            ]
+            if music_first.unresolved_overlap:
+                speech_warnings.append("possible_unresolved_speech_in_background")
         warnings = list(speech_warnings)
         if self._blind_separation_warning:
             warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
+        checked = (
+            echo is not None
+            or vocal is not None
+            or any(
+                any(
+                    o in c.origins
+                    for o in (
+                        PROMPTED_ORIGIN,
+                        ANCHOR_CHECK,
+                        ACTIVITY_ORIGIN,
+                        FRAGMENT_ORIGIN,
+                        RESIDUAL_ORIGIN,
+                        PHRASE_ORIGIN,
+                        TURN_ORIGIN,
+                    )
+                )
+                for c in candidates
+            )
+        )
         background_tracks, background_warnings = self._background_tracks(
-            residual_scaled, mixture_scaled, gain, duration
+            residual_scaled,
+            mixture_scaled,
+            gain,
+            duration,
+            reconstruction_dc=float(np.mean(mixture, dtype=np.float64))
+            if checked
+            else None,
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
-        music_first = getattr(self, "_music_first_state", None)
 
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")

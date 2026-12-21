@@ -471,6 +471,14 @@ v0.5.0 针对 WeSpeaker 调整了整段上下文准入：有效语音占比等�
 
 设置 `BVR_RUN_INTEGRATION=1`、`BVR_MERGED_DIALOGUE_AUDIO`（原始媒体）和 `BVR_MERGED_DIALOGUE_BASELINE`（上述两轨基线项目目录），运行 `pytest -q tests/test_integration_recurrent_voices.py`。模型使用本地缓存，可通过 `BVR_MODELS_DIR` 指定。
 
+两声道中真实重叠说话的分轨质量、同人叠录/回声/配乐对照与复现命令见[两声道重叠对白回归](STEREO_EVALUATION.md)。
+
+### 熊二片段：背景与人声未完全分开（BV14bC1zAEES）
+
+[《这一次，熊二踏上了一场未知的寻找。》](https://www.bilibili.com/video/BV14bC1zAEES/)（59.221 秒）在 `1d32e06` 上未指定人数，实际路由为 `music_first:overlap_separation`。用户逐轨试听后反馈：“background 与人声未完全剥离”。用户未标注时间点、说话人或串音方向。复听时可在同一位置切换原音、`background.wav` 和说话人轨；目前仅记录听感，不作为逐段标注或人数真值。
+
+后续复现定位到了两段完全落在背景里的对白。分轨前后对照、仍未解决的片段，以及《何蛊》的双向串音回归见[配乐中文对白评测](MANDARIN_SOUNDTRACK_EVALUATION.md)。
+
 ## 全量验收建议
 
 1. Libri2Mix test-clean `min` 与 `max`，加 SparseLibriMix 重叠率曲线。

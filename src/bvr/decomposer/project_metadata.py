@@ -3,8 +3,22 @@
 from __future__ import annotations
 
 from ..timeline import Track, TrackKind
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
+from .crowded_dialogue import ORIGIN as AUDITION_ORIGIN
+from .echo_recovery import ORIGIN as ECHO_ORIGIN
+from .four_dialogue import ORIGIN as FOUR_ORIGIN
+from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
+from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
+from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .remix_sources import ORIGIN as REMIX_ORIGIN
+from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
+from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .stereo_recovery import STEREO_ORIGIN
+from .subset_recovery import ORIGIN as SUBSET_ORIGIN
+from .turn_export import ORIGIN as TURN_ORIGIN
 from .types import _MusicFirstState, _SpeechCandidate
+from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
 
 class ProjectMetadataMixin(_DecomposerContext):
@@ -23,9 +37,70 @@ class ProjectMetadataMixin(_DecomposerContext):
             "max_speakers": cfg.max_speakers,
             "speaker_count_estimated": cfg.num_speakers == -1,
             "speakers_extracted": len(candidates),
+            "soundtrack_residual_copies": list(music_first.soundtrack_residual_copies)
+            if music_first
+            else [],
+            "soundtrack_returned_words": list(music_first.soundtrack_returned_words)
+            if music_first
+            else [],
+            "soundtrack_completed_dialogue": list(
+                music_first.soundtrack_completed_dialogue
+            )
+            if music_first
+            else [],
+            "soundtrack_faint_turns": list(music_first.soundtrack_faint_turns)
+            if music_first
+            else [],
+            "soundtrack_singing_from_background": list(
+                music_first.soundtrack_singing_from_background
+            )
+            if music_first
+            else [],
+            "soundtrack_singing_from_speech": list(
+                music_first.soundtrack_singing_from_speech
+            )
+            if music_first
+            else [],
+            "soundtrack_sung_tails": list(music_first.soundtrack_sung_tails)
+            if music_first
+            else [],
+            "soundtrack_partial_turns": list(music_first.soundtrack_partial_turns)
+            if music_first
+            else [],
+            "soundtrack_background_turns": list(music_first.soundtrack_background_turns)
+            if music_first
+            else [],
             "separation_route": (
                 f"music_first:{music_first.route}"
                 if music_first is not None
+                else STEREO_ORIGIN
+                if any(STEREO_ORIGIN in c.origins for c in candidates)
+                else ECHO_ORIGIN
+                if any(ECHO_ORIGIN in c.origins for c in candidates)
+                else TURN_ORIGIN
+                if any(TURN_ORIGIN in c.origins for c in candidates)
+                else SUBSET_ORIGIN
+                if any(SUBSET_ORIGIN in c.origins for c in candidates)
+                else AUDITION_ORIGIN
+                if any(AUDITION_ORIGIN in c.origins for c in candidates)
+                else FOUR_ORIGIN
+                if any(FOUR_ORIGIN in c.origins for c in candidates)
+                else FRAGMENT_ORIGIN
+                if any(FRAGMENT_ORIGIN in c.origins for c in candidates)
+                else REMIX_ORIGIN
+                if any(REMIX_ORIGIN in c.origins for c in candidates)
+                else "mono:verified_speech_phrases"
+                if any(PHRASE_ORIGIN in c.origins for c in candidates)
+                else "mono:verified_residual_triple"
+                if any(RESIDUAL_ORIGIN in c.origins for c in candidates)
+                else "mono:verified_wideband"
+                if any(WIDEBAND_ORIGIN in c.origins for c in candidates)
+                else "mono:activity_checked"
+                if any(ACTIVITY_ORIGIN in c.origins for c in candidates)
+                else "mono:target_checked"
+                if any(PROMPTED_ORIGIN in c.origins for c in candidates)
+                else "mono:independent_speech"
+                if any(CONSENSUS_ORIGIN in c.origins for c in candidates)
                 else "conventional"
             ),
             "music_first_reconstruction_error": (
@@ -36,6 +111,17 @@ class ProjectMetadataMixin(_DecomposerContext):
             "music_first_speech_turns": (
                 music_first.speech_turns if music_first is not None else None
             ),
+            "soundtrack_turn_intervals": list(music_first.soundtrack_turn_intervals)
+            if music_first
+            else [],
+            "soundtrack_projection_intervals": list(
+                music_first.soundtrack_projection_intervals
+            )
+            if music_first
+            else [],
+            "soundtrack_rejected_turns": music_first.soundtrack_rejected_turns
+            if music_first
+            else 0,
             "music_first_vocal_music_intervals": (
                 [list(interval) for interval in music_first.vocal_music_intervals]
                 if music_first is not None
@@ -55,6 +141,27 @@ class ProjectMetadataMixin(_DecomposerContext):
                 and music_first.overlap_residual_ratio is not None
                 else None
             ),
+            **(
+                {
+                    "music_first_verified_overlap_intervals": list(
+                        music_first.verified_overlap_intervals
+                    ),
+                    "music_first_spatial_overlap_intervals": list(
+                        music_first.spatial_overlap_intervals
+                    ),
+                }
+                if music_first and music_first.verified_overlap_intervals
+                else {}
+            ),
+            **(
+                {
+                    "music_first_transferred_singing_intervals": list(
+                        music_first.transferred_singing_intervals
+                    )
+                }
+                if music_first and music_first.transferred_singing_intervals
+                else {}
+            ),
             "music_first_unresolved_overlap": (
                 music_first.unresolved_overlap if music_first is not None else False
             ),
@@ -68,6 +175,9 @@ class ProjectMetadataMixin(_DecomposerContext):
                 "sepformer-libri3mix" if self._blind_separator is not None else None
             ),
             "continuous_sepformer_stems": cfg.continuous_sepformer_stems,
+            "refine_crowded_speech": cfg.refine_crowded_speech,
+            "cinematic_vocals": cfg.cinematic_vocals,
+            "recover_dialogue_gaps": cfg.recover_dialogue_gaps,
             "background_separated": any(
                 track.kind is TrackKind.BACKGROUND for track in tracks
             ),
