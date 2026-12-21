@@ -129,7 +129,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                     f"crosstalk_gated_seconds={candidate.crosstalk_gated_seconds:.3f}"
                 )
             if candidate.identity_ambiguous:
-                notes.append("identity withheld: top candidates are too close")
+                notes.append("identity withheld: ambiguous gallery assignment")
             if "recurrent_voice_split" in candidate.origins:
                 notes.append(
                     "recurring voices assigned by time within the extracted stem; any gating time precedes the split"
@@ -285,6 +285,8 @@ class SpeechRenderingMixin(_DecomposerContext):
             # Candidate analysis always extracts a voiceprint for consistency,
             # duplicate suppression, and optional gallery identity mapping.
             models.append(self.config.voiceprint_model)
+            if candidate.identity_model is not None:
+                models.append(candidate.identity_model)
             rendered.append(
                 _RenderedTrack(
                     track_id=track_id,

@@ -133,6 +133,36 @@ class SepFormerInitialMixin(_DecomposerContext):
             grouped.setdefault(find(position), []).append(item)
         return list(grouped.values())
 
+    def _recover_distinct_stems(
+        self,
+        selected: list[tuple[int, float, _SpeechCandidate]],
+        alternatives: list[tuple[int, float, _SpeechCandidate]],
+    ) -> list[tuple[int, float, _SpeechCandidate]]:
+        """Keep an extra mask only when both views distinguish it from every retained voice."""
+        anchors = []
+        for _, _, candidate in selected:
+            views = self._stem_identity_views(candidate)
+            if views is None:
+                return []
+            anchors.append(views)
+        extra: list[tuple[int, float, _SpeechCandidate]] = []
+        for item in alternatives:
+            if len(selected) + len(extra) >= self.config.max_speakers:
+                break
+            views = self._stem_identity_views(item[2])
+            if views is None:
+                continue
+            own = float(views[0] @ views[1])
+            if any(
+                float(np.max(views @ other.T)) + self._engine_config.match_margin
+                >= min(own, float(other[0] @ other[1]))
+                for other in anchors
+            ):
+                continue
+            extra.append(item)
+            anchors.append(views)
+        return extra
+
     def _separate_initial_speakers_gated(
         self,
         mixture: np.ndarray,
@@ -247,6 +277,29 @@ class SepFormerInitialMixin(_DecomposerContext):
             groups = self._group_echo_speaker_stems(ranked, raw_stems, self.sample_rate)
         echo_collapse = len(groups) < len(ranked)
         selected_groups = groups[:desired]
+        recovered_indices: set[int] = set()
+        if (
+            not explicit
+            and self.config.enable_blind_speaker_discovery
+            and self.config.enforce_extraction_consistency
+            and not echo_collapse
+            and len(selected_groups) < min(self.config.max_speakers, len(raw_stems))
+        ):
+            alternatives = [group[0] for group in groups[desired:]]
+            for index, (correlation, rms) in enumerate(zip(correlations, rms_values)):
+                if 0.35 <= correlation < 0.50 and rms >= 0.20 * max_rms:
+                    candidate = self._analyze_candidate(raw_stems[index], origin)
+                    if candidate is not None:
+                        alternatives.append((index, correlation, candidate))
+            if alternatives:
+                alternatives.sort(
+                    key=lambda item: item[1] * rms_values[item[0]], reverse=True
+                )
+                extra = self._recover_distinct_stems(
+                    [group[0] for group in selected_groups], alternatives
+                )
+                recovered_indices.update(index for index, _, _ in extra)
+                selected_groups.extend([item] for item in extra)
         selected_items = [item for group in selected_groups for item in group]
         selected_indices = [item[0] for item in selected_items]
         stem_matrix = np.stack(
@@ -284,6 +337,11 @@ class SepFormerInitialMixin(_DecomposerContext):
             candidate, matched_cluster, gated_ok = self._align_blind_candidate(
                 candidate, prototypes
             )
+            if group[0][0] in recovered_indices:
+                candidate.origins = (
+                    *candidate.origins,
+                    "sepformer:voiceprint_recovery",
+                )
             if gated_ok is True and matched_cluster is not None:
                 covered_clusters.add(matched_cluster)
             elif gated_ok is False:

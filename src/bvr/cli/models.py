@@ -42,6 +42,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
         include_music_separation=not args.voiceprint_only,
         include_eres2net=True,
         include_wespeaker_en=True,
+        include_titanet=args.titanet,
         download=True,
     )
     rows = model_status(args.models_dir)

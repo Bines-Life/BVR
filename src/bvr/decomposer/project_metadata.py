@@ -101,6 +101,12 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(PROMPTED_ORIGIN in c.origins for c in candidates)
                 else "mono:independent_speech"
                 if any(CONSENSUS_ORIGIN in c.origins for c in candidates)
+                else "gallery_guided"
+                if any(
+                    origin.startswith("sepformer:gallery_")
+                    for c in candidates
+                    for origin in c.origins
+                )
                 else "conventional"
             ),
             "music_first_reconstruction_error": (
@@ -207,4 +213,21 @@ class ProjectMetadataMixin(_DecomposerContext):
                 3,
             ),
             "voiceprint_model": cfg.voiceprint_model,
+            "gallery_guided_requested": cfg.gallery_guided,
+            "gallery_recursive_separation": any(
+                origin
+                in (
+                    "sepformer:gallery_recursive",
+                    "sepformer:gallery_rate_recursive",
+                    "sepformer:gallery_anchor_group",
+                )
+                for c in candidates
+                for origin in c.origins
+            ),
+            "gallery_local_reference": any(
+                "gallery:local_reference" in c.origins for c in candidates
+            ),
+            "gallery_model": self._identity_config.embedding_model
+            if self._gallery is not None
+            else None,
         }

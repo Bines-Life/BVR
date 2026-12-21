@@ -68,11 +68,32 @@ WESPEAKER_EN_R34_LM_MODEL = ModelAsset(
     license="Apache-2.0",
 )
 
+TITANET_LARGE_MODEL = ModelAsset(
+    key="titanet_large",
+    filename="nemo_en_titanet_large.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speaker-recongition-models/nemo_en_titanet_large.onnx"
+    ),
+    sha256="d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77",
+    size=101_405_493,
+    license="CC-BY-4.0",
+)
+
 SPEAKER_MODEL_IDS = {
     "campplus": "3dspeaker-campplus-zh-cn-16k-common-v1",
     "eres2net_base": "3dspeaker-eres2net-base-200k-zh-cn-16k-v1",
     "wespeaker_en_r34_lm": "wespeaker-en-voxceleb-resnet34-lm-v1",
+    "titanet_large": "nemo-en-titanet-large-v1",
+    "eres2net_wespeaker": "bvr-eres2net-base-wespeaker-r34-lm-3to1-v1",
 }
+
+
+def speaker_model_components(name: str) -> tuple[str, ...]:
+    if name == "eres2net_wespeaker":
+        return ("eres2net_base", "wespeaker_en_r34_lm")
+    return (name,)
+
 
 SILERO_VAD_MODEL = ModelAsset(
     key="silero_vad",
@@ -294,6 +315,7 @@ MODEL_ASSETS = (
     CAMPPUS_MODEL,
     ERES2NET_BASE_MODEL,
     WESPEAKER_EN_R34_LM_MODEL,
+    TITANET_LARGE_MODEL,
     SILERO_VAD_MODEL,
     GTCRN_MODEL,
     AUDIO_TAGGER_MODEL,
@@ -330,6 +352,7 @@ class ModelPaths:
     convtasnet_libri3mix_16k: Path | None = None
     convtasnet_libri2mix_16k: Path | None = None
     cinematic: Path | None = None
+    titanet_large: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:
@@ -359,5 +382,13 @@ class ModelPaths:
                 self.wespeaker_en_r34_lm,
                 SPEAKER_MODEL_IDS[name],
                 WESPEAKER_EN_R34_LM_MODEL.sha256,
+            )
+        if name == "titanet_large":
+            if self.titanet_large is None:
+                raise ModelUnavailableError("TitaNet-Large 模型未启用或未安装")
+            return (
+                self.titanet_large,
+                SPEAKER_MODEL_IDS[name],
+                TITANET_LARGE_MODEL.sha256,
             )
         raise ValueError(f"未知说话人模型：{name}")

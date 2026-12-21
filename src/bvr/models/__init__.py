@@ -19,6 +19,7 @@ from .manifest import (
     SPLEETER_ACCOMPANIMENT_MODEL,
     SPLEETER_ARCHIVE,
     SPLEETER_VOCALS_MODEL,
+    TITANET_LARGE_MODEL,
     VOXLOCK_ARCHIVE,
     VOXLOCK_CHUNK_MODEL,
     VOXLOCK_ENROLL_MODEL,
@@ -26,6 +27,7 @@ from .manifest import (
     ArchiveAsset,
     ModelAsset,
     ModelPaths,
+    speaker_model_components,
 )
 from .storage import (
     default_data_dir,
@@ -53,6 +55,7 @@ __all__ = [
     "SPLEETER_ACCOMPANIMENT_MODEL",
     "SPLEETER_ARCHIVE",
     "SPLEETER_VOCALS_MODEL",
+    "TITANET_LARGE_MODEL",
     "VOXLOCK_ARCHIVE",
     "VOXLOCK_CHUNK_MODEL",
     "VOXLOCK_ENROLL_MODEL",
@@ -65,4 +68,5 @@ __all__ = [
     "ensure_models",
     "file_sha256",
     "model_status",
+    "speaker_model_components",
 ]

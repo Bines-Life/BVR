@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -19,13 +20,16 @@ from ..audio import (
     peak_dbfs,
     rms_dbfs,
 )
-from ..config import EngineConfig
-from ..embedding import (
-    CamPlusEmbedder,
-)
+from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
+from ..embedding import load_speaker_embedder
 from ..errors import BvrError, GalleryError, ModelError, ModelMismatchError
 from ..gallery import Gallery
-from ..models import ModelPaths, ensure_models
+from ..models import (
+    SPEAKER_MODEL_IDS,
+    ModelPaths,
+    ensure_models,
+    speaker_model_components,
+)
 from ..semantic import SemanticAssessor
 from ..separation import (
     SepFormerSeparator,
@@ -115,6 +119,8 @@ class Decomposer(
         gallery_path: Path | str | None = None,
     ):
         self.config = config or DecompositionConfig()
+        if self.config.gallery_guided and gallery_path is None:
+            raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         cfg = self.config
         self._models_dir = Path(models_dir).expanduser() if models_dir else None
         use_blind_separation = (
@@ -122,6 +128,7 @@ class Decomposer(
             and find_spec("torch") is not None
             and find_spec("speechbrain") is not None
         )
+        components = speaker_model_components(cfg.voiceprint_model)
         if cfg.cinematic_vocals and find_spec("torch") is None:
             raise ModelError("影视歌声复核需要 PyTorch，请安装 bvr[sepformer]")
         self._cinematic = None
@@ -135,13 +142,14 @@ class Decomposer(
             include_blind_separation=use_blind_separation,
             include_music_separation=cfg.enable_music_separation,
             include_eres2net=(
-                cfg.voiceprint_model == "eres2net_base"
+                "eres2net_base" in components
                 or (
                     cfg.enable_diarization
                     and cfg.diarization_embedding == "eres2net_base"
                 )
             ),
-            include_wespeaker_en=(cfg.voiceprint_model == "wespeaker_en_r34_lm"),
+            include_wespeaker_en="wespeaker_en_r34_lm" in components,
+            include_titanet="titanet_large" in components,
             download=cfg.auto_download,
         )
         self._engine_config = EngineConfig(
@@ -152,15 +160,12 @@ class Decomposer(
             enable_semantic_filter=cfg.enable_event_tracks,
             embedding_model=cfg.voiceprint_model,
             use_full_context_embedding=cfg.use_full_context_embedding,
+            legacy_raw_context=cfg.legacy_raw_context,
         )
-        embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
-            self.models.speaker_model(cfg.voiceprint_model)
+        self._embedder, self._speaker_model_sha256 = load_speaker_embedder(
+            self.models, self._engine_config
         )
-        self._embedder = CamPlusEmbedder(
-            embedder_path,
-            self._engine_config,
-            model_id=self._speaker_model_id,
-        )
+        self._speaker_model_id = self._embedder.model_id
         self._segmenter = SileroSegmenter(self.models.silero_vad, self._engine_config)
         self._semantic = (
             SemanticAssessor(
@@ -255,25 +260,67 @@ class Decomposer(
         )
         self._music_first_state: _MusicFirstState | None = None
         self._gallery: Gallery | None = None
+        self._identity_config = self._engine_config
+        self._identity_embedder = self._embedder
         self._gallery_warning = ""
         if gallery_path is not None:
             path = Path(gallery_path).expanduser()
             if path.is_file():
                 try:
-                    self._gallery = Gallery(
-                        path,
-                        model_id=self._embedding_recipe_id,
-                        model_sha256=self._speaker_model_sha256,
-                        embedding_dim=self._embedder.dim,
-                    )
-                except (GalleryError, ModelMismatchError, ValueError) as exc:
+                    self._open_identity_gallery(path)
+                except (
+                    GalleryError,
+                    ModelError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                ) as exc:
                     self._gallery_warning = f"声纹库不可用：{exc}"
             else:
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
 
-    @property
-    def _embedding_recipe_id(self) -> str:
-        return f"{self._speaker_model_id}{self._engine_config.embedding_recipe_suffix}"
+    def _open_identity_gallery(self, path: Path) -> None:
+        recipe = Gallery.stored_model_id(path)
+        base = recipe.partition(":")[0] if recipe else self._speaker_model_id
+        if base == self._speaker_model_id:
+            config, embedder = self._engine_config, self._embedder
+            fingerprint = self._speaker_model_sha256
+        elif self._gallery is not None and base == self._identity_embedder.model_id:
+            config, embedder = self._identity_config, self._identity_embedder
+            fingerprint = self._gallery.model_sha256
+        else:
+            name = next(
+                (key for key, value in SPEAKER_MODEL_IDS.items() if value == base), None
+            )
+            if name is None:
+                raise ModelMismatchError(f"声纹库使用未知模型 {base}")
+            config = replace(
+                self._engine_config,
+                embedding_model=name,
+                match_threshold=SPEAKER_MODEL_MATCH_THRESHOLDS[name],
+            )
+            components = speaker_model_components(name)
+            paths = ensure_models(
+                self._models_dir,
+                include_denoiser=False,
+                include_semantic=False,
+                include_eres2net="eres2net_base" in components,
+                include_wespeaker_en="wespeaker_en_r34_lm" in components,
+                include_titanet="titanet_large" in components,
+                download=self.config.auto_download,
+            )
+            embedder, fingerprint = load_speaker_embedder(paths, config)
+        gallery = Gallery(
+            path,
+            model_id=base + config.embedding_recipe_suffix,
+            model_sha256=fingerprint,
+            embedding_dim=embedder.dim,
+        )
+        self._identity_config, self._identity_embedder, self._gallery = (
+            config,
+            embedder,
+            gallery,
+        )
 
     def decompose(
         self,

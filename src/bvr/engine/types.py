@@ -33,6 +33,29 @@ class _AnalysisInternal:
     windows: tuple[_WindowInternal, ...]
     regions: tuple[_RegionInternal, ...]
     consistency: float
+    full_context_level_range_db: float | None = None
+
+
+def _speech_level_range_db(
+    samples: np.ndarray, segments: Sequence[SpeechSegment], sample_rate: int
+) -> float | None:
+    """Measure speech-level variation without counting silence between VAD spans."""
+    frame_size = sample_rate // 50
+    powers = []
+    for segment in segments:
+        audio = samples[segment.start_sample : segment.end_sample]
+        count = len(audio) // frame_size
+        if count:
+            frames = audio[: count * frame_size].reshape(count, frame_size)
+            powers.append(np.mean(np.square(frames, dtype=np.float64), axis=1))
+    if not powers:
+        return None
+    power = np.concatenate(powers)
+    positive = power[power > 0.0]
+    if len(positive) < 10:
+        return None
+    low, high = np.percentile(positive, [10, 90])
+    return float(10.0 * np.log10(high / low))
 
 
 def _clip_unit(value: float) -> float:
