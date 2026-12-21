@@ -1,6 +1,6 @@
 """Compare the unknown-count decomposer on a stereo mix and its exact downmix.
 
-Use the public source clips listed in docs/STEREO_EVALUATION.md. Never feed
+Use public source clips from the stereo evaluation setup. Never feed
 reference stems or pan coefficients to the decomposer.
 """
 
