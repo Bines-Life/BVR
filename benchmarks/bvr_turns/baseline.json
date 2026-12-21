@@ -1,0 +1,4536 @@
+{
+  "asr": {
+    "model": "mlx-community/whisper-large-v3-mlx",
+    "revision": "49e6aa286ad60c14352c404340ded53710378a11",
+    "mlx_whisper": "0.4.3",
+    "language": "per-case",
+    "task": "transcribe",
+    "temperature": 0.0,
+    "condition_on_previous_text": false
+  },
+  "total": {
+    "clips": 20,
+    "count_correct": 8,
+    "under": 2,
+    "over": 10,
+    "all_8db": 3,
+    "reference_units": 1313,
+    "output_errors": 950,
+    "output_pi_wer": 0.7235338918507236,
+    "mix_errors": 1766,
+    "mix_pi_wer": 1.345011424219345,
+    "source_errors": 192,
+    "source_pi_wer": 0.14623000761614624,
+    "speakers": 68,
+    "turns": 136,
+    "correct_turns": 99,
+    "both_turns_correct": 41,
+    "no_dominant": 21,
+    "perfect": 3,
+    "target_pair_collision_clips": 4
+  },
+  "groups": {
+    "condition": {
+      "ordinary": {
+        "clips": 10,
+        "count_correct": 3,
+        "under": 0,
+        "over": 7,
+        "all_8db": 2,
+        "reference_units": 648,
+        "output_errors": 369,
+        "output_pi_wer": 0.5694444444444444,
+        "mix_errors": 868,
+        "mix_pi_wer": 1.3395061728395061,
+        "source_errors": 110,
+        "source_pi_wer": 0.1697530864197531,
+        "speakers": 34,
+        "turns": 68,
+        "correct_turns": 57,
+        "both_turns_correct": 25,
+        "no_dominant": 7,
+        "perfect": 2,
+        "target_pair_collision_clips": 0
+      },
+      "similar": {
+        "clips": 10,
+        "count_correct": 5,
+        "under": 2,
+        "over": 3,
+        "all_8db": 1,
+        "reference_units": 665,
+        "output_errors": 581,
+        "output_pi_wer": 0.8736842105263158,
+        "mix_errors": 898,
+        "mix_pi_wer": 1.350375939849624,
+        "source_errors": 82,
+        "source_pi_wer": 0.12330827067669173,
+        "speakers": 34,
+        "turns": 68,
+        "correct_turns": 42,
+        "both_turns_correct": 16,
+        "no_dominant": 14,
+        "perfect": 1,
+        "target_pair_collision_clips": 4
+      }
+    },
+    "count": {
+      "2": {
+        "clips": 4,
+        "count_correct": 4,
+        "under": 0,
+        "over": 0,
+        "all_8db": 3,
+        "reference_units": 162,
+        "output_errors": 79,
+        "output_pi_wer": 0.4876543209876543,
+        "mix_errors": 151,
+        "mix_pi_wer": 0.9320987654320988,
+        "source_errors": 21,
+        "source_pi_wer": 0.12962962962962962,
+        "speakers": 8,
+        "turns": 16,
+        "correct_turns": 14,
+        "both_turns_correct": 7,
+        "no_dominant": 1,
+        "perfect": 3,
+        "target_pair_collision_clips": 1
+      },
+      "3": {
+        "clips": 8,
+        "count_correct": 1,
+        "under": 1,
+        "over": 6,
+        "all_8db": 0,
+        "reference_units": 447,
+        "output_errors": 408,
+        "output_pi_wer": 0.912751677852349,
+        "mix_errors": 570,
+        "mix_pi_wer": 1.2751677852348993,
+        "source_errors": 52,
+        "source_pi_wer": 0.116331096196868,
+        "speakers": 24,
+        "turns": 48,
+        "correct_turns": 32,
+        "both_turns_correct": 11,
+        "no_dominant": 8,
+        "perfect": 0,
+        "target_pair_collision_clips": 2
+      },
+      "4": {
+        "clips": 4,
+        "count_correct": 2,
+        "under": 0,
+        "over": 2,
+        "all_8db": 0,
+        "reference_units": 320,
+        "output_errors": 183,
+        "output_pi_wer": 0.571875,
+        "mix_errors": 454,
+        "mix_pi_wer": 1.41875,
+        "source_errors": 17,
+        "source_pi_wer": 0.053125,
+        "speakers": 16,
+        "turns": 32,
+        "correct_turns": 23,
+        "both_turns_correct": 10,
+        "no_dominant": 8,
+        "perfect": 0,
+        "target_pair_collision_clips": 0
+      },
+      "5": {
+        "clips": 4,
+        "count_correct": 1,
+        "under": 1,
+        "over": 2,
+        "all_8db": 0,
+        "reference_units": 384,
+        "output_errors": 280,
+        "output_pi_wer": 0.7291666666666666,
+        "mix_errors": 591,
+        "mix_pi_wer": 1.5390625,
+        "source_errors": 102,
+        "source_pi_wer": 0.265625,
+        "speakers": 20,
+        "turns": 40,
+        "correct_turns": 30,
+        "both_turns_correct": 13,
+        "no_dominant": 4,
+        "perfect": 0,
+        "target_pair_collision_clips": 1
+      }
+    },
+    "language": {
+      "en": {
+        "clips": 10,
+        "count_correct": 3,
+        "under": 0,
+        "over": 7,
+        "all_8db": 2,
+        "reference_units": 629,
+        "output_errors": 255,
+        "output_pi_wer": 0.40540540540540543,
+        "mix_errors": 837,
+        "mix_pi_wer": 1.330683624801272,
+        "source_errors": 38,
+        "source_pi_wer": 0.06041335453100159,
+        "speakers": 34,
+        "turns": 68,
+        "correct_turns": 57,
+        "both_turns_correct": 24,
+        "no_dominant": 2,
+        "perfect": 2,
+        "target_pair_collision_clips": 0
+      },
+      "zh": {
+        "clips": 10,
+        "count_correct": 5,
+        "under": 2,
+        "over": 3,
+        "all_8db": 1,
+        "reference_units": 684,
+        "output_errors": 695,
+        "output_pi_wer": 1.0160818713450293,
+        "mix_errors": 929,
+        "mix_pi_wer": 1.358187134502924,
+        "source_errors": 154,
+        "source_pi_wer": 0.22514619883040934,
+        "speakers": 34,
+        "turns": 68,
+        "correct_turns": 42,
+        "both_turns_correct": 17,
+        "no_dominant": 19,
+        "perfect": 1,
+        "target_pair_collision_clips": 4
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "TURN-ZH-2-SIMILAR",
+      "count": 2,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 15.8310625,
+      "predicted": 2,
+      "units": 40,
+      "errors": {
+        "output": 64,
+        "mix": 40,
+        "source": 8
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        -11.358188064576787,
+        -0.90945562563009
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "国务院  二零一一  年  五月 并提  出  多种  思考  和  提示",
+        "与  陈  妍  希  分别  看  向  对方 而  排名  第  三  位  的  李  尚  洙"
+      ],
+      "asr_text": {
+        "output": [
+          "我可以把你认为是一个人你能够在家里后面在家工作你能够提出很多新的方案提示你能够提出很多新的方案提示",
+          "国务院2011年5月与陈彦熙分别看向对方并提出多种思考和提示而排名第三位的李胜珠"
+        ],
+        "mix": [
+          "国务院2011年5月与陈彦熙分别看向对方并提出多种思考和提示而排名第三位的李尚珠"
+        ],
+        "source": [
+          "国务院2011年5月并提出多种思考和提示",
+          "与陈彦熙分别看向对方而排名第三位的李尚珠"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-2-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-2-SIMILAR/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 33.055,
+      "warnings": [
+        "crosstalk_gate_fallbacks:1",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-2",
+      "condition": "similar",
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.538639485836029,
+            "wespeaker": 0.520355224609375
+          },
+          "selection_percentile": {
+            "camp": 0.9947368421052631,
+            "wespeaker": 0.9789473684210527
+          },
+          "test_cosine": {
+            "camp": 0.4921717047691345,
+            "wespeaker": 0.5143395066261292
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1
+        },
+        "owners": {
+          "A": [
+            1,
+            null
+          ],
+          "B": [
+            1,
+            1
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 57506,
+            "text": "国务院  二零一一  年  五月",
+            "owner": 1,
+            "support": [
+              0.31176470588235294,
+              0.6411764705882353
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 59426,
+            "end": 117906,
+            "text": "与  陈  妍  希  分别  看  向  对方",
+            "owner": 1,
+            "support": [
+              0.27071823204419887,
+              0.6464088397790055
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 123073,
+            "end": 181600,
+            "text": "并提  出  多种  思考  和  提示",
+            "owner": null,
+            "support": [
+              0.2692307692307692,
+              0.4725274725274725
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 182880,
+            "end": 244497,
+            "text": "而  排名  第  三  位  的  李  尚  洙",
+            "owner": 1,
+            "support": [
+              0.20114942528735633,
+              0.6551724137931034
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 2,
+        "both_turns_correct": 1,
+        "no_dominant": 1,
+        "split_roles": [],
+        "target_pairs_sharing_track": [
+          "AB"
+        ],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-2-ORDINARY",
+      "count": 2,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 15.8310625,
+      "predicted": 2,
+      "units": 43,
+      "errors": {
+        "output": 6,
+        "mix": 37,
+        "source": 5
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        10.32850405394836,
+        11.416096759724784
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "国务院  二零一一  年  五月 并提  出  多种  思考  和  提示",
+        "几  个  亿美  元  的  项目  不  断  出现 严格  搜集  和  固定  相关  证据"
+      ],
+      "asr_text": {
+        "output": [
+          "服务院2011年5月并提出多种思考和提示",
+          "几个亿美元的项目不断出现严格搜集和固定相关证据"
+        ],
+        "mix": [
+          "国务院2011年5月几个亿美元的项目不断出现并提出多种思考和提示严格搜集和固定相关证据"
+        ],
+        "source": [
+          "国务院2011年5月并提出多种思考和提示",
+          "几个亿美元的项目不断出现严格搜集和固定相关证据"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-2-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-2-ORDINARY/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 7.487,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-2",
+      "condition": "ordinary",
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.29380545020103455,
+            "wespeaker": 0.2719583809375763
+          },
+          "selection_percentile": {
+            "camp": 0.5578947368421052,
+            "wespeaker": 0.6105263157894737
+          },
+          "test_cosine": {
+            "camp": 0.292758047580719,
+            "wespeaker": 0.2300875037908554
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            1
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 57506,
+            "text": "国务院  二零一一  年  五月",
+            "owner": 0,
+            "support": [
+              0.6647058823529411,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 59426,
+            "end": 117953,
+            "text": "几  个  亿美  元  的  项目  不  断  出现",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.7687861271676301
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 123073,
+            "end": 181600,
+            "text": "并提  出  多种  思考  和  提示",
+            "owner": 0,
+            "support": [
+              0.7417582417582418,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 182880,
+            "end": 244415,
+            "text": "严格  搜集  和  固定  相关  证据",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.7564766839378239
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 2,
+        "no_dominant": 0,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": true
+      }
+    },
+    {
+      "id": "TURN-ZH-3-SIMILAR",
+      "count": 3,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.2499375,
+      "predicted": 2,
+      "units": 64,
+      "errors": {
+        "output": 38,
+        "mix": 84,
+        "source": 8
+      },
+      "asr_assignment": [
+        null,
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        null,
+        1.8337567979202765,
+        11.536913635614335
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "她  表示  最  重要  的  就  是  诚恳 搜狐  娱乐  讯  据  台湾  媒体  报道",
+        "呼救  报警  时  称  有  人  入  屋  行凶 这  相当  于  左  兜  掏  右  兜",
+        "所  内  民警  宿舍  楼  突发  大火 建设  一批  大型  渔政  船"
+      ],
+      "asr_text": {
+        "output": [
+          "呼救报警时称有人入屋行凶这相当于左兜掏右兜高湖娱乐圈据台湾",
+          "城内民警宿舍楼突发大火建设一批大型余证船谢谢大家"
+        ],
+        "mix": [
+          "他表示最重要的就是诚恳呼救报警时趁有人入屋行凶所内民警宿舍楼突发大火这相当于左兜掏右兜搜狐娱乐圈据台湾媒体报道建设一批大型余证船"
+        ],
+        "source": [
+          "他表示最重要的就是诚恳搜狐娱乐圈据台湾媒体报道",
+          "呼救报警时称有人入屋行凶这相当于左兜掏右兜",
+          "所内民警宿舍楼突发大火建设一批大型余证船谢谢大家"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-3-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-3-SIMILAR/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 30.89,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-3",
+      "condition": "similar",
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.5148187875747681,
+            "wespeaker": 0.547159731388092
+          },
+          "selection_percentile": {
+            "camp": 0.9736842105263158,
+            "wespeaker": 0.9842105263157894
+          },
+          "test_cosine": {
+            "camp": 0.5162549018859863,
+            "wespeaker": 0.48409098386764526
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": null,
+          "B": 0,
+          "C": 1
+        },
+        "owners": {
+          "A": [
+            null,
+            0
+          ],
+          "B": [
+            0,
+            0
+          ],
+          "C": [
+            1,
+            1
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 60736,
+            "text": "她  表示  最  重要  的  就  是  诚恳",
+            "owner": null,
+            "support": [
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 62656,
+            "end": 124207,
+            "text": "呼救  报警  时  称  有  人  入  屋  行凶",
+            "owner": 0,
+            "support": [
+              0.7823834196891192,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 129327,
+            "end": 178128,
+            "text": "所  内  民警  宿舍  楼  突发  大火",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.631578947368421
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 179408,
+            "end": 228303,
+            "text": "这  相当  于  左  兜  掏  右  兜",
+            "owner": 0,
+            "support": [
+              0.6993464052287581,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 237263,
+            "end": 299103,
+            "text": "搜狐  娱乐  讯  据  台湾  媒体  报道",
+            "owner": 0,
+            "support": [
+              0.5401069518716578,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "C",
+            "start": 301983,
+            "end": 354079,
+            "text": "建设  一批  大型  渔政  船",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.743421052631579
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 2,
+        "no_dominant": 1,
+        "split_roles": [],
+        "target_pairs_sharing_track": [
+          "AB"
+        ],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-3-ORDINARY",
+      "count": 3,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.2499375,
+      "predicted": 4,
+      "units": 61,
+      "errors": {
+        "output": 22,
+        "mix": 78,
+        "source": 10
+      },
+      "asr_assignment": [
+        1,
+        2,
+        3
+      ],
+      "si_sdr_db": [
+        5.815558094564198,
+        19.43347635344056,
+        12.415120417481445
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "她  表示  最  重要  的  就  是  诚恳 搜狐  娱乐  讯  据  台湾  媒体  报道",
+        "住  建  部  官员  发表  文章  指出 据  香港  媒体  报导",
+        "所  内  民警  宿舍  楼  突发  大火 建设  一批  大型  渔政  船"
+      ],
+      "asr_text": {
+        "output": [
+          "他们的主题就是唱歌报道",
+          "他表示最重要的就是诚恳搜狐娱乐圈据台湾媒体报道",
+          "驻建部官员发表文章指出据香港媒体报道",
+          "城内民警宿舍楼突发大火建设一批大型余证船谢谢大家"
+        ],
+        "mix": [
+          "他表示最重要的就是诚恳驻建部官员发表文章指出所内民警宿舍楼突发大火据香港媒体报道搜狐娱乐圈据台湾媒体报道建设一批大型余政船"
+        ],
+        "source": [
+          "他表示最重要的就是诚恳搜狐娱乐圈据台湾媒体报道",
+          "驻建部官员发表文章指出据香港媒体报道",
+          "所内民警宿舍楼突发大火建设一批大型余证船谢谢大家"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-3-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-3-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-3-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-ZH-3-ORDINARY/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 41.694,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-3",
+      "condition": "ordinary",
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.2600328326225281,
+            "wespeaker": 0.22010637819766998
+          },
+          "selection_percentile": {
+            "camp": 0.4368421052631579,
+            "wespeaker": 0.4368421052631579
+          },
+          "test_cosine": {
+            "camp": 0.2837906777858734,
+            "wespeaker": 0.27280813455581665
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 1,
+          "B": 2,
+          "C": 3
+        },
+        "owners": {
+          "A": [
+            null,
+            1
+          ],
+          "B": [
+            2,
+            2
+          ],
+          "C": [
+            3,
+            3
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 60736,
+            "text": "她  表示  最  重要  的  就  是  诚恳",
+            "owner": null,
+            "support": [
+              0.3879781420765027,
+              0.26229508196721313,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 62656,
+            "end": 108087,
+            "text": "住  建  部  官员  发表  文章  指出",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9849624060150376,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 129327,
+            "end": 178128,
+            "text": "所  内  民警  宿舍  楼  突发  大火",
+            "owner": 3,
+            "support": [
+              0.375,
+              0.0,
+              0.0,
+              0.618421052631579
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 179408,
+            "end": 228463,
+            "text": "据  香港  媒体  报导",
+            "owner": 2,
+            "support": [
+              0.09523809523809523,
+              0.0,
+              0.7904761904761904,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 237263,
+            "end": 299103,
+            "text": "搜狐  娱乐  讯  据  台湾  媒体  报道",
+            "owner": 1,
+            "support": [
+              0.2887700534759358,
+              0.5454545454545454,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 301983,
+            "end": 354079,
+            "text": "建设  一批  大型  渔政  船",
+            "owner": 3,
+            "support": [
+              0.2565789473684211,
+              0.0,
+              0.0,
+              0.7368421052631579
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 5,
+        "both_turns_correct": 2,
+        "no_dominant": 1,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-4-SIMILAR",
+      "count": 4,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 26.8905625,
+      "predicted": 4,
+      "units": 81,
+      "errors": {
+        "output": 62,
+        "mix": 118,
+        "source": 5
+      },
+      "asr_assignment": [
+        1,
+        2,
+        3,
+        0
+      ],
+      "si_sdr_db": [
+        -14.028310415006304,
+        -9.523813179986702,
+        2.050470689381385,
+        1.471981724647093
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "备战  明年  的  里约  奥运 这  场  官司  的  前  五  次  公判",
+        "手机  网民  近  五  点  六亿 公积金  政策  的  调整  从未  这么  频繁",
+        "并  称  攀岩  太  难  会  晃 事情  的  真相  完全  不  是  这样  的",
+        "就  是  要  一  枪  一  枪  地  投 虽然  留  下  了  巨大  的  遗憾"
+      ],
+      "asr_text": {
+        "output": [
+          "手机网民近5.6亿病状太炎太难会化就是要一枪一枪的投虽然留下了巨大的遗憾",
+          "备在明年的里约奥运手机网民近5.6亿这场官司的前五次公派",
+          "手机官司的前五次公判一圈一圈的",
+          "太阳太难会晃性子的调整从未这么频繁事情的真相完全不是这样的"
+        ],
+        "mix": [
+          "背在明年的里约奥运手机网民近5.6亿这场官司的前五次公判并称攀岩太难会晃就是要一枪一枪的投公积金政策的调整从未这么频繁虽然留下了巨大的遗憾事情的真相完全不是这样的"
+        ],
+        "source": [
+          "备战明年的里约奥运这场官司的前五次公判",
+          "手机网民近5.6亿公积金政策的调整从未这么频繁好",
+          "并称攀岩太难会晃事情的真相完全不是这样的",
+          "就是要一枪一枪的投虽然留下了巨大的遗憾"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-4-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-4-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-4-SIMILAR/tracks/speech.speaker_03.wav",
+        "projects/TURN-ZH-4-SIMILAR/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 80.499,
+      "warnings": [
+        "crosstalk_gate_fallbacks:4",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-4",
+      "condition": "similar",
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.48401695489883423,
+            "wespeaker": 0.5762568712234497
+          },
+          "selection_percentile": {
+            "camp": 0.9631578947368421,
+            "wespeaker": 0.9947368421052631
+          },
+          "test_cosine": {
+            "camp": 0.496631383895874,
+            "wespeaker": 0.3161088228225708
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 1,
+          "B": 2,
+          "C": 3,
+          "D": 0
+        },
+        "owners": {
+          "A": [
+            1,
+            1
+          ],
+          "B": [
+            null,
+            null
+          ],
+          "C": [
+            null,
+            3
+          ],
+          "D": [
+            0,
+            0
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 56523,
+            "text": "备战  明年  的  里约  奥运",
+            "owner": 1,
+            "support": [
+              0.2018348623853211,
+              0.7155963302752294,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 58443,
+            "end": 107179,
+            "text": "手机  网民  近  五  点  六亿",
+            "owner": null,
+            "support": [
+              0.46405228758169936,
+              0.2679738562091503,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "A",
+            "start": 112379,
+            "end": 161136,
+            "text": "这  场  官司  的  前  五  次  公判",
+            "owner": 1,
+            "support": [
+              0.14754098360655737,
+              0.5819672131147541,
+              0.09016393442622951,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 162416,
+            "end": 213967,
+            "text": "并  称  攀岩  太  难  会  晃",
+            "owner": null,
+            "support": [
+              0.43312101910828027,
+              0.0,
+              0.0,
+              0.47770700636942676
+            ],
+            "correct": false
+          },
+          {
+            "role": "D",
+            "start": 222767,
+            "end": 268190,
+            "text": "就  是  要  一  枪  一  枪  地  投",
+            "owner": 0,
+            "support": [
+              0.8976377952755905,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 271070,
+            "end": 323181,
+            "text": "公积金  政策  的  调整  从未  这么  频繁",
+            "owner": null,
+            "support": [
+              0.43209876543209874,
+              0.0,
+              0.0,
+              0.4506172839506173
+            ],
+            "correct": false
+          },
+          {
+            "role": "D",
+            "start": 325150,
+            "end": 368790,
+            "text": "虽然  留  下  了  巨大  的  遗憾",
+            "owner": 0,
+            "support": [
+              0.96,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 373910,
+            "end": 428969,
+            "text": "事情  的  真相  完全  不  是  这样  的",
+            "owner": 3,
+            "support": [
+              0.34104046242774566,
+              0.0,
+              0.0,
+              0.6242774566473989
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 5,
+        "both_turns_correct": 2,
+        "no_dominant": 3,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-4-ORDINARY",
+      "count": 4,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 26.8905625,
+      "predicted": 5,
+      "units": 80,
+      "errors": {
+        "output": 42,
+        "mix": 116,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        2,
+        4,
+        3
+      ],
+      "si_sdr_db": [
+        17.47614438670739,
+        -1.156198669153958,
+        1.2755712993791926,
+        16.958805474120403
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "备战  明年  的  里约  奥运 这  场  官司  的  前  五  次  公判",
+        "谢谢  每  一  个  支持  我们  的人 保障  房  建设  和  棚户  区  改造",
+        "并  称  攀岩  太  难  会  晃 事情  的  真相  完全  不  是  这样  的",
+        "就  是  要  一  枪  一  枪  地  投 虽然  留  下  了  巨大  的  遗憾"
+      ],
+      "asr_text": {
+        "output": [
+          "备在明年的里约奥运这场官司的前五次公派",
+          "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "谢谢每一个支持我们的人",
+          "就是要一枪一枪的投虽然留下了巨大的遗憾",
+          "事情的真相完全不是这样的"
+        ],
+        "mix": [
+          "背在明年的里约奥运谢谢每一个支持我们的人这场官司的前五次公判并称攀岩太难会晃就是要一枪一枪的投保障房建设和棚户区改造虽然留下了巨大的遗憾事情的真相完全不是这样的"
+        ],
+        "source": [
+          "备战明年的里约奥运这场官司的前五次公判",
+          "谢谢每一个支持我们的人保障房建设和棚户区改造好",
+          "并称攀岩太难会晃事情的真相完全不是这样的",
+          "就是要一枪一枪的投虽然留下了巨大的遗憾"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-4-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-4-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-4-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-ZH-4-ORDINARY/tracks/speech.speaker_04.wav",
+        "projects/TURN-ZH-4-ORDINARY/tracks/speech.speaker_05.wav"
+      ],
+      "runtime_s": 51.197,
+      "warnings": [
+        "windowed_redundant_clusters_dropped:3",
+        "windowed_clean_gating_anchors:5",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-4",
+      "condition": "ordinary",
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.29406988620758057,
+            "wespeaker": 0.2515631318092346
+          },
+          "selection_percentile": {
+            "camp": 0.5631578947368421,
+            "wespeaker": 0.5263157894736842
+          },
+          "test_cosine": {
+            "camp": 0.264777272939682,
+            "wespeaker": 0.14088605344295502
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1,
+          "C": 4,
+          "D": 3
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            null,
+            null
+          ],
+          "C": [
+            null,
+            4
+          ],
+          "D": [
+            3,
+            3
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 56523,
+            "text": "备战  明年  的  里约  奥运",
+            "owner": 0,
+            "support": [
+              0.7155963302752294,
+              0.25688073394495414,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 58443,
+            "end": 107259,
+            "text": "谢谢  每  一  个  支持  我们  的人",
+            "owner": null,
+            "support": [
+              0.0,
+              0.39215686274509803,
+              0.39215686274509803,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "A",
+            "start": 112379,
+            "end": 161136,
+            "text": "这  场  官司  的  前  五  次  公判",
+            "owner": 0,
+            "support": [
+              0.9180327868852459,
+              0.040983606557377046,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 162416,
+            "end": 213967,
+            "text": "并  称  攀岩  太  难  会  晃",
+            "owner": null,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "D",
+            "start": 222767,
+            "end": 268190,
+            "text": "就  是  要  一  枪  一  枪  地  投",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.905511811023622,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 271070,
+            "end": 323230,
+            "text": "保障  房  建设  和  棚户  区  改造",
+            "owner": null,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "D",
+            "start": 325150,
+            "end": 368790,
+            "text": "虽然  留  下  了  巨大  的  遗憾",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.968,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 373910,
+            "end": 428969,
+            "text": "事情  的  真相  完全  不  是  这样  的",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9884393063583815
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 5,
+        "both_turns_correct": 2,
+        "no_dominant": 3,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-5-SIMILAR",
+      "count": 5,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 37.4635625,
+      "predicted": 4,
+      "units": 99,
+      "errors": {
+        "output": 109,
+        "mix": 152,
+        "source": 36
+      },
+      "asr_assignment": [
+        null,
+        1,
+        2,
+        3,
+        0
+      ],
+      "si_sdr_db": [
+        null,
+        -0.7582685748325835,
+        -1.8496103455876067,
+        -0.01315493833910645,
+        -10.79106052933582
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "记者  接到  这样  的  报  料 控制  在  合理  的  范围  内",
+        "一  家人  很  难  有  机会  团聚 才能  申请  发行  城  投  债券",
+        "以及  给  领导  们  的  审批  费用 是  每个  家庭  成员  体验  的  统一",
+        "囊括  了  大量  的  优质  资源 朱  婷  全场  夺得  二十九  分",
+        "现场  流出  的  短片  显示 希望  可以  见到  她  本人"
+      ],
+      "asr_text": {
+        "output": [
+          "你你你你你你你你新闻科技界的上课人都停止29分",
+          "记者接到这样的爆料一家人很难有机会团聚控制在合理的范围内才能申请发行城口债券请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "给领导们的省批费用现场流出的短片显示是每个家庭成员体验的希望可以见到他本人",
+          "大量的优质资源全场夺得"
+        ],
+        "mix": [
+          "继续地接到这样的爆料一家人很难有机会团聚以及给领导们的省批费用囊括了大量的优质资源控制在合理的范围内现场流出的短片显示是每个家庭成员体验的统一才能申请发行城头债券希望可以见到他本人朱婷全场夺得29分"
+        ],
+        "source": [
+          "记者接到这样的爆料控制在合理的范围内请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "一家人很难有机会团聚才能申请发行成头差券",
+          "以及给领导们的省批费用是每个家庭成员体验的统一谢谢大家",
+          "囊括了大量的優質資源朱婷全场夺得29分",
+          "现场流出的短片显示希望可以见到他本人"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-5-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-5-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-5-SIMILAR/tracks/speech.speaker_03.wav",
+        "projects/TURN-ZH-5-SIMILAR/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 157.887,
+      "warnings": [
+        "crosstalk_gate_fallbacks:3",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-5",
+      "condition": "similar",
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.44623687863349915,
+            "wespeaker": 0.5484959483146667
+          },
+          "selection_percentile": {
+            "camp": 0.9368421052631579,
+            "wespeaker": 0.9894736842105263
+          },
+          "test_cosine": {
+            "camp": 0.45236527919769287,
+            "wespeaker": 0.4489515721797943
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": null,
+          "B": 1,
+          "C": 0,
+          "D": 3,
+          "E": 2
+        },
+        "owners": {
+          "A": [
+            1,
+            1
+          ],
+          "B": [
+            1,
+            1
+          ],
+          "C": [
+            null,
+            null
+          ],
+          "D": [
+            3,
+            0
+          ],
+          "E": [
+            2,
+            null
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 53521,
+            "text": "记者  接到  这样  的  报  料",
+            "owner": 1,
+            "support": [
+              0.10526315789473684,
+              0.625,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 55441,
+            "end": 107327,
+            "text": "一  家人  很  难  有  机会  团聚",
+            "owner": 1,
+            "support": [
+              0.08074534161490683,
+              0.6770186335403726,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 112447,
+            "end": 167630,
+            "text": "以及  给  领导  们  的  审批  费用",
+            "owner": null,
+            "support": [
+              0.2138728323699422,
+              0.0,
+              0.49710982658959535,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "D",
+            "start": 168910,
+            "end": 227261,
+            "text": "囊括  了  大量  的  优质  资源",
+            "owner": 3,
+            "support": [
+              0.19672131147540983,
+              0.0,
+              0.0,
+              0.5027322404371585
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 236061,
+            "end": 290621,
+            "text": "控制  在  合理  的  范围  内",
+            "owner": 1,
+            "support": [
+              0.13095238095238096,
+              0.5416666666666666,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "E",
+            "start": 293501,
+            "end": 355036,
+            "text": "现场  流出  的  短片  显示",
+            "owner": 2,
+            "support": [
+              0.19170984455958548,
+              0.0,
+              0.6062176165803109,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 356956,
+            "end": 415532,
+            "text": "是  每个  家庭  成员  体验  的  统一",
+            "owner": null,
+            "support": [
+              0.3114754098360656,
+              0.0,
+              0.41530054644808745,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 420652,
+            "end": 475867,
+            "text": "才能  申请  发行  城  投  债券",
+            "owner": 1,
+            "support": [
+              0.05555555555555555,
+              0.5432098765432098,
+              0.024691358024691357,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 477147,
+            "end": 525995,
+            "text": "希望  可以  见到  她  本人",
+            "owner": null,
+            "support": [
+              0.33986928104575165,
+              0.0,
+              0.2679738562091503,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "D",
+            "start": 534795,
+            "end": 596537,
+            "text": "朱  婷  全场  夺得  二十九  分",
+            "owner": 0,
+            "support": [
+              0.5440414507772021,
+              0.0,
+              0.0,
+              0.29015544041450775
+            ],
+            "correct": false
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 1,
+        "no_dominant": 3,
+        "split_roles": [
+          "D"
+        ],
+        "target_pairs_sharing_track": [
+          "AB"
+        ],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-5-ORDINARY",
+      "count": 5,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 37.4635625,
+      "predicted": 5,
+      "units": 98,
+      "errors": {
+        "output": 121,
+        "mix": 149,
+        "source": 54
+      },
+      "asr_assignment": [
+        0,
+        1,
+        2,
+        4,
+        3
+      ],
+      "si_sdr_db": [
+        8.155393796687566,
+        9.185316238303407,
+        10.325571523948348,
+        -0.40015483204509267,
+        -14.461926195135034
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "记者  接到  这样  的  报  料 控制  在  合理  的  范围  内",
+        "在  参与  调查  的  网友  中 中新  网  的  调查  结果  显示",
+        "以及  给  领导  们  的  审批  费用 是  每个  家庭  成员  体验  的  统一",
+        "囊括  了  大量  的  优质  资源 朱  婷  全场  夺得  二十九  分",
+        "现场  流出  的  短片  显示 希望  可以  见到  她  本人"
+      ],
+      "asr_text": {
+        "output": [
+          "记者接到这样的爆料控制在合理的范围内请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "在参与调查的网友中中心网的调查结果显示请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "以及给领导们的省批费用是每个家庭成员体验的统一请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "囊括了大量的优质资源现场流出的短片显示希望可以见到他本人都厅全场夺得29",
+          "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目请不吝点赞 订阅 转发 打赏支持明镜与点点栏目"
+        ],
+        "mix": [
+          "记者接到这样的爆料在参与调查的网友中以及给领导们的省批费用囊括了大量的优质资源控制在合理的范围内现场流出的短片显示是每个家庭成员体验的统一中心网的调查结果显示希望可以见到他本人朱婷全场夺得29分"
+        ],
+        "source": [
+          "记者接到这样的爆料控制在合理的范围内请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "在参与调查的网友中中心网的调查结果显示请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "以及给领导们的省批费用是每个家庭成员体验的统一谢谢大家",
+          "囊括了大量的優質資源朱婷全场夺得29分",
+          "现场流出的短片显示希望可以见到他本人"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-5-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-5-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-5-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-ZH-5-ORDINARY/tracks/speech.speaker_04.wav",
+        "projects/TURN-ZH-5-ORDINARY/tracks/speech.speaker_05.wav"
+      ],
+      "runtime_s": 180.908,
+      "warnings": [
+        "windowed_redundant_clusters_dropped:2",
+        "windowed_clean_gating_anchors:5",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-5",
+      "condition": "ordinary",
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.3055756688117981,
+            "wespeaker": 0.209207683801651
+          },
+          "selection_percentile": {
+            "camp": 0.6157894736842106,
+            "wespeaker": 0.3894736842105263
+          },
+          "test_cosine": {
+            "camp": 0.2710570693016052,
+            "wespeaker": 0.13825863599777222
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1,
+          "C": 2,
+          "D": 4,
+          "E": 3
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            1
+          ],
+          "C": [
+            2,
+            2
+          ],
+          "D": [
+            3,
+            null
+          ],
+          "E": [
+            3,
+            3
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 53521,
+            "text": "记者  接到  这样  的  报  料",
+            "owner": 0,
+            "support": [
+              0.8486842105263158,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 55441,
+            "end": 103673,
+            "text": "在  参与  调查  的  网友  中",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.7328767123287672,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 112447,
+            "end": 167630,
+            "text": "以及  给  领导  们  的  审批  费用",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.838150289017341,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 168910,
+            "end": 227261,
+            "text": "囊括  了  大量  的  优质  资源",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.7486338797814208,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "A",
+            "start": 236061,
+            "end": 290621,
+            "text": "控制  在  合理  的  范围  内",
+            "owner": 0,
+            "support": [
+              0.7261904761904762,
+              0.0,
+              0.0,
+              0.0,
+              0.041666666666666664
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 293501,
+            "end": 355036,
+            "text": "现场  流出  的  短片  显示",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.5854922279792746,
+              0.31088082901554404
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 356956,
+            "end": 415532,
+            "text": "是  每个  家庭  成员  体验  的  统一",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.6939890710382514,
+              0.0,
+              0.22950819672131148
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 420652,
+            "end": 463399,
+            "text": "中新  网  的  调查  结果  显示",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9915966386554622,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 477147,
+            "end": 525995,
+            "text": "希望  可以  见到  她  本人",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.803921568627451,
+              0.0784313725490196
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 534795,
+            "end": 596537,
+            "text": "朱  婷  全场  夺得  二十九  分",
+            "owner": null,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.46113989637305697,
+              0.40414507772020725
+            ],
+            "correct": false
+          }
+        ],
+        "correct_turns": 8,
+        "both_turns_correct": 4,
+        "no_dominant": 1,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-TRIO-SIMILAR",
+      "count": 3,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.297125,
+      "predicted": 3,
+      "units": 63,
+      "errors": {
+        "output": 149,
+        "mix": 84,
+        "source": 1
+      },
+      "asr_assignment": [
+        2,
+        1,
+        0
+      ],
+      "si_sdr_db": [
+        -5.9422928778494475,
+        -2.975929752307969,
+        -19.170571515308623
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "当  供给  远  快  于  需求  时 有  利于  降低  公司  运营  成本",
+        "让  当地  更多  的人  知道  这家  公司 宋  芳  最近  却  有  点  烦恼",
+        "在全  球  大数  据  浪潮  中 从  目前  已经  传出  的  视频  来看"
+      ],
+      "asr_text": {
+        "output": [
+          "大陆的医院不可能休息在我们的医院中的医生要去做护士在医院的医院是有任何的有的医院加低 过后会有重病从目前已经团结的事情来看书房最近却有点烦恼",
+          "当共机园快于需求时让当地更多的人知道这家公司在全球大数据浪潮中有利于降低公司运营成本从目前已经传出的视频来看东方最近却有点烦恼",
+          "公共基金快于需求时把到底更多的人士的这间公司在全球大市区量产中有利于降低公司运营成本目前已经传出的视频来看顺丰最近却有点烦恼"
+        ],
+        "mix": [
+          "当供给源快于需求时让当地更多的人知道这家公司在全球大数据浪潮中有利于降低公司运营成本从目前已经传出的视频来看送方最近却有点烦恼"
+        ],
+        "source": [
+          "当供给员快于需求时有利于降低公司运营成本",
+          "让当地更多的人知道这家公司宋芳最近却有点烦恼",
+          "在全球大数据浪潮中从目前已经传出的视频来看"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-TRIO-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-TRIO-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-TRIO-SIMILAR/tracks/speech.speaker_03.wav"
+      ],
+      "runtime_s": 38.165,
+      "warnings": [
+        "crosstalk_gate_fallbacks:2"
+      ],
+      "family": "ZH-TRIO",
+      "condition": "similar",
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.5148187875747681,
+            "wespeaker": 0.547159731388092
+          },
+          "selection_percentile": {
+            "camp": 0.9736842105263158,
+            "wespeaker": 0.9842105263157894
+          },
+          "test_cosine": {
+            "camp": 0.5424153804779053,
+            "wespeaker": 0.4057236909866333
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.4367698132991791,
+            "wespeaker": 0.3846921920776367
+          },
+          "selection_percentile": {
+            "camp": 0.9157894736842105,
+            "wespeaker": 0.8578947368421053
+          },
+          "test_cosine": {
+            "camp": 0.453511118888855,
+            "wespeaker": 0.3740745782852173
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.443166583776474,
+            "wespeaker": 0.5027852058410645
+          },
+          "selection_percentile": {
+            "camp": 0.9315789473684211,
+            "wespeaker": 0.9631578947368421
+          },
+          "test_cosine": {
+            "camp": 0.4888704717159271,
+            "wespeaker": 0.4959491491317749
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1,
+          "C": 2
+        },
+        "owners": {
+          "A": [
+            null,
+            null
+          ],
+          "B": [
+            1,
+            null
+          ],
+          "C": [
+            1,
+            null
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 60688,
+            "text": "当  供给  远  快  于  需求  时",
+            "owner": null,
+            "support": [
+              0.48633879781420764,
+              0.14207650273224043,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 62608,
+            "end": 124145,
+            "text": "让  当地  更多  的人  知道  这家  公司",
+            "owner": 1,
+            "support": [
+              0.22043010752688172,
+              0.5806451612903226,
+              0.021505376344086023
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 129330,
+            "end": 178146,
+            "text": "在全  球  大数  据  浪潮  中",
+            "owner": 1,
+            "support": [
+              0.2925170068027211,
+              0.5170068027210885,
+              0.05442176870748299
+            ],
+            "correct": false
+          },
+          {
+            "role": "A",
+            "start": 180354,
+            "end": 242225,
+            "text": "有  利于  降低  公司  运营  成本",
+            "owner": null,
+            "support": [
+              0.2717391304347826,
+              0.4945652173913043,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "C",
+            "start": 251025,
+            "end": 302740,
+            "text": "从  目前  已经  传出  的  视频  来看",
+            "owner": null,
+            "support": [
+              0.28205128205128205,
+              0.4423076923076923,
+              0.01282051282051282
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 305794,
+            "end": 354834,
+            "text": "宋  芳  最近  却  有  点  烦恼",
+            "owner": null,
+            "support": [
+              0.33116883116883117,
+              0.44805194805194803,
+              0.0
+            ],
+            "correct": false
+          }
+        ],
+        "correct_turns": 1,
+        "both_turns_correct": 0,
+        "no_dominant": 4,
+        "split_roles": [],
+        "target_pairs_sharing_track": [
+          "BC"
+        ],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-ZH-TRIO-ORDINARY",
+      "count": 3,
+      "language": "zh",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.297125,
+      "predicted": 6,
+      "units": 55,
+      "errors": {
+        "output": 82,
+        "mix": 71,
+        "source": 25
+      },
+      "asr_assignment": [
+        1,
+        3,
+        4
+      ],
+      "si_sdr_db": [
+        4.494829670825125,
+        6.096776040169166,
+        8.198867073711906
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "当  供给  远  快  于  需求  时 有  利于  降低  公司  运营  成本",
+        "打  得  对手  只有  招架  之  功 业务  网点  一千  个",
+        "十二五  医药  发展  规划 老龄  事业  十二五  规划"
+      ],
+      "asr_text": {
+        "output": [
+          "我現在是19歲我現在是19歲現在我已經是19歲了現在我已經是19歲了現在我已經是19歲了現在我已經是19歲了",
+          "当供给员快于需求时,有利于降低公司运营成本",
+          "",
+          "对手只有招架之功业务网点1000个",
+          "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "老林事业十二五规划"
+        ],
+        "mix": [
+          "当供给员快于需求时打的对手只有招架之功十二五医药发展规划有利于降低公司运营成本老林事业十二五规划业务网点一千个"
+        ],
+        "source": [
+          "当供给员快于需求时有利于降低公司运营成本",
+          "打的对手只有招架之功业务网点1000个请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "十二五医药发展规划老林事业十二五规划"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-ZH-TRIO-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-ZH-TRIO-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-ZH-TRIO-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-ZH-TRIO-ORDINARY/tracks/speech.speaker_04.wav",
+        "projects/TURN-ZH-TRIO-ORDINARY/tracks/speech.speaker_05.wav",
+        "projects/TURN-ZH-TRIO-ORDINARY/tracks/speech.speaker_06.wav"
+      ],
+      "runtime_s": 150.151,
+      "warnings": [
+        "crosstalk_gate_fallbacks:5",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "ZH-TRIO",
+      "condition": "ordinary",
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.2600328326225281,
+            "wespeaker": 0.22010637819766998
+          },
+          "selection_percentile": {
+            "camp": 0.4368421052631579,
+            "wespeaker": 0.4368421052631579
+          },
+          "test_cosine": {
+            "camp": 0.32791751623153687,
+            "wespeaker": 0.21669909358024597
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.29380545020103455,
+            "wespeaker": 0.2719583809375763
+          },
+          "selection_percentile": {
+            "camp": 0.5578947368421052,
+            "wespeaker": 0.6105263157894737
+          },
+          "test_cosine": {
+            "camp": 0.3085326552391052,
+            "wespeaker": 0.3132456839084625
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.3059992790222168,
+            "wespeaker": 0.2850438356399536
+          },
+          "selection_percentile": {
+            "camp": 0.6210526315789474,
+            "wespeaker": 0.6421052631578947
+          },
+          "test_cosine": {
+            "camp": 0.3208887279033661,
+            "wespeaker": 0.23315086960792542
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 1,
+          "B": 3,
+          "C": 5
+        },
+        "owners": {
+          "A": [
+            null,
+            1
+          ],
+          "B": [
+            3,
+            3
+          ],
+          "C": [
+            null,
+            5
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 60688,
+            "text": "当  供给  远  快  于  需求  时",
+            "owner": null,
+            "support": [
+              0.34972677595628415,
+              0.2896174863387978,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 62608,
+            "end": 124210,
+            "text": "打  得  对手  只有  招架  之  功",
+            "owner": 3,
+            "support": [
+              0.09722222222222222,
+              0.0,
+              0.06944444444444445,
+              0.6319444444444444,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 129330,
+            "end": 179074,
+            "text": "十二五  医药  发展  规划",
+            "owner": null,
+            "support": [
+              0.36423841059602646,
+              0.0,
+              0.0,
+              0.026490066225165563,
+              0.0,
+              0.4304635761589404
+            ],
+            "correct": false
+          },
+          {
+            "role": "A",
+            "start": 180354,
+            "end": 242225,
+            "text": "有  利于  降低  公司  运营  成本",
+            "owner": 1,
+            "support": [
+              0.19021739130434784,
+              0.592391304347826,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 251025,
+            "end": 302914,
+            "text": "老龄  事业  十二五  规划",
+            "owner": 5,
+            "support": [
+              0.3558282208588957,
+              0.0,
+              0.0,
+              0.0,
+              0.006134969325153374,
+              0.5030674846625767
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 305794,
+            "end": 340776,
+            "text": "业务  网点  一千  个",
+            "owner": 3,
+            "support": [
+              0.06060606060606061,
+              0.0,
+              0.0,
+              0.6565656565656566,
+              0.010101010101010102,
+              0.0
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 1,
+        "no_dominant": 2,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-2-SIMILAR",
+      "count": 2,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 14.19775,
+      "predicted": 2,
+      "units": 44,
+      "errors": {
+        "output": 6,
+        "mix": 46,
+        "source": 6
+      },
+      "asr_assignment": [
+        1,
+        0
+      ],
+      "si_sdr_db": [
+        43.65163291122042,
+        20.617912532240123
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY",
+        "IS SHE NOT AFRAID THAT I WILL THWART HER INCLINATIONS DONE HE AIN'T DONE A THING HE'D OUGHTER SENCE HE WAS BORN"
+      ],
+      "asr_text": {
+        "output": [
+          "is she not afraid that i will thwart her inclination done he ain't done a thing he orter since he was born",
+          "Main Hall liked Alexander because he was an engineer. It's been on only two weeks, and I've been half a dozen times already."
+        ],
+        "mix": [
+          "main hall liked alexander because he was an engineer is she not afraid that i will thwart her inclinations it's been on only two weeks and i've been half a dozen times already done he ain't done a thing he oughter since he was born"
+        ],
+        "source": [
+          "Main Hall liked Alexander because he was an engineer. It's been on only two weeks, and I've been half a dozen times already.",
+          "is she not afraid that i will thwart her inclinations done he ain't done a thing he oughter since he was born Thank you."
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-2-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-2-SIMILAR/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 63.045,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-2",
+      "condition": "similar",
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.6850774884223938,
+            "wespeaker": 0.33452466130256653
+          },
+          "selection_percentile": {
+            "camp": 0.9908045977011494,
+            "wespeaker": 0.9816091954022989
+          },
+          "test_cosine": {
+            "camp": 0.518218457698822,
+            "wespeaker": 0.3215862810611725
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 1,
+          "B": 0
+        },
+        "owners": {
+          "A": [
+            1,
+            1
+          ],
+          "B": [
+            0,
+            0
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 47317,
+            "text": "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER",
+            "owner": 1,
+            "support": [
+              0.0,
+              1.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 49237,
+            "end": 99404,
+            "text": "IS SHE NOT AFRAID THAT I WILL THWART HER INCLINATIONS",
+            "owner": 0,
+            "support": [
+              0.9594594594594594,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 105132,
+            "end": 159228,
+            "text": "IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY",
+            "owner": 1,
+            "support": [
+              0.0,
+              1.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 160508,
+            "end": 212129,
+            "text": "DONE HE AIN'T DONE A THING HE'D OUGHTER SENCE HE WAS BORN",
+            "owner": 0,
+            "support": [
+              0.9726027397260274,
+              0.0
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 2,
+        "no_dominant": 0,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": true
+      }
+    },
+    {
+      "id": "TURN-EN-2-ORDINARY",
+      "count": 2,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 14.19775,
+      "predicted": 2,
+      "units": 35,
+      "errors": {
+        "output": 3,
+        "mix": 28,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        14.204030064200563,
+        36.68120111152548
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY",
+        "WHO DENIES THAT OF COURSE IT DOES SINCE WHEN HAS MALADY BANISHED MEDICINE"
+      ],
+      "asr_text": {
+        "output": [
+          "main hall liked alexander because he was an engineer been on only two weeks and i've been half a dozen times already",
+          "who denies that of course it does since when has malady banished medicine"
+        ],
+        "mix": [
+          "main hall liked alexander because he was an engineer who denies that of course it does it's been on only two weeks and i've been half a dozen times already since when has malady banished medicine"
+        ],
+        "source": [
+          "Main Hall liked Alexander because he was an engineer. It's been on only two weeks, and I've been half a dozen times already.",
+          "who denies that of course it does since when has malady banished medicine"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-2-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-2-ORDINARY/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 45.449,
+      "warnings": [
+        "crosstalk_gate_fallbacks:1",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-2",
+      "condition": "ordinary",
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.4433979392051697,
+            "wespeaker": 0.08891800791025162
+          },
+          "selection_percentile": {
+            "camp": 0.5609195402298851,
+            "wespeaker": 0.45517241379310347
+          },
+          "test_cosine": {
+            "camp": 0.48729047179222107,
+            "wespeaker": 0.1842312216758728
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            1
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 47317,
+            "text": "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER",
+            "owner": 0,
+            "support": [
+              1.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 49237,
+            "end": 100012,
+            "text": "WHO DENIES THAT OF COURSE IT DOES",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.98989898989899
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 105132,
+            "end": 159228,
+            "text": "IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY",
+            "owner": 0,
+            "support": [
+              0.9294871794871795,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 160508,
+            "end": 218364,
+            "text": "SINCE WHEN HAS MALADY BANISHED MEDICINE",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9925373134328358
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 2,
+        "no_dominant": 0,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": true
+      }
+    },
+    {
+      "id": "TURN-EN-3-SIMILAR",
+      "count": 3,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 21.16025,
+      "predicted": 5,
+      "units": 57,
+      "errors": {
+        "output": 26,
+        "mix": 68,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        1,
+        4
+      ],
+      "si_sdr_db": [
+        0.9858897498707939,
+        13.800042816271137,
+        0.32026123867385603
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE AND THEE WON'T GO WHY SHOULD I",
+        "BUT UNDER THE CIRCUMSTANCES I DOUBT IF SUCH AN ARRANGEMENT COULD BE MADE WHOSE NAME DID YOU SIGN TO THE CHECK ASKED KENNETH",
+        "IT TRULY IS ASSERTED THE MAGICIAN YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE"
+      ],
+      "asr_text": {
+        "output": [
+          "he was unable to decide exactly what it should be",
+          "but under the circumstances i doubt if such an arrangement could be made whose name did you sign to the check asked kenneth",
+          "it truly is asserted the magician",
+          "and thee won't go why should i",
+          "yet that task was not so easy as you may suppose"
+        ],
+        "mix": [
+          "he was unable to decide exactly what it should be but under the circumstances i doubt if such an arrangement could be made it truly is asserted the magician whose name did you sign to the check asked kenneth and thee won't go why should i yet that task was not so easy as you may suppose"
+        ],
+        "source": [
+          "he was unable to decide exactly what it should be and thee won't go why should i",
+          "But under the circumstances, I doubt if such an arrangement could be made. Whose name did you sign to the check? asked Kenneth. Thank you.",
+          "it truly is asserted the magician yet that task was not so easy as you may suppose"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-3-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-3-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-3-SIMILAR/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-3-SIMILAR/tracks/speech.speaker_04.wav",
+        "projects/TURN-EN-3-SIMILAR/tracks/speech.speaker_05.wav"
+      ],
+      "runtime_s": 55.578,
+      "warnings": [
+        "windowed_clean_gating_anchors:5",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-3",
+      "condition": "similar",
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.6486737132072449,
+            "wespeaker": 0.3380450904369354
+          },
+          "selection_percentile": {
+            "camp": 0.9724137931034482,
+            "wespeaker": 0.9862068965517241
+          },
+          "test_cosine": {
+            "camp": 0.580494225025177,
+            "wespeaker": 0.26596182584762573
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 3,
+          "B": 1,
+          "C": 4
+        },
+        "owners": {
+          "A": [
+            0,
+            3
+          ],
+          "B": [
+            1,
+            1
+          ],
+          "C": [
+            2,
+            4
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 47102,
+            "text": "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE",
+            "owner": 0,
+            "support": [
+              0.9663865546218487,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 49022,
+            "end": 110862,
+            "text": "BUT UNDER THE CIRCUMSTANCES I DOUBT IF SUCH AN ARRANGEMENT COULD BE MADE",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.927710843373494,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 115982,
+            "end": 166542,
+            "text": "IT TRULY IS ASSERTED THE MAGICIAN",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9365079365079365,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 167822,
+            "end": 216862,
+            "text": "WHOSE NAME DID YOU SIGN TO THE CHECK ASKED KENNETH",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9615384615384616,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 225662,
+            "end": 282663,
+            "text": "AND THEE WON'T GO WHY SHOULD I",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9680851063829787,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 285543,
+            "end": 336644,
+            "text": "YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9387755102040817
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 4,
+        "both_turns_correct": 1,
+        "no_dominant": 0,
+        "split_roles": [
+          "A",
+          "C"
+        ],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-3-ORDINARY",
+      "count": 3,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 21.16025,
+      "predicted": 4,
+      "units": 49,
+      "errors": {
+        "output": 12,
+        "mix": 64,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1,
+        3
+      ],
+      "si_sdr_db": [
+        16.126388758822962,
+        22.815731350249784,
+        0.32027520121909314
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE AND THEE WON'T GO WHY SHOULD I",
+        "THE RECTOR DID NOT ASK FOR A CATECHISM TO HEAR THE LESSON FROM AGAIN AGAIN",
+        "IT TRULY IS ASSERTED THE MAGICIAN YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE"
+      ],
+      "asr_text": {
+        "output": [
+          "he was unable to decide exactly what it should be and thee won't go why should i",
+          "the rector did not ask for a catechism to hear the lesson from again again",
+          "it truly is asserted the magician",
+          "yet that task was not so easy as you may suppose"
+        ],
+        "mix": [
+          "he was unable to decide exactly what it should be the rector did not ask for a catechism to hear the lesson from it truly is asserted the magician again again and thee won't go why should i yet that task was not so easy as you may suppose"
+        ],
+        "source": [
+          "he was unable to decide exactly what it should be and thee won't go why should i",
+          "the rector did not ask for a catechism to hear the lesson from again again",
+          "it truly is asserted the magician yet that task was not so easy as you may suppose"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-3-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-3-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-3-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-3-ORDINARY/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 47.819,
+      "warnings": [
+        "windowed_clean_gating_anchors:4",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-3",
+      "condition": "ordinary",
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.42229509353637695,
+            "wespeaker": 0.09818710386753082
+          },
+          "selection_percentile": {
+            "camp": 0.4850574712643678,
+            "wespeaker": 0.49885057471264366
+          },
+          "test_cosine": {
+            "camp": 0.3077957034111023,
+            "wespeaker": 0.13636654615402222
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1,
+          "C": 3
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            1
+          ],
+          "C": [
+            2,
+            3
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 47102,
+            "text": "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE",
+            "owner": 0,
+            "support": [
+              0.9747899159663865,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 49022,
+            "end": 109764,
+            "text": "THE RECTOR DID NOT ASK FOR A CATECHISM TO HEAR THE LESSON FROM",
+            "owner": 1,
+            "support": [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 115982,
+            "end": 166542,
+            "text": "IT TRULY IS ASSERTED THE MAGICIAN",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9365079365079365,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 167822,
+            "end": 207806,
+            "text": "AGAIN AGAIN",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9324324324324325,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 225662,
+            "end": 282663,
+            "text": "AND THEE WON'T GO WHY SHOULD I",
+            "owner": 0,
+            "support": [
+              0.9680851063829787,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 285543,
+            "end": 336644,
+            "text": "YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9387755102040817
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 5,
+        "both_turns_correct": 2,
+        "no_dominant": 0,
+        "split_roles": [
+          "C"
+        ],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-4-SIMILAR",
+      "count": 4,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 27.4941875,
+      "predicted": 4,
+      "units": 78,
+      "errors": {
+        "output": 62,
+        "mix": 108,
+        "source": 7
+      },
+      "asr_assignment": [
+        1,
+        3,
+        0,
+        2
+      ],
+      "si_sdr_db": [
+        1.2406609702143814,
+        7.501319737905913,
+        12.813047574766024,
+        -58.699639490726994
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N",
+        "I WANT TO GET AWAY FROM IT ALL SWOONS ANYHOW IT'S JOLLY EXCITING AND I CAN DO THE DIALOGUE ALL RIGHT",
+        "HOW KIND MAN IS AFTER ALL ONLY THAT ONE ANSWERED THE TREE",
+        "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE"
+      ],
+      "asr_text": {
+        "output": [
+          "how kind man is after all only that one answered the tree",
+          "If, for a whim, you beggar yourself, I cannot stay you. Dismiss your squire, Robin, and bid me good-eaten. What would become of your gun were I to kidnap you? What could I do now but just lay myself down and...",
+          "I want to get away from it all, swoon. What would become of your gun were I to kidnap you? Anyhow, it's jolly exciting and I can do the dialogue alright. What could I do now but just lay myself down and die?",
+          "How kind man is after all. Only that one. Insert the tree."
+        ],
+        "mix": [
+          "if for a whim you beggar yourself i cannot stay you i want to get away from it all swoon dismiss your squire robin and bid me good e'en how kind man is after all what would become of your gun were i to kidnap you anyhow it's jolly exciting and i can do the dialogue all right what could i do now but just lay myself down and die only that one answered the tree"
+        ],
+        "source": [
+          "If, for a whim, you beggar yourself, I cannot stay you. Dismiss your squire, Robin, and bid me good-eaten.",
+          "I want to get away from it all! Swoon! Anyhow, it's jolly exciting and I can do the dialogue alright. Thank you.",
+          "how kind man is after all only that one answered the tree",
+          "What would become of your gun were I to kidnap you? What could I do now but just lay myself down and die?"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-4-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-4-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-4-SIMILAR/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-4-SIMILAR/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 109.312,
+      "warnings": [
+        "crosstalk_gate_fallbacks:4",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-4",
+      "condition": "similar",
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.6810529232025146,
+            "wespeaker": 0.31462836265563965
+          },
+          "selection_percentile": {
+            "camp": 0.9885057471264368,
+            "wespeaker": 0.9632183908045977
+          },
+          "test_cosine": {
+            "camp": 0.5140377879142761,
+            "wespeaker": 0.2293492555618286
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 1,
+          "B": 2,
+          "C": 0,
+          "D": 3
+        },
+        "owners": {
+          "A": [
+            1,
+            1
+          ],
+          "B": [
+            2,
+            2
+          ],
+          "C": [
+            0,
+            0
+          ],
+          "D": [
+            null,
+            null
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 63760,
+            "text": "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU",
+            "owner": 1,
+            "support": [
+              0.125,
+              0.8645833333333334,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 65680,
+            "end": 113440,
+            "text": "I WANT TO GET AWAY FROM IT ALL SWOONS",
+            "owner": 2,
+            "support": [
+              0.05303030303030303,
+              0.0,
+              0.9015151515151515,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 118560,
+            "end": 167280,
+            "text": "DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N",
+            "owner": 1,
+            "support": [
+              0.17105263157894737,
+              0.8092105263157895,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 168560,
+            "end": 221602,
+            "text": "HOW KIND MAN IS AFTER ALL",
+            "owner": 0,
+            "support": [
+              0.9424460431654677,
+              0.0,
+              0.0,
+              0.014388489208633094
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 230402,
+            "end": 274368,
+            "text": "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU",
+            "owner": null,
+            "support": [
+              0.0,
+              0.45217391304347826,
+              0.1391304347826087,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "B",
+            "start": 277248,
+            "end": 329648,
+            "text": "ANYHOW IT'S JOLLY EXCITING AND I CAN DO THE DIALOGUE ALL RIGHT",
+            "owner": 2,
+            "support": [
+              0.006711409395973154,
+              0.0,
+              0.9731543624161074,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 331568,
+            "end": 377187,
+            "text": "WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE",
+            "owner": null,
+            "support": [
+              0.03759398496240601,
+              0.3082706766917293,
+              0.21804511278195488,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "C",
+            "start": 382307,
+            "end": 438627,
+            "text": "ONLY THAT ONE ANSWERED THE TREE",
+            "owner": 0,
+            "support": [
+              0.9694656488549618,
+              0.0,
+              0.0,
+              0.015267175572519083
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 6,
+        "both_turns_correct": 3,
+        "no_dominant": 2,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-4-ORDINARY",
+      "count": 4,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 27.4941875,
+      "predicted": 5,
+      "units": 81,
+      "errors": {
+        "output": 17,
+        "mix": 112,
+        "source": 3
+      },
+      "asr_assignment": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "si_sdr_db": [
+        17.17598327908754,
+        12.739644062290882,
+        1.7319147381038549,
+        21.967935551938595
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N",
+        "HERE THEY SAID IS A RASCAL WHO HAS BEEN HARRYING OUR COASTS YOUR FATHER THOUGHT A MOMENT THEN LOOKED AT YOUR MOTHER AND SMILED",
+        "HOW KIND MAN IS AFTER ALL ONLY THAT ONE ANSWERED THE TREE",
+        "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE"
+      ],
+      "asr_text": {
+        "output": [
+          "if for whim you beggar yourself i cannot stay you dismiss your squire robin and bid me good-eaten Thank you.",
+          "here they said is a rascal who has been harrying our coast Your father thought a moment, then looked at your mother and smiled.",
+          "how kind man is after all Thank you.",
+          "What would become of your gun were I to kidnap you? What could I do now but just lay myself down and die?",
+          "only that one answered the tree"
+        ],
+        "mix": [
+          "if for a whim you beggar yourself i cannot stay you here they said is a rascal who has been harrying our coasts dismiss your squire robin and bid me good-eaten how kind man is after all what would become of your gun were i to kidnap you your father thought a moment then looked at your mother and smiled what could i do now but just lay myself down and die only that one answered the tree"
+        ],
+        "source": [
+          "If, for a whim, you beggar yourself, I cannot stay you. Dismiss your squire, Robin, and bid me good-eaten.",
+          "here they said is a rascal who has been harrying our coasts Your father thought a moment, then looked at your mother and smiled.",
+          "how kind man is after all only that one answered the tree",
+          "What would become of your gun were I to kidnap you? What could I do now but just lay myself down and die?"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-4-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-4-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-4-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-4-ORDINARY/tracks/speech.speaker_04.wav",
+        "projects/TURN-EN-4-ORDINARY/tracks/speech.speaker_05.wav"
+      ],
+      "runtime_s": 79.271,
+      "warnings": [
+        "windowed_clean_gating_anchors:5",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-4",
+      "condition": "ordinary",
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.45225203037261963,
+            "wespeaker": 0.1154785230755806
+          },
+          "selection_percentile": {
+            "camp": 0.6022988505747127,
+            "wespeaker": 0.5862068965517241
+          },
+          "test_cosine": {
+            "camp": 0.3412538170814514,
+            "wespeaker": 0.020225174725055695
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1,
+          "C": 2,
+          "D": 3
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            1
+          ],
+          "C": [
+            2,
+            4
+          ],
+          "D": [
+            3,
+            3
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 63760,
+            "text": "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU",
+            "owner": 0,
+            "support": [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 65680,
+            "end": 111505,
+            "text": "HERE THEY SAID IS A RASCAL WHO HAS BEEN HARRYING OUR COASTS",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9302325581395349,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 118560,
+            "end": 167280,
+            "text": "DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N",
+            "owner": 0,
+            "support": [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 168560,
+            "end": 221602,
+            "text": "HOW KIND MAN IS AFTER ALL",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 230402,
+            "end": 274368,
+            "text": "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.991304347826087,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 277248,
+            "end": 321505,
+            "text": "YOUR FATHER THOUGHT A MOMENT THEN LOOKED AT YOUR MOTHER AND SMILED",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9596774193548387,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 331568,
+            "end": 377187,
+            "text": "WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9924812030075187,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 382307,
+            "end": 438627,
+            "text": "ONLY THAT ONE ANSWERED THE TREE",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9083969465648855
+            ],
+            "correct": false
+          }
+        ],
+        "correct_turns": 7,
+        "both_turns_correct": 3,
+        "no_dominant": 0,
+        "split_roles": [
+          "C"
+        ],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-5-SIMILAR",
+      "count": 5,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 35.3448125,
+      "predicted": 6,
+      "units": 91,
+      "errors": {
+        "output": 24,
+        "mix": 140,
+        "source": 6
+      },
+      "asr_assignment": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "si_sdr_db": [
+        18.40605185670063,
+        7.829313995931769,
+        21.384404983445314,
+        0.057130504837858594,
+        11.542067347355417
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER",
+        "ARE YOU CERTAIN THAT THIS IS THE MEDITERRANEAN ANOTHER CIRCUMSTANCE WAS MOST REMARKABLE",
+        "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE AND YOU MUST BE OJO THE UNLUCKY SHE ADDED",
+        "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT HEREDITY THE CAUSE OF ALL OUR FAULTS",
+        "ANYONE IN THE ROOM COULD GET OUT YES SIR I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES"
+      ],
+      "asr_text": {
+        "output": [
+          "the examination however resulted in no discovery the delawares are children of the tortoise and they outstrip the deer Thank you.",
+          "Are you certain that this is the Mediterranean? Another circumstance was Thank you.",
+          "Ojo had never eaten such a fine meal in all his life. you must be O. Josie Unlucky, she added.",
+          "mrs griffin however expressed the need for a little more light Thank you.",
+          "Anyone in the room could get out? Yes, sir. i really don't think he knew much about it mr holmes",
+          "you heredity the cause of all our faults"
+        ],
+        "mix": [
+          "the examination however resulted in no discovery are you certain that this is the mediterranean ojo had never eaten such a fine meal in all his life mrs griffin however expressed a need for a little more light the delawares are children of the tortoise and they outstrip the deer anyone in the room could get out yes sir and you must be ojo the unlucky she added another circumstance was most remarkable i really don't think he knew much about it mr holmes heredity the cause of all our faults"
+        ],
+        "source": [
+          "the examination however resulted in no discovery the delawares are children of the tortoise and they outstrip the deer Thank you.",
+          "Are you certain that this is the Mediterranean? Another circumstance was most remarkable. Thank you.",
+          "Ojo had never eaten such a fine meal in all his life. And you must be Ojo the Unlucky,\" she added.",
+          "mrs griffin however expressed the need for a little more light Heredity, the cause of all our faults.",
+          "Anyone in the room could get out? Yes, sir. i really don't think he knew much about it mr holmes"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-5-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-5-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-5-SIMILAR/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-5-SIMILAR/tracks/speech.speaker_04.wav",
+        "projects/TURN-EN-5-SIMILAR/tracks/speech.speaker_05.wav",
+        "projects/TURN-EN-5-SIMILAR/tracks/speech.speaker_06.wav"
+      ],
+      "runtime_s": 165.213,
+      "warnings": [
+        "windowed_short_clusters_dropped:1",
+        "windowed_clean_gating_anchors:6",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-5",
+      "condition": "similar",
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.7188409566879272,
+            "wespeaker": 0.30572304129600525
+          },
+          "selection_percentile": {
+            "camp": 0.9977011494252873,
+            "wespeaker": 0.9517241379310345
+          },
+          "test_cosine": {
+            "camp": 0.5650626420974731,
+            "wespeaker": 0.34939950704574585
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 1,
+          "C": 2,
+          "D": 3,
+          "E": 4
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            1
+          ],
+          "C": [
+            2,
+            2
+          ],
+          "D": [
+            3,
+            5
+          ],
+          "E": [
+            4,
+            4
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 58640,
+            "text": "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY",
+            "owner": 0,
+            "support": [
+              0.8465909090909091,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 60560,
+            "end": 109680,
+            "text": "ARE YOU CERTAIN THAT THIS IS THE MEDITERRANEAN",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.993006993006993,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 114800,
+            "end": 169464,
+            "text": "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9795918367346939,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 170744,
+            "end": 220051,
+            "text": "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.927536231884058,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 228851,
+            "end": 290119,
+            "text": "THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER",
+            "owner": 0,
+            "support": [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 292999,
+            "end": 341416,
+            "text": "ANYONE IN THE ROOM COULD GET OUT YES SIR",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9306930693069307,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 343336,
+            "end": 400794,
+            "text": "AND YOU MUST BE OJO THE UNLUCKY SHE ADDED",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9785714285714285,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 405914,
+            "end": 449744,
+            "text": "ANOTHER CIRCUMSTANCE WAS MOST REMARKABLE",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.5546875,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 453834,
+            "end": 500822,
+            "text": "I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.8914728682170543,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 509622,
+            "end": 562637,
+            "text": "HEREDITY THE CAUSE OF ALL OUR FAULTS",
+            "owner": 5,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9017857142857143
+            ],
+            "correct": false
+          }
+        ],
+        "correct_turns": 9,
+        "both_turns_correct": 4,
+        "no_dominant": 0,
+        "split_roles": [
+          "D"
+        ],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-5-ORDINARY",
+      "count": 5,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 35.3448125,
+      "predicted": 6,
+      "units": 96,
+      "errors": {
+        "output": 26,
+        "mix": 150,
+        "source": 6
+      },
+      "asr_assignment": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "si_sdr_db": [
+        18.465012963219586,
+        -1.0232744783729468,
+        5.769357511963065,
+        8.838348702951254,
+        11.55151962539615
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER",
+        "I CAN'T SEE IT IN THAT LIGHT SAID THE OLD LAWYER BETH UNEASY AT HIS SILENCE NUDGED HIM",
+        "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE AND YOU MUST BE OJO THE UNLUCKY SHE ADDED",
+        "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT HEREDITY THE CAUSE OF ALL OUR FAULTS",
+        "ANYONE IN THE ROOM COULD GET OUT YES SIR I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES"
+      ],
+      "asr_text": {
+        "output": [
+          "the examination however resulted in no discovery the delawares are children of the tortoise and they outstrip the deer Thank you.",
+          "see it in that light said the old lawyer Thank you.",
+          "Ojo had never eaten such a fine meal in all his life. Must be old Josie unlucky, she added.",
+          "mrs griffin however expressed the need for a little more light heredity the cause of all our faults",
+          "Anyone in the room could get out? Yes, sir. i really don't think he knew much about it mr holmes",
+          "beth uneasy at his silence nudged him Thank you."
+        ],
+        "mix": [
+          "the examination however resulted in no discovery i can't see it in that light said the old lawyer ojo had never eaten such a fine meal in all his life mrs griffin however expressed a need for a little more light the delawares are children of the tortoise and they outstrip the deer anyone in the room could get out yes sir and you must be ojo the unlucky she added beth uneasy at his silence nudged him i really don't think he knew much about it mr holmes heredity the cause of all our faults"
+        ],
+        "source": [
+          "the examination however resulted in no discovery the delawares are children of the tortoise and they outstrip the deer Thank you.",
+          "i can't see it in that light said the old lawyer beth uneasy at his silence nudged him Thank you.",
+          "Ojo had never eaten such a fine meal in all his life. And you must be Ojo the Unlucky,\" she added.",
+          "mrs griffin however expressed the need for a little more light Heredity, the cause of all our faults.",
+          "Anyone in the room could get out? Yes, sir. i really don't think he knew much about it mr holmes"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-5-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-5-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-5-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-5-ORDINARY/tracks/speech.speaker_04.wav",
+        "projects/TURN-EN-5-ORDINARY/tracks/speech.speaker_05.wav",
+        "projects/TURN-EN-5-ORDINARY/tracks/speech.speaker_06.wav"
+      ],
+      "runtime_s": 178.973,
+      "warnings": [
+        "windowed_clean_gating_anchors:6",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-5",
+      "condition": "ordinary",
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.42620018124580383,
+            "wespeaker": 0.09644506126642227
+          },
+          "selection_percentile": {
+            "camp": 0.503448275862069,
+            "wespeaker": 0.4804597701149425
+          },
+          "test_cosine": {
+            "camp": 0.32441478967666626,
+            "wespeaker": 0.09951989352703094
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 5,
+          "C": 2,
+          "D": 3,
+          "E": 4
+        },
+        "owners": {
+          "A": [
+            0,
+            0
+          ],
+          "B": [
+            1,
+            5
+          ],
+          "C": [
+            2,
+            2
+          ],
+          "D": [
+            3,
+            3
+          ],
+          "E": [
+            4,
+            4
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 58640,
+            "text": "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY",
+            "owner": 0,
+            "support": [
+              0.8522727272727273,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 60560,
+            "end": 106285,
+            "text": "I CAN'T SEE IT IN THAT LIGHT SAID THE OLD LAWYER",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.8103448275862069,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "C",
+            "start": 114800,
+            "end": 169464,
+            "text": "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9795918367346939,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 170744,
+            "end": 220051,
+            "text": "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9347826086956522,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 228851,
+            "end": 290119,
+            "text": "THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER",
+            "owner": 0,
+            "support": [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 292999,
+            "end": 341416,
+            "text": "ANYONE IN THE ROOM COULD GET OUT YES SIR",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9306930693069307,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 343336,
+            "end": 400794,
+            "text": "AND YOU MUST BE OJO THE UNLUCKY SHE ADDED",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.8285714285714286,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 405914,
+            "end": 452554,
+            "text": "BETH UNEASY AT HIS SILENCE NUDGED HIM",
+            "owner": 5,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9714285714285714
+            ],
+            "correct": true
+          },
+          {
+            "role": "E",
+            "start": 453834,
+            "end": 500822,
+            "text": "I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.8914728682170543,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "D",
+            "start": 509622,
+            "end": 562637,
+            "text": "HEREDITY THE CAUSE OF ALL OUR FAULTS",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9017857142857143,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 9,
+        "both_turns_correct": 4,
+        "no_dominant": 0,
+        "split_roles": [
+          "B"
+        ],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-TRIO-SIMILAR",
+      "count": 3,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 20.482875,
+      "predicted": 6,
+      "units": 48,
+      "errors": {
+        "output": 41,
+        "mix": 58,
+        "source": 3
+      },
+      "asr_assignment": [
+        0,
+        1,
+        4
+      ],
+      "si_sdr_db": [
+        1.0083924796161636,
+        1.5025957320416459,
+        1.0527678668985825
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE AND I DECLARE IT'S TOO BAD THAT IT IS",
+        "THEY WERE NOW PLAYING WITH THEIR DOLLS IN THE PARLOR BUT ANDERS CARED NOTHING ABOUT THAT",
+        "TEA PLEASE MATTHEWS BUTLER IMPASSIVELY IN DESPAIR HE HURLED HIMSELF DOWNWARD TOO SOON"
+      ],
+      "asr_text": {
+        "output": [
+          "I am very tired of swimming about here. Oh, Mouse!",
+          "They were now playing with their dolls in the parlor.",
+          "t please matthews butler impassively",
+          "and i declare it's too bad that it is",
+          "In despair, he hurled himself downward too soon.",
+          "But Anders cared nothing about that."
+        ],
+        "mix": [
+          "i am very tired of swimming about here o mouse they were now playing with their dolls in the parlor tea please matthews butler impassively and i declare it's too bad that it is In despair, he hurled himself downward too soon. But Anders cared nothing about that."
+        ],
+        "source": [
+          "I am very tired of swimming about here, oh mouse. And I declare it's too bad that it is.",
+          "They were now playing with their dolls in the parlor. But Anders cared nothing about that. that.",
+          "T, please, Matthews. Butler, impassively. In despair, he hurled himself downward too soon."
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-TRIO-SIMILAR/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-TRIO-SIMILAR/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-TRIO-SIMILAR/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-TRIO-SIMILAR/tracks/speech.speaker_04.wav",
+        "projects/TURN-EN-TRIO-SIMILAR/tracks/speech.speaker_05.wav",
+        "projects/TURN-EN-TRIO-SIMILAR/tracks/speech.speaker_06.wav"
+      ],
+      "runtime_s": 35.814,
+      "warnings": [
+        "windowed_clean_gating_anchors:6",
+        "possible_unresolved_speech_in_background"
+      ],
+      "family": "EN-TRIO",
+      "condition": "similar",
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.5774158239364624,
+            "wespeaker": 0.2698293924331665
+          },
+          "selection_percentile": {
+            "camp": 0.8827586206896552,
+            "wespeaker": 0.9195402298850575
+          },
+          "test_cosine": {
+            "camp": 0.5919566750526428,
+            "wespeaker": 0.2133626788854599
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.6090765595436096,
+            "wespeaker": 0.3255327343940735
+          },
+          "selection_percentile": {
+            "camp": 0.9287356321839081,
+            "wespeaker": 0.9724137931034482
+          },
+          "test_cosine": {
+            "camp": 0.579626202583313,
+            "wespeaker": 0.2778676748275757
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.6721277832984924,
+            "wespeaker": 0.2409212738275528
+          },
+          "selection_percentile": {
+            "camp": 0.9839080459770115,
+            "wespeaker": 0.8781609195402299
+          },
+          "test_cosine": {
+            "camp": 0.5940886735916138,
+            "wespeaker": 0.20913028717041016
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 0,
+          "B": 5,
+          "C": 4
+        },
+        "owners": {
+          "A": [
+            0,
+            3
+          ],
+          "B": [
+            1,
+            5
+          ],
+          "C": [
+            2,
+            4
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 54546,
+            "text": "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE",
+            "owner": 0,
+            "support": [
+              0.9640287769784173,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 56466,
+            "end": 108797,
+            "text": "THEY WERE NOW PLAYING WITH THEIR DOLLS IN THE PARLOR",
+            "owner": 1,
+            "support": [
+              0.0,
+              0.9640287769784173,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "C",
+            "start": 113917,
+            "end": 163917,
+            "text": "TEA PLEASE MATTHEWS BUTLER IMPASSIVELY",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9537037037037037,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "A",
+            "start": 165197,
+            "end": 222604,
+            "text": "AND I DECLARE IT'S TOO BAD THAT IT IS",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9411764705882353,
+              0.0,
+              0.0
+            ],
+            "correct": false
+          },
+          {
+            "role": "C",
+            "start": 231404,
+            "end": 283884,
+            "text": "IN DESPAIR HE HURLED HIMSELF DOWNWARD TOO SOON",
+            "owner": 4,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.9856115107913669,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 286764,
+            "end": 325134,
+            "text": "BUT ANDERS CARED NOTHING ABOUT THAT",
+            "owner": 5,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 3,
+        "both_turns_correct": 0,
+        "no_dominant": 0,
+        "split_roles": [
+          "A",
+          "B",
+          "C"
+        ],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    },
+    {
+      "id": "TURN-EN-TRIO-ORDINARY",
+      "count": 3,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 20.482875,
+      "predicted": 4,
+      "units": 50,
+      "errors": {
+        "output": 38,
+        "mix": 63,
+        "source": 3
+      },
+      "asr_assignment": [
+        1,
+        2,
+        3
+      ],
+      "si_sdr_db": [
+        13.859742992016066,
+        19.201867502396823,
+        18.690369070040806
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE AND I DECLARE IT'S TOO BAD THAT IT IS",
+        "I TELL HIM TO GIVE ME SOME COFFEE IF IT IS GOOD IS THERE NOT A MERIDIAN EVERYWHERE",
+        "MOTHER I'M GOING TO STUDY MEDICINE WHERE THEE AND THY FAMILY ARE KNOWN"
+      ],
+      "asr_text": {
+        "output": [
+          "And then you're going to start a red set. And then you're going to do these two red, red lines. And then you're going to do this. And then you're going to do this.",
+          "i am very tired of swimming about here oh mouse i declare it's too bad that it is",
+          "i tell him to give me some coffee if it is good is there not a meridian everywhere",
+          "mother i am going to study medicine where thee and thy family are known"
+        ],
+        "mix": [
+          "i am very tired of swimming about here o mouse i tell him to give me some coffee if it is good mother i am going to study medicine and i declare it's too bad that it is Where thee and thy family are known? Is there not a meridian everywhere?"
+        ],
+        "source": [
+          "I am very tired of swimming about here, oh mouse. And I declare it's too bad that it is.",
+          "I tell him to give me some coffee if it is good. Is there not a meridian everywhere?",
+          "mother i am going to study medicine where thee and thy family are known"
+        ]
+      },
+      "tracks": [
+        "projects/TURN-EN-TRIO-ORDINARY/tracks/speech.speaker_01.wav",
+        "projects/TURN-EN-TRIO-ORDINARY/tracks/speech.speaker_02.wav",
+        "projects/TURN-EN-TRIO-ORDINARY/tracks/speech.speaker_03.wav",
+        "projects/TURN-EN-TRIO-ORDINARY/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 63.532,
+      "warnings": [
+        "crosstalk_gate_fallbacks:1"
+      ],
+      "family": "EN-TRIO",
+      "condition": "ordinary",
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.42996692657470703,
+            "wespeaker": 0.11290254443883896
+          },
+          "selection_percentile": {
+            "camp": 0.5149425287356322,
+            "wespeaker": 0.5678160919540229
+          },
+          "test_cosine": {
+            "camp": 0.4932028353214264,
+            "wespeaker": 0.15101653337478638
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.3704560697078705,
+            "wespeaker": 0.0868123322725296
+          },
+          "selection_percentile": {
+            "camp": 0.33793103448275863,
+            "wespeaker": 0.4413793103448276
+          },
+          "test_cosine": {
+            "camp": 0.40913400053977966,
+            "wespeaker": 0.1165168285369873
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.43680429458618164,
+            "wespeaker": 0.09936781972646713
+          },
+          "selection_percentile": {
+            "camp": 0.5379310344827586,
+            "wespeaker": 0.5011494252873563
+          },
+          "test_cosine": {
+            "camp": 0.3977122902870178,
+            "wespeaker": 0.016509100794792175
+          }
+        }
+      ],
+      "assignment": {
+        "mapping": {
+          "A": 1,
+          "B": 2,
+          "C": 3
+        },
+        "owners": {
+          "A": [
+            1,
+            1
+          ],
+          "B": [
+            2,
+            2
+          ],
+          "C": [
+            3,
+            3
+          ]
+        },
+        "turns": [
+          {
+            "role": "A",
+            "start": 2400,
+            "end": 54546,
+            "text": "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE",
+            "owner": 1,
+            "support": [
+              0.02877697841726619,
+              0.8920863309352518,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 56466,
+            "end": 95188,
+            "text": "I TELL HIM TO GIVE ME SOME COFFEE IF IT IS GOOD",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 113917,
+            "end": 154893,
+            "text": "MOTHER I'M GOING TO STUDY MEDICINE",
+            "owner": 3,
+            "support": [
+              0.11458333333333333,
+              0.0,
+              0.0,
+              0.84375
+            ],
+            "correct": true
+          },
+          {
+            "role": "A",
+            "start": 165197,
+            "end": 222604,
+            "text": "AND I DECLARE IT'S TOO BAD THAT IT IS",
+            "owner": 1,
+            "support": [
+              0.13970588235294118,
+              0.7794117647058824,
+              0.0,
+              0.0
+            ],
+            "correct": true
+          },
+          {
+            "role": "C",
+            "start": 231404,
+            "end": 272728,
+            "text": "WHERE THEE AND THY FAMILY ARE KNOWN",
+            "owner": 3,
+            "support": [
+              0.0,
+              0.0,
+              0.0,
+              0.9557522123893806
+            ],
+            "correct": true
+          },
+          {
+            "role": "B",
+            "start": 286764,
+            "end": 325806,
+            "text": "IS THERE NOT A MERIDIAN EVERYWHERE",
+            "owner": 2,
+            "support": [
+              0.0,
+              0.0,
+              0.9611650485436893,
+              0.0
+            ],
+            "correct": true
+          }
+        ],
+        "correct_turns": 6,
+        "both_turns_correct": 3,
+        "no_dominant": 0,
+        "split_roles": [],
+        "target_pairs_sharing_track": [],
+        "perfect": false
+      }
+    }
+  ]
+}

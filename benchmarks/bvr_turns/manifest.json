@@ -1,0 +1,3269 @@
+{
+  "sample_rate": 16000,
+  "source_shards": {
+    "en": "https://huggingface.co/datasets/openslr/librispeech_asr/resolve/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1/clean/test/0000.parquet",
+    "zh0": "https://huggingface.co/datasets/TwinkStart/AISHELL-1/resolve/2a509ef3a7a88d3234205eaeecba39fdd9d50518/data/test-00000-of-00003.parquet",
+    "zh2": "https://huggingface.co/datasets/TwinkStart/AISHELL-1/resolve/2a509ef3a7a88d3234205eaeecba39fdd9d50518/data/test-00002-of-00003.parquet",
+    "zh1": "https://huggingface.co/datasets/TwinkStart/AISHELL-1/resolve/2a509ef3a7a88d3234205eaeecba39fdd9d50518/data/test-00001-of-00003.parquet"
+  },
+  "calibration_models": {
+    "camp": {
+      "file": "campplus_zh-cn_16k.onnx",
+      "sha256": "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25"
+    },
+    "wespeaker": {
+      "file": "wespeaker_en_voxceleb_resnet34_LM.onnx",
+      "sha256": "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b"
+    }
+  },
+  "cases": [
+    {
+      "id": "TURN-ZH-2-SIMILAR",
+      "family": "ZH-2",
+      "condition": "similar",
+      "language": "zh",
+      "count": 2,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 15.8310625,
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.538639485836029,
+            "wespeaker": 0.520355224609375
+          },
+          "selection_percentile": {
+            "camp": 0.9947368421052631,
+            "wespeaker": 0.9789473684210527
+          },
+          "test_cosine": {
+            "camp": 0.4921717047691345,
+            "wespeaker": 0.5143395066261292
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0908",
+          "start": 2400,
+          "end": 57506,
+          "utterance": "BAC009S0908W0233",
+          "shard": "zh1",
+          "text": "国务院  二零一一  年  五月",
+          "source_sha256": "97cc1ad4664efd8fd8cd22635e4a06127e741f93aa3e7a21427c43b6cfd7c370",
+          "trim_samples": [
+            0,
+            55106
+          ],
+          "gain": 2.9193087072414516
+        },
+        {
+          "role": "B",
+          "speaker": "S0913",
+          "start": 59426,
+          "end": 117906,
+          "utterance": "BAC009S0913W0409",
+          "shard": "zh0",
+          "text": "与  陈  妍  希  分别  看  向  对方",
+          "source_sha256": "3160cf7042fa5581564aa9fd67c40945350607c6e950cb6f8a25af6856e8c79a",
+          "trim_samples": [
+            0,
+            58480
+          ],
+          "gain": 2.8380448462000833
+        },
+        {
+          "role": "A",
+          "speaker": "S0908",
+          "start": 123073,
+          "end": 181600,
+          "utterance": "BAC009S0908W0445",
+          "shard": "zh1",
+          "text": "并提  出  多种  思考  和  提示",
+          "source_sha256": "d76e1242414cc96ebcb2180d995075621641a3ba322ec0405638423a988eb38f",
+          "trim_samples": [
+            0,
+            58527
+          ],
+          "gain": 4.281003313298982
+        },
+        {
+          "role": "B",
+          "speaker": "S0913",
+          "start": 182880,
+          "end": 244497,
+          "utterance": "BAC009S0913W0383",
+          "shard": "zh0",
+          "text": "而  排名  第  三  位  的  李  尚  洙",
+          "source_sha256": "72aa3dac59b8356de8cfc230f3f260660dce5251328f0a3ed62c6152fe060bbf",
+          "trim_samples": [
+            0,
+            61617
+          ],
+          "gain": 2.170374416596038
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0908",
+          "reference": "ref-1.wav",
+          "text": "国务院  二零一一  年  五月 并提  出  多种  思考  和  提示"
+        },
+        {
+          "role": "B",
+          "speaker": "S0913",
+          "reference": "ref-2.wav",
+          "text": "与  陈  妍  希  分别  看  向  对方 而  排名  第  三  位  的  李  尚  洙"
+        }
+      ],
+      "mixture_pcm_sha256": "17eecfa927719618b7261541ba132374b1fe83375a82dae925ed489e876bbaa6"
+    },
+    {
+      "id": "TURN-ZH-2-ORDINARY",
+      "family": "ZH-2",
+      "condition": "ordinary",
+      "language": "zh",
+      "count": 2,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 15.8310625,
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.29380545020103455,
+            "wespeaker": 0.2719583809375763
+          },
+          "selection_percentile": {
+            "camp": 0.5578947368421052,
+            "wespeaker": 0.6105263157894737
+          },
+          "test_cosine": {
+            "camp": 0.292758047580719,
+            "wespeaker": 0.2300875037908554
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0908",
+          "start": 2400,
+          "end": 57506,
+          "utterance": "BAC009S0908W0233",
+          "shard": "zh1",
+          "text": "国务院  二零一一  年  五月",
+          "source_sha256": "97cc1ad4664efd8fd8cd22635e4a06127e741f93aa3e7a21427c43b6cfd7c370",
+          "trim_samples": [
+            0,
+            55106
+          ],
+          "gain": 2.9193087072414516
+        },
+        {
+          "role": "B",
+          "speaker": "S0764",
+          "start": 59426,
+          "end": 117953,
+          "utterance": "BAC009S0764W0243",
+          "shard": "zh1",
+          "text": "几  个  亿美  元  的  项目  不  断  出现",
+          "source_sha256": "ec76a17d80cb9d1055a2378fce22beaf08c48f9b0f4daf91b538b15278f464f5",
+          "trim_samples": [
+            0,
+            58527
+          ],
+          "gain": 1.7257757048108757
+        },
+        {
+          "role": "A",
+          "speaker": "S0908",
+          "start": 123073,
+          "end": 181600,
+          "utterance": "BAC009S0908W0445",
+          "shard": "zh1",
+          "text": "并提  出  多种  思考  和  提示",
+          "source_sha256": "d76e1242414cc96ebcb2180d995075621641a3ba322ec0405638423a988eb38f",
+          "trim_samples": [
+            0,
+            58527
+          ],
+          "gain": 4.281003313298982
+        },
+        {
+          "role": "B",
+          "speaker": "S0764",
+          "start": 182880,
+          "end": 244415,
+          "utterance": "BAC009S0764W0477",
+          "shard": "zh1",
+          "text": "严格  搜集  和  固定  相关  证据",
+          "source_sha256": "9418cfdadbfe57380bc79e329babf31b23eeb320ed895f4b4482adfd4cfe7b5d",
+          "trim_samples": [
+            0,
+            61535
+          ],
+          "gain": 4.274921733310097
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0908",
+          "reference": "ref-1.wav",
+          "text": "国务院  二零一一  年  五月 并提  出  多种  思考  和  提示"
+        },
+        {
+          "role": "B",
+          "speaker": "S0764",
+          "reference": "ref-2.wav",
+          "text": "几  个  亿美  元  的  项目  不  断  出现 严格  搜集  和  固定  相关  证据"
+        }
+      ],
+      "mixture_pcm_sha256": "605733b90df9fda0c34585c1e66a88e96a9fc7a22f4c543d1227403154e3bdf9"
+    },
+    {
+      "id": "TURN-ZH-3-SIMILAR",
+      "family": "ZH-3",
+      "condition": "similar",
+      "language": "zh",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.2499375,
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.5148187875747681,
+            "wespeaker": 0.547159731388092
+          },
+          "selection_percentile": {
+            "camp": 0.9736842105263158,
+            "wespeaker": 0.9842105263157894
+          },
+          "test_cosine": {
+            "camp": 0.5162549018859863,
+            "wespeaker": 0.48409098386764526
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 2400,
+          "end": 60736,
+          "utterance": "BAC009S0764W0409",
+          "shard": "zh1",
+          "text": "她  表示  最  重要  的  就  是  诚恳",
+          "source_sha256": "5a239fe30a5e8c5f3fcf542ffa46400e582ff44ee3261b36c205c71c7da06bdc",
+          "trim_samples": [
+            0,
+            58336
+          ],
+          "gain": 3.5275415167730597
+        },
+        {
+          "role": "B",
+          "speaker": "S0765",
+          "start": 62656,
+          "end": 124207,
+          "utterance": "BAC009S0765W0439",
+          "shard": "zh1",
+          "text": "呼救  报警  时  称  有  人  入  屋  行凶",
+          "source_sha256": "e06d807d5910a564998cf26ce8042ba2b5aaca5cf582690d35ee6ccabd7a8a4a",
+          "trim_samples": [
+            0,
+            61551
+          ],
+          "gain": 4.722300889052054
+        },
+        {
+          "role": "C",
+          "speaker": "S0906",
+          "start": 129327,
+          "end": 178128,
+          "utterance": "BAC009S0906W0459",
+          "shard": "zh1",
+          "text": "所  内  民警  宿舍  楼  突发  大火",
+          "source_sha256": "992b094be12e7fbe974da1b5d3e6ab97817873e1ada47476be3bbef7ab5a9482",
+          "trim_samples": [
+            0,
+            48801
+          ],
+          "gain": 1.9292343627947008
+        },
+        {
+          "role": "B",
+          "speaker": "S0765",
+          "start": 179408,
+          "end": 228303,
+          "utterance": "BAC009S0765W0148",
+          "shard": "zh1",
+          "text": "这  相当  于  左  兜  掏  右  兜",
+          "source_sha256": "2d898acd19f79a1df84eac00ad9c3330da92bbc5823840d4974b5cf6ae045f21",
+          "trim_samples": [
+            0,
+            48895
+          ],
+          "gain": 3.8449603494729403
+        },
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 237263,
+          "end": 299103,
+          "utterance": "BAC009S0764W0418",
+          "shard": "zh1",
+          "text": "搜狐  娱乐  讯  据  台湾  媒体  报道",
+          "source_sha256": "07d52cc323aad8956ccfc2847a1da73e578426cd5ba5372ac197e7ce47e8156e",
+          "trim_samples": [
+            0,
+            61840
+          ],
+          "gain": 3.621773811219437
+        },
+        {
+          "role": "C",
+          "speaker": "S0906",
+          "start": 301983,
+          "end": 354079,
+          "utterance": "BAC009S0906W0226",
+          "shard": "zh0",
+          "text": "建设  一批  大型  渔政  船",
+          "source_sha256": "3b11a6bcb1b6053d60d6fb7ad43dc058b82066423ba7d38275809530b63a4132",
+          "trim_samples": [
+            0,
+            52096
+          ],
+          "gain": 1.9101384284370582
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "reference": "ref-1.wav",
+          "text": "她  表示  最  重要  的  就  是  诚恳 搜狐  娱乐  讯  据  台湾  媒体  报道"
+        },
+        {
+          "role": "B",
+          "speaker": "S0765",
+          "reference": "ref-2.wav",
+          "text": "呼救  报警  时  称  有  人  入  屋  行凶 这  相当  于  左  兜  掏  右  兜"
+        },
+        {
+          "role": "C",
+          "speaker": "S0906",
+          "reference": "ref-3.wav",
+          "text": "所  内  民警  宿舍  楼  突发  大火 建设  一批  大型  渔政  船"
+        }
+      ],
+      "mixture_pcm_sha256": "1f86b1f87f3db204a98dad5f574486a2709468912a6a068473c0d725ad1e4f76"
+    },
+    {
+      "id": "TURN-ZH-3-ORDINARY",
+      "family": "ZH-3",
+      "condition": "ordinary",
+      "language": "zh",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.2499375,
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.2600328326225281,
+            "wespeaker": 0.22010637819766998
+          },
+          "selection_percentile": {
+            "camp": 0.4368421052631579,
+            "wespeaker": 0.4368421052631579
+          },
+          "test_cosine": {
+            "camp": 0.2837906777858734,
+            "wespeaker": 0.27280813455581665
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 2400,
+          "end": 60736,
+          "utterance": "BAC009S0764W0409",
+          "shard": "zh1",
+          "text": "她  表示  最  重要  的  就  是  诚恳",
+          "source_sha256": "5a239fe30a5e8c5f3fcf542ffa46400e582ff44ee3261b36c205c71c7da06bdc",
+          "trim_samples": [
+            0,
+            58336
+          ],
+          "gain": 3.5275415167730597
+        },
+        {
+          "role": "B",
+          "speaker": "S0907",
+          "start": 62656,
+          "end": 108087,
+          "utterance": "BAC009S0907W0176",
+          "shard": "zh1",
+          "text": "住  建  部  官员  发表  文章  指出",
+          "source_sha256": "cd11f297e9d8fec55282c00666a96d1ede7f182ad5c0d53a80149edb392aefac",
+          "trim_samples": [
+            8101,
+            53532
+          ],
+          "gain": 0.8700411571234322
+        },
+        {
+          "role": "C",
+          "speaker": "S0906",
+          "start": 129327,
+          "end": 178128,
+          "utterance": "BAC009S0906W0459",
+          "shard": "zh1",
+          "text": "所  内  民警  宿舍  楼  突发  大火",
+          "source_sha256": "992b094be12e7fbe974da1b5d3e6ab97817873e1ada47476be3bbef7ab5a9482",
+          "trim_samples": [
+            0,
+            48801
+          ],
+          "gain": 1.9292343627947008
+        },
+        {
+          "role": "B",
+          "speaker": "S0907",
+          "start": 179408,
+          "end": 228463,
+          "utterance": "BAC009S0907W0425",
+          "shard": "zh1",
+          "text": "据  香港  媒体  报导",
+          "source_sha256": "c27641589c70b535b3c1791c5a09acf93fea0fa8582909e49a6fc79d6f74cda6",
+          "trim_samples": [
+            0,
+            49055
+          ],
+          "gain": 0.9908566859547205
+        },
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 237263,
+          "end": 299103,
+          "utterance": "BAC009S0764W0418",
+          "shard": "zh1",
+          "text": "搜狐  娱乐  讯  据  台湾  媒体  报道",
+          "source_sha256": "07d52cc323aad8956ccfc2847a1da73e578426cd5ba5372ac197e7ce47e8156e",
+          "trim_samples": [
+            0,
+            61840
+          ],
+          "gain": 3.621773811219437
+        },
+        {
+          "role": "C",
+          "speaker": "S0906",
+          "start": 301983,
+          "end": 354079,
+          "utterance": "BAC009S0906W0226",
+          "shard": "zh0",
+          "text": "建设  一批  大型  渔政  船",
+          "source_sha256": "3b11a6bcb1b6053d60d6fb7ad43dc058b82066423ba7d38275809530b63a4132",
+          "trim_samples": [
+            0,
+            52096
+          ],
+          "gain": 1.9101384284370582
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "reference": "ref-1.wav",
+          "text": "她  表示  最  重要  的  就  是  诚恳 搜狐  娱乐  讯  据  台湾  媒体  报道"
+        },
+        {
+          "role": "B",
+          "speaker": "S0907",
+          "reference": "ref-2.wav",
+          "text": "住  建  部  官员  发表  文章  指出 据  香港  媒体  报导"
+        },
+        {
+          "role": "C",
+          "speaker": "S0906",
+          "reference": "ref-3.wav",
+          "text": "所  内  民警  宿舍  楼  突发  大火 建设  一批  大型  渔政  船"
+        }
+      ],
+      "mixture_pcm_sha256": "1491e2a68a18e4b9daaec6560c637c592a76e33ec54bb7b826cf2f0bd62b2fe9"
+    },
+    {
+      "id": "TURN-ZH-4-SIMILAR",
+      "family": "ZH-4",
+      "condition": "similar",
+      "language": "zh",
+      "count": 4,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 26.8905625,
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.48401695489883423,
+            "wespeaker": 0.5762568712234497
+          },
+          "selection_percentile": {
+            "camp": 0.9631578947368421,
+            "wespeaker": 0.9947368421052631
+          },
+          "test_cosine": {
+            "camp": 0.496631383895874,
+            "wespeaker": 0.3161088228225708
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0901",
+          "start": 2400,
+          "end": 56523,
+          "utterance": "BAC009S0901W0381",
+          "shard": "zh0",
+          "text": "备战  明年  的  里约  奥运",
+          "source_sha256": "c911ca2247d8c9882131cab6a3f5d398d06e2d6ff3f263816a4d43836107a7bc",
+          "trim_samples": [
+            7428,
+            61551
+          ],
+          "gain": 0.7203483606048499
+        },
+        {
+          "role": "B",
+          "speaker": "S0904",
+          "start": 58443,
+          "end": 107179,
+          "utterance": "BAC009S0904W0271",
+          "shard": "zh2",
+          "text": "手机  网民  近  五  点  六亿",
+          "source_sha256": "c58ed56596dedc744846c8a4c6437dec66a3e60bd451ce9ed75dca2656fd74aa",
+          "trim_samples": [
+            0,
+            48736
+          ],
+          "gain": 2.432986112119898
+        },
+        {
+          "role": "A",
+          "speaker": "S0901",
+          "start": 112379,
+          "end": 161136,
+          "utterance": "BAC009S0901W0400",
+          "shard": "zh0",
+          "text": "这  场  官司  的  前  五  次  公判",
+          "source_sha256": "384195ed288bedc282ffb428aba568b9a2314af7e318ddbdeaf6760f25f67772",
+          "trim_samples": [
+            0,
+            48757
+          ],
+          "gain": 0.5801827319036275
+        },
+        {
+          "role": "C",
+          "speaker": "S0914",
+          "start": 162416,
+          "end": 213967,
+          "utterance": "BAC009S0914W0415",
+          "shard": "zh0",
+          "text": "并  称  攀岩  太  难  会  晃",
+          "source_sha256": "79d0aa54856d17603d5872d26ae9942558d789021b75044a857d0f18d53ce92f",
+          "trim_samples": [
+            0,
+            51551
+          ],
+          "gain": 4.427024218036937
+        },
+        {
+          "role": "D",
+          "speaker": "S0907",
+          "start": 222767,
+          "end": 268190,
+          "utterance": "BAC009S0907W0396",
+          "shard": "zh1",
+          "text": "就  是  要  一  枪  一  枪  地  投",
+          "source_sha256": "36523fdf00d55c99e3798a124a4a64f07df15cc6989e08e112df255fbaf8b7d5",
+          "trim_samples": [
+            9667,
+            55090
+          ],
+          "gain": 0.8172447556164024
+        },
+        {
+          "role": "B",
+          "speaker": "S0904",
+          "start": 271070,
+          "end": 323181,
+          "utterance": "BAC009S0904W0156",
+          "shard": "zh2",
+          "text": "公积金  政策  的  调整  从未  这么  频繁",
+          "source_sha256": "6c378b7a9595a54b6f6f1bf0223d116dcbdb86456287462c845afffc67360765",
+          "trim_samples": [
+            0,
+            52111
+          ],
+          "gain": 4.1607808277887015
+        },
+        {
+          "role": "D",
+          "speaker": "S0907",
+          "start": 325150,
+          "end": 368790,
+          "utterance": "BAC009S0907W0391",
+          "shard": "zh1",
+          "text": "虽然  留  下  了  巨大  的  遗憾",
+          "source_sha256": "94776a2a357941847290c7fd9c5019354aca0b18abba49444eaa56cbb453da27",
+          "trim_samples": [
+            8157,
+            51797
+          ],
+          "gain": 0.794230224918723
+        },
+        {
+          "role": "C",
+          "speaker": "S0914",
+          "start": 373910,
+          "end": 428969,
+          "utterance": "BAC009S0914W0467",
+          "shard": "zh0",
+          "text": "事情  的  真相  完全  不  是  这样  的",
+          "source_sha256": "d9aae482fff8d09525a451c60a66d14249c0db07ab63f9019ffc1b359f063ca1",
+          "trim_samples": [
+            0,
+            55059
+          ],
+          "gain": 3.4548244473301644
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0901",
+          "reference": "ref-1.wav",
+          "text": "备战  明年  的  里约  奥运 这  场  官司  的  前  五  次  公判"
+        },
+        {
+          "role": "B",
+          "speaker": "S0904",
+          "reference": "ref-2.wav",
+          "text": "手机  网民  近  五  点  六亿 公积金  政策  的  调整  从未  这么  频繁"
+        },
+        {
+          "role": "C",
+          "speaker": "S0914",
+          "reference": "ref-3.wav",
+          "text": "并  称  攀岩  太  难  会  晃 事情  的  真相  完全  不  是  这样  的"
+        },
+        {
+          "role": "D",
+          "speaker": "S0907",
+          "reference": "ref-4.wav",
+          "text": "就  是  要  一  枪  一  枪  地  投 虽然  留  下  了  巨大  的  遗憾"
+        }
+      ],
+      "mixture_pcm_sha256": "f4f7692ee0377b8f423544e4b8ba9fabd99207a5acaeee622975b0d7b8722a06"
+    },
+    {
+      "id": "TURN-ZH-4-ORDINARY",
+      "family": "ZH-4",
+      "condition": "ordinary",
+      "language": "zh",
+      "count": 4,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 26.8905625,
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.29406988620758057,
+            "wespeaker": 0.2515631318092346
+          },
+          "selection_percentile": {
+            "camp": 0.5631578947368421,
+            "wespeaker": 0.5263157894736842
+          },
+          "test_cosine": {
+            "camp": 0.264777272939682,
+            "wespeaker": 0.14088605344295502
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0901",
+          "start": 2400,
+          "end": 56523,
+          "utterance": "BAC009S0901W0381",
+          "shard": "zh0",
+          "text": "备战  明年  的  里约  奥运",
+          "source_sha256": "c911ca2247d8c9882131cab6a3f5d398d06e2d6ff3f263816a4d43836107a7bc",
+          "trim_samples": [
+            7428,
+            61551
+          ],
+          "gain": 0.7203483606048499
+        },
+        {
+          "role": "B",
+          "speaker": "S0766",
+          "start": 58443,
+          "end": 107259,
+          "utterance": "BAC009S0766W0391",
+          "shard": "zh2",
+          "text": "谢谢  每  一  个  支持  我们  的人",
+          "source_sha256": "8319ad9bd6376081362fc2ac61655edf298b3f4365d4b21492653ea2d5358684",
+          "trim_samples": [
+            0,
+            48816
+          ],
+          "gain": 3.7377577415972683
+        },
+        {
+          "role": "A",
+          "speaker": "S0901",
+          "start": 112379,
+          "end": 161136,
+          "utterance": "BAC009S0901W0400",
+          "shard": "zh0",
+          "text": "这  场  官司  的  前  五  次  公判",
+          "source_sha256": "384195ed288bedc282ffb428aba568b9a2314af7e318ddbdeaf6760f25f67772",
+          "trim_samples": [
+            0,
+            48757
+          ],
+          "gain": 0.5801827319036275
+        },
+        {
+          "role": "C",
+          "speaker": "S0914",
+          "start": 162416,
+          "end": 213967,
+          "utterance": "BAC009S0914W0415",
+          "shard": "zh0",
+          "text": "并  称  攀岩  太  难  会  晃",
+          "source_sha256": "79d0aa54856d17603d5872d26ae9942558d789021b75044a857d0f18d53ce92f",
+          "trim_samples": [
+            0,
+            51551
+          ],
+          "gain": 4.427024218036937
+        },
+        {
+          "role": "D",
+          "speaker": "S0907",
+          "start": 222767,
+          "end": 268190,
+          "utterance": "BAC009S0907W0396",
+          "shard": "zh1",
+          "text": "就  是  要  一  枪  一  枪  地  投",
+          "source_sha256": "36523fdf00d55c99e3798a124a4a64f07df15cc6989e08e112df255fbaf8b7d5",
+          "trim_samples": [
+            9667,
+            55090
+          ],
+          "gain": 0.8172447556164024
+        },
+        {
+          "role": "B",
+          "speaker": "S0766",
+          "start": 271070,
+          "end": 323230,
+          "utterance": "BAC009S0766W0213",
+          "shard": "zh2",
+          "text": "保障  房  建设  和  棚户  区  改造",
+          "source_sha256": "fb4f8f0a3de9434a10166a7204ab5d8ca843f65341170c64e95fa5462f9250f9",
+          "trim_samples": [
+            0,
+            52160
+          ],
+          "gain": 2.971162260918534
+        },
+        {
+          "role": "D",
+          "speaker": "S0907",
+          "start": 325150,
+          "end": 368790,
+          "utterance": "BAC009S0907W0391",
+          "shard": "zh1",
+          "text": "虽然  留  下  了  巨大  的  遗憾",
+          "source_sha256": "94776a2a357941847290c7fd9c5019354aca0b18abba49444eaa56cbb453da27",
+          "trim_samples": [
+            8157,
+            51797
+          ],
+          "gain": 0.794230224918723
+        },
+        {
+          "role": "C",
+          "speaker": "S0914",
+          "start": 373910,
+          "end": 428969,
+          "utterance": "BAC009S0914W0467",
+          "shard": "zh0",
+          "text": "事情  的  真相  完全  不  是  这样  的",
+          "source_sha256": "d9aae482fff8d09525a451c60a66d14249c0db07ab63f9019ffc1b359f063ca1",
+          "trim_samples": [
+            0,
+            55059
+          ],
+          "gain": 3.4548244473301644
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0901",
+          "reference": "ref-1.wav",
+          "text": "备战  明年  的  里约  奥运 这  场  官司  的  前  五  次  公判"
+        },
+        {
+          "role": "B",
+          "speaker": "S0766",
+          "reference": "ref-2.wav",
+          "text": "谢谢  每  一  个  支持  我们  的人 保障  房  建设  和  棚户  区  改造"
+        },
+        {
+          "role": "C",
+          "speaker": "S0914",
+          "reference": "ref-3.wav",
+          "text": "并  称  攀岩  太  难  会  晃 事情  的  真相  完全  不  是  这样  的"
+        },
+        {
+          "role": "D",
+          "speaker": "S0907",
+          "reference": "ref-4.wav",
+          "text": "就  是  要  一  枪  一  枪  地  投 虽然  留  下  了  巨大  的  遗憾"
+        }
+      ],
+      "mixture_pcm_sha256": "62dbabca052a5193dc4825d5c0a58b10b9c187521376f31f515a73c473c3d829"
+    },
+    {
+      "id": "TURN-ZH-5-SIMILAR",
+      "family": "ZH-5",
+      "condition": "similar",
+      "language": "zh",
+      "count": 5,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 37.4635625,
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.44623687863349915,
+            "wespeaker": 0.5484959483146667
+          },
+          "selection_percentile": {
+            "camp": 0.9368421052631579,
+            "wespeaker": 0.9894736842105263
+          },
+          "test_cosine": {
+            "camp": 0.45236527919769287,
+            "wespeaker": 0.4489515721797943
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0768",
+          "start": 2400,
+          "end": 53521,
+          "utterance": "BAC009S0768W0472",
+          "shard": "zh2",
+          "text": "记者  接到  这样  的  报  料",
+          "source_sha256": "f713de27454676e0825632178b3fa4edead8b02ff3ba020a9b85b294741eac2b",
+          "trim_samples": [
+            0,
+            51121
+          ],
+          "gain": 2.968647408212566
+        },
+        {
+          "role": "B",
+          "speaker": "S0769",
+          "start": 55441,
+          "end": 107327,
+          "utterance": "BAC009S0769W0430",
+          "shard": "zh2",
+          "text": "一  家人  很  难  有  机会  团聚",
+          "source_sha256": "38d587262afaab801be3ac1909fd5865d3f7b4e141c8dc0ff039ff6947ceb90b",
+          "trim_samples": [
+            0,
+            51886
+          ],
+          "gain": 2.304266158377419
+        },
+        {
+          "role": "C",
+          "speaker": "S0916",
+          "start": 112447,
+          "end": 167630,
+          "utterance": "BAC009S0916W0265",
+          "shard": "zh1",
+          "text": "以及  给  领导  们  的  审批  费用",
+          "source_sha256": "364851bf9137bc1d1cfc01080c5103825ee7661b822046383eae5fb1da052fe3",
+          "trim_samples": [
+            0,
+            55183
+          ],
+          "gain": 2.1068030522756773
+        },
+        {
+          "role": "D",
+          "speaker": "S0914",
+          "start": 168910,
+          "end": 227261,
+          "utterance": "BAC009S0914W0287",
+          "shard": "zh0",
+          "text": "囊括  了  大量  的  优质  资源",
+          "source_sha256": "67c32a546fb49197252a3fa45142f9cf8142b56d353af795ec91628830771313",
+          "trim_samples": [
+            0,
+            58351
+          ],
+          "gain": 4.545368017310514
+        },
+        {
+          "role": "A",
+          "speaker": "S0768",
+          "start": 236061,
+          "end": 290621,
+          "utterance": "BAC009S0768W0231",
+          "shard": "zh2",
+          "text": "控制  在  合理  的  范围  内",
+          "source_sha256": "124118b630d72ecc0593b972914041ad6b9b987dd7b07aabd348317d17d0f529",
+          "trim_samples": [
+            0,
+            54560
+          ],
+          "gain": 3.303052743374714
+        },
+        {
+          "role": "E",
+          "speaker": "S0908",
+          "start": 293501,
+          "end": 355036,
+          "utterance": "BAC009S0908W0466",
+          "shard": "zh1",
+          "text": "现场  流出  的  短片  显示",
+          "source_sha256": "94f72c900255cead73684f3ae6c141314ac339bfafe60bb04081cbb40376ee1d",
+          "trim_samples": [
+            0,
+            61535
+          ],
+          "gain": 4.771867463317823
+        },
+        {
+          "role": "C",
+          "speaker": "S0916",
+          "start": 356956,
+          "end": 415532,
+          "utterance": "BAC009S0916W0154",
+          "shard": "zh1",
+          "text": "是  每个  家庭  成员  体验  的  统一",
+          "source_sha256": "ad0a11ae15178e30e1f42e2a0f837c55ae31d984136c194c16ba90b9c50e5827",
+          "trim_samples": [
+            0,
+            58576
+          ],
+          "gain": 2.5398407656980204
+        },
+        {
+          "role": "B",
+          "speaker": "S0769",
+          "start": 420652,
+          "end": 475867,
+          "utterance": "BAC009S0769W0237",
+          "shard": "zh2",
+          "text": "才能  申请  发行  城  投  债券",
+          "source_sha256": "f8bc5e0b3820646132fbb99429023a256c80aed1371194b7aa47d22efcc62506",
+          "trim_samples": [
+            0,
+            55215
+          ],
+          "gain": 2.928470142292049
+        },
+        {
+          "role": "E",
+          "speaker": "S0908",
+          "start": 477147,
+          "end": 525995,
+          "utterance": "BAC009S0908W0387",
+          "shard": "zh1",
+          "text": "希望  可以  见到  她  本人",
+          "source_sha256": "9e68919ebdaec695542bce640f5f379aea0a81effa4bb97e75e6eaef2a059141",
+          "trim_samples": [
+            0,
+            48848
+          ],
+          "gain": 4.2801020867921356
+        },
+        {
+          "role": "D",
+          "speaker": "S0914",
+          "start": 534795,
+          "end": 596537,
+          "utterance": "BAC009S0914W0397",
+          "shard": "zh0",
+          "text": "朱  婷  全场  夺得  二十九  分",
+          "source_sha256": "d7f6f905c86f90b16ddcb166c43069ea37c41ae8c60bd84c2f784b20d98e9cf1",
+          "trim_samples": [
+            0,
+            61742
+          ],
+          "gain": 3.399234831480822
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0768",
+          "reference": "ref-1.wav",
+          "text": "记者  接到  这样  的  报  料 控制  在  合理  的  范围  内"
+        },
+        {
+          "role": "B",
+          "speaker": "S0769",
+          "reference": "ref-2.wav",
+          "text": "一  家人  很  难  有  机会  团聚 才能  申请  发行  城  投  债券"
+        },
+        {
+          "role": "C",
+          "speaker": "S0916",
+          "reference": "ref-3.wav",
+          "text": "以及  给  领导  们  的  审批  费用 是  每个  家庭  成员  体验  的  统一"
+        },
+        {
+          "role": "D",
+          "speaker": "S0914",
+          "reference": "ref-4.wav",
+          "text": "囊括  了  大量  的  优质  资源 朱  婷  全场  夺得  二十九  分"
+        },
+        {
+          "role": "E",
+          "speaker": "S0908",
+          "reference": "ref-5.wav",
+          "text": "现场  流出  的  短片  显示 希望  可以  见到  她  本人"
+        }
+      ],
+      "mixture_pcm_sha256": "f4e66e398511d2c99108808a49e7fe02192f06e3bbc29900711ba98e0f8527b3"
+    },
+    {
+      "id": "TURN-ZH-5-ORDINARY",
+      "family": "ZH-5",
+      "condition": "ordinary",
+      "language": "zh",
+      "count": 5,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 37.4635625,
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.3055756688117981,
+            "wespeaker": 0.209207683801651
+          },
+          "selection_percentile": {
+            "camp": 0.6157894736842106,
+            "wespeaker": 0.3894736842105263
+          },
+          "test_cosine": {
+            "camp": 0.2710570693016052,
+            "wespeaker": 0.13825863599777222
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0768",
+          "start": 2400,
+          "end": 53521,
+          "utterance": "BAC009S0768W0472",
+          "shard": "zh2",
+          "text": "记者  接到  这样  的  报  料",
+          "source_sha256": "f713de27454676e0825632178b3fa4edead8b02ff3ba020a9b85b294741eac2b",
+          "trim_samples": [
+            0,
+            51121
+          ],
+          "gain": 2.968647408212566
+        },
+        {
+          "role": "B",
+          "speaker": "S0912",
+          "start": 55441,
+          "end": 103673,
+          "utterance": "BAC009S0912W0168",
+          "shard": "zh0",
+          "text": "在  参与  调查  的  网友  中",
+          "source_sha256": "bab5494c5a75c54ef76ad611cf4e345727f87dd74938c334cfa4a3a9631c8523",
+          "trim_samples": [
+            3768,
+            52000
+          ],
+          "gain": 0.7496128186460359
+        },
+        {
+          "role": "C",
+          "speaker": "S0916",
+          "start": 112447,
+          "end": 167630,
+          "utterance": "BAC009S0916W0265",
+          "shard": "zh1",
+          "text": "以及  给  领导  们  的  审批  费用",
+          "source_sha256": "364851bf9137bc1d1cfc01080c5103825ee7661b822046383eae5fb1da052fe3",
+          "trim_samples": [
+            0,
+            55183
+          ],
+          "gain": 2.1068030522756773
+        },
+        {
+          "role": "D",
+          "speaker": "S0914",
+          "start": 168910,
+          "end": 227261,
+          "utterance": "BAC009S0914W0287",
+          "shard": "zh0",
+          "text": "囊括  了  大量  的  优质  资源",
+          "source_sha256": "67c32a546fb49197252a3fa45142f9cf8142b56d353af795ec91628830771313",
+          "trim_samples": [
+            0,
+            58351
+          ],
+          "gain": 4.545368017310514
+        },
+        {
+          "role": "A",
+          "speaker": "S0768",
+          "start": 236061,
+          "end": 290621,
+          "utterance": "BAC009S0768W0231",
+          "shard": "zh2",
+          "text": "控制  在  合理  的  范围  内",
+          "source_sha256": "124118b630d72ecc0593b972914041ad6b9b987dd7b07aabd348317d17d0f529",
+          "trim_samples": [
+            0,
+            54560
+          ],
+          "gain": 3.303052743374714
+        },
+        {
+          "role": "E",
+          "speaker": "S0908",
+          "start": 293501,
+          "end": 355036,
+          "utterance": "BAC009S0908W0466",
+          "shard": "zh1",
+          "text": "现场  流出  的  短片  显示",
+          "source_sha256": "94f72c900255cead73684f3ae6c141314ac339bfafe60bb04081cbb40376ee1d",
+          "trim_samples": [
+            0,
+            61535
+          ],
+          "gain": 4.771867463317823
+        },
+        {
+          "role": "C",
+          "speaker": "S0916",
+          "start": 356956,
+          "end": 415532,
+          "utterance": "BAC009S0916W0154",
+          "shard": "zh1",
+          "text": "是  每个  家庭  成员  体验  的  统一",
+          "source_sha256": "ad0a11ae15178e30e1f42e2a0f837c55ae31d984136c194c16ba90b9c50e5827",
+          "trim_samples": [
+            0,
+            58576
+          ],
+          "gain": 2.5398407656980204
+        },
+        {
+          "role": "B",
+          "speaker": "S0912",
+          "start": 420652,
+          "end": 463399,
+          "utterance": "BAC009S0912W0182",
+          "shard": "zh0",
+          "text": "中新  网  的  调查  结果  显示",
+          "source_sha256": "0300674bea41861ba863615b5fea5a73f7666a522ff234d8699f6a79d9c3fea0",
+          "trim_samples": [
+            8745,
+            51492
+          ],
+          "gain": 0.5670397121710351
+        },
+        {
+          "role": "E",
+          "speaker": "S0908",
+          "start": 477147,
+          "end": 525995,
+          "utterance": "BAC009S0908W0387",
+          "shard": "zh1",
+          "text": "希望  可以  见到  她  本人",
+          "source_sha256": "9e68919ebdaec695542bce640f5f379aea0a81effa4bb97e75e6eaef2a059141",
+          "trim_samples": [
+            0,
+            48848
+          ],
+          "gain": 4.2801020867921356
+        },
+        {
+          "role": "D",
+          "speaker": "S0914",
+          "start": 534795,
+          "end": 596537,
+          "utterance": "BAC009S0914W0397",
+          "shard": "zh0",
+          "text": "朱  婷  全场  夺得  二十九  分",
+          "source_sha256": "d7f6f905c86f90b16ddcb166c43069ea37c41ae8c60bd84c2f784b20d98e9cf1",
+          "trim_samples": [
+            0,
+            61742
+          ],
+          "gain": 3.399234831480822
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0768",
+          "reference": "ref-1.wav",
+          "text": "记者  接到  这样  的  报  料 控制  在  合理  的  范围  内"
+        },
+        {
+          "role": "B",
+          "speaker": "S0912",
+          "reference": "ref-2.wav",
+          "text": "在  参与  调查  的  网友  中 中新  网  的  调查  结果  显示"
+        },
+        {
+          "role": "C",
+          "speaker": "S0916",
+          "reference": "ref-3.wav",
+          "text": "以及  给  领导  们  的  审批  费用 是  每个  家庭  成员  体验  的  统一"
+        },
+        {
+          "role": "D",
+          "speaker": "S0914",
+          "reference": "ref-4.wav",
+          "text": "囊括  了  大量  的  优质  资源 朱  婷  全场  夺得  二十九  分"
+        },
+        {
+          "role": "E",
+          "speaker": "S0908",
+          "reference": "ref-5.wav",
+          "text": "现场  流出  的  短片  显示 希望  可以  见到  她  本人"
+        }
+      ],
+      "mixture_pcm_sha256": "9cbb9f69cb956fe0b8cc45762731f06f96480ba3b4f9f4043b2e864abc52f5a7"
+    },
+    {
+      "id": "TURN-ZH-TRIO-SIMILAR",
+      "family": "ZH-TRIO",
+      "condition": "similar",
+      "language": "zh",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.297125,
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.5148187875747681,
+            "wespeaker": 0.547159731388092
+          },
+          "selection_percentile": {
+            "camp": 0.9736842105263158,
+            "wespeaker": 0.9842105263157894
+          },
+          "test_cosine": {
+            "camp": 0.5424153804779053,
+            "wespeaker": 0.4057236909866333
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.4367698132991791,
+            "wespeaker": 0.3846921920776367
+          },
+          "selection_percentile": {
+            "camp": 0.9157894736842105,
+            "wespeaker": 0.8578947368421053
+          },
+          "test_cosine": {
+            "camp": 0.453511118888855,
+            "wespeaker": 0.3740745782852173
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.443166583776474,
+            "wespeaker": 0.5027852058410645
+          },
+          "selection_percentile": {
+            "camp": 0.9315789473684211,
+            "wespeaker": 0.9631578947368421
+          },
+          "test_cosine": {
+            "camp": 0.4888704717159271,
+            "wespeaker": 0.4959491491317749
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 2400,
+          "end": 60688,
+          "utterance": "BAC009S0764W0156",
+          "shard": "zh1",
+          "text": "当  供给  远  快  于  需求  时",
+          "source_sha256": "9c00151beb2504e79b596421ea575437e800de03e09d7a2464006bab2bfb8fbf",
+          "trim_samples": [
+            0,
+            58288
+          ],
+          "gain": 4.93712281842083
+        },
+        {
+          "role": "B",
+          "speaker": "S0765",
+          "start": 62608,
+          "end": 124145,
+          "utterance": "BAC009S0765W0289",
+          "shard": "zh1",
+          "text": "让  当地  更多  的人  知道  这家  公司",
+          "source_sha256": "a314bb9ed26c946c9ac29771dbf802007b5b97d49c0581b7703d7ce2cbcf1c1f",
+          "trim_samples": [
+            0,
+            61537
+          ],
+          "gain": 3.817823412215633
+        },
+        {
+          "role": "C",
+          "speaker": "S0766",
+          "start": 129330,
+          "end": 178146,
+          "utterance": "BAC009S0766W0183",
+          "shard": "zh2",
+          "text": "在全  球  大数  据  浪潮  中",
+          "source_sha256": "2f5649c280cf04dcb666452f0f58eabcc81de357ccf3a8308e392e4273a168b9",
+          "trim_samples": [
+            0,
+            48816
+          ],
+          "gain": 2.5748502091957706
+        },
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 180354,
+          "end": 242225,
+          "utterance": "BAC009S0764W0328",
+          "shard": "zh1",
+          "text": "有  利于  降低  公司  运营  成本",
+          "source_sha256": "11c6663643fbc6b5fcbd2afb9ddea87218ed34adca732bfa8e8aa9b3b70a33b1",
+          "trim_samples": [
+            0,
+            61871
+          ],
+          "gain": 2.913191009642813
+        },
+        {
+          "role": "C",
+          "speaker": "S0766",
+          "start": 251025,
+          "end": 302740,
+          "utterance": "BAC009S0766W0374",
+          "shard": "zh2",
+          "text": "从  目前  已经  传出  的  视频  来看",
+          "source_sha256": "45c211215e898f4324132ebffba9a75c9865b017366134b0735b2ed9c2eb4e70",
+          "trim_samples": [
+            0,
+            51715
+          ],
+          "gain": 3.142139728545357
+        },
+        {
+          "role": "B",
+          "speaker": "S0765",
+          "start": 305794,
+          "end": 354834,
+          "utterance": "BAC009S0765W0133",
+          "shard": "zh1",
+          "text": "宋  芳  最近  却  有  点  烦恼",
+          "source_sha256": "ac890c1e7363909bbea5dafaf019276812b060372426f741b3a936eb9b7693c4",
+          "trim_samples": [
+            0,
+            49040
+          ],
+          "gain": 4.078104010551157
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "reference": "ref-1.wav",
+          "text": "当  供给  远  快  于  需求  时 有  利于  降低  公司  运营  成本"
+        },
+        {
+          "role": "B",
+          "speaker": "S0765",
+          "reference": "ref-2.wav",
+          "text": "让  当地  更多  的人  知道  这家  公司 宋  芳  最近  却  有  点  烦恼"
+        },
+        {
+          "role": "C",
+          "speaker": "S0766",
+          "reference": "ref-3.wav",
+          "text": "在全  球  大数  据  浪潮  中 从  目前  已经  传出  的  视频  来看"
+        }
+      ],
+      "mixture_pcm_sha256": "4fc115a4dec73daa6a6dcfa7c126e18fa55e4dadf3c58715f87d0d67f7ee1d69"
+    },
+    {
+      "id": "TURN-ZH-TRIO-ORDINARY",
+      "family": "ZH-TRIO",
+      "condition": "ordinary",
+      "language": "zh",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 22.297125,
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.2600328326225281,
+            "wespeaker": 0.22010637819766998
+          },
+          "selection_percentile": {
+            "camp": 0.4368421052631579,
+            "wespeaker": 0.4368421052631579
+          },
+          "test_cosine": {
+            "camp": 0.32791751623153687,
+            "wespeaker": 0.21669909358024597
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.29380545020103455,
+            "wespeaker": 0.2719583809375763
+          },
+          "selection_percentile": {
+            "camp": 0.5578947368421052,
+            "wespeaker": 0.6105263157894737
+          },
+          "test_cosine": {
+            "camp": 0.3085326552391052,
+            "wespeaker": 0.3132456839084625
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.3059992790222168,
+            "wespeaker": 0.2850438356399536
+          },
+          "selection_percentile": {
+            "camp": 0.6210526315789474,
+            "wespeaker": 0.6421052631578947
+          },
+          "test_cosine": {
+            "camp": 0.3208887279033661,
+            "wespeaker": 0.23315086960792542
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 2400,
+          "end": 60688,
+          "utterance": "BAC009S0764W0156",
+          "shard": "zh1",
+          "text": "当  供给  远  快  于  需求  时",
+          "source_sha256": "9c00151beb2504e79b596421ea575437e800de03e09d7a2464006bab2bfb8fbf",
+          "trim_samples": [
+            0,
+            58288
+          ],
+          "gain": 4.93712281842083
+        },
+        {
+          "role": "B",
+          "speaker": "S0907",
+          "start": 62608,
+          "end": 124210,
+          "utterance": "BAC009S0907W0377",
+          "shard": "zh1",
+          "text": "打  得  对手  只有  招架  之  功",
+          "source_sha256": "18605b9f579c57293c6693c3d918e2d6977283a97e3c50fb87a5c340fe585fc0",
+          "trim_samples": [
+            0,
+            61602
+          ],
+          "gain": 0.9363004367558223
+        },
+        {
+          "role": "C",
+          "speaker": "S0908",
+          "start": 129330,
+          "end": 179074,
+          "utterance": "BAC009S0908W0228",
+          "shard": "zh1",
+          "text": "十二五  医药  发展  规划",
+          "source_sha256": "95a62a9a76650f3f67f300741ed85069741cd54fbb4b538d49814f1d5f45cacc",
+          "trim_samples": [
+            0,
+            49744
+          ],
+          "gain": 3.165019131270624
+        },
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "start": 180354,
+          "end": 242225,
+          "utterance": "BAC009S0764W0328",
+          "shard": "zh1",
+          "text": "有  利于  降低  公司  运营  成本",
+          "source_sha256": "11c6663643fbc6b5fcbd2afb9ddea87218ed34adca732bfa8e8aa9b3b70a33b1",
+          "trim_samples": [
+            0,
+            61871
+          ],
+          "gain": 2.913191009642813
+        },
+        {
+          "role": "C",
+          "speaker": "S0908",
+          "start": 251025,
+          "end": 302914,
+          "utterance": "BAC009S0908W0229",
+          "shard": "zh1",
+          "text": "老龄  事业  十二五  规划",
+          "source_sha256": "3051c0d36ea20f4bc14d3fab8cbe16004fff021bab7c9019323ad61bfb7191e6",
+          "trim_samples": [
+            0,
+            51889
+          ],
+          "gain": 4.313654624675414
+        },
+        {
+          "role": "B",
+          "speaker": "S0907",
+          "start": 305794,
+          "end": 340776,
+          "utterance": "BAC009S0907W0146",
+          "shard": "zh1",
+          "text": "业务  网点  一千  个",
+          "source_sha256": "2f6fd1e5f6bfe90784d30a1996552baa74f3d9b8a7ecd4cf7d7c7d84fa7f2e56",
+          "trim_samples": [
+            7834,
+            42816
+          ],
+          "gain": 0.7809490880622232
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "S0764",
+          "reference": "ref-1.wav",
+          "text": "当  供给  远  快  于  需求  时 有  利于  降低  公司  运营  成本"
+        },
+        {
+          "role": "B",
+          "speaker": "S0907",
+          "reference": "ref-2.wav",
+          "text": "打  得  对手  只有  招架  之  功 业务  网点  一千  个"
+        },
+        {
+          "role": "C",
+          "speaker": "S0908",
+          "reference": "ref-3.wav",
+          "text": "十二五  医药  发展  规划 老龄  事业  十二五  规划"
+        }
+      ],
+      "mixture_pcm_sha256": "08ab6a3f217ad4eafe048d25d04d3a51c6ad92c4d9165cfb82810066260396d1"
+    },
+    {
+      "id": "TURN-EN-2-SIMILAR",
+      "family": "EN-2",
+      "condition": "similar",
+      "language": "en",
+      "count": 2,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 14.19775,
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.6850774884223938,
+            "wespeaker": 0.33452466130256653
+          },
+          "selection_percentile": {
+            "camp": 0.9908045977011494,
+            "wespeaker": 0.9816091954022989
+          },
+          "test_cosine": {
+            "camp": 0.518218457698822,
+            "wespeaker": 0.3215862810611725
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "4446",
+          "start": 2400,
+          "end": 47317,
+          "utterance": "4446-2271-0000",
+          "shard": "en",
+          "text": "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER",
+          "source_sha256": "a557057a06b5042c4f3221db043d570d0f1d1e18c3a8fce01e51248277806996",
+          "trim_samples": [
+            7239,
+            52156
+          ],
+          "gain": 0.7198354185557467
+        },
+        {
+          "role": "B",
+          "speaker": "4992",
+          "start": 49237,
+          "end": 99404,
+          "utterance": "4992-23283-0015",
+          "shard": "en",
+          "text": "IS SHE NOT AFRAID THAT I WILL THWART HER INCLINATIONS",
+          "source_sha256": "f6a45e087cc2bd982ada9fcdac823ccc6c0190bde79e711d819626dd168ff205",
+          "trim_samples": [
+            1581,
+            51748
+          ],
+          "gain": 0.7771067596662868
+        },
+        {
+          "role": "A",
+          "speaker": "4446",
+          "start": 105132,
+          "end": 159228,
+          "utterance": "4446-2271-0003",
+          "shard": "en",
+          "text": "IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY",
+          "source_sha256": "b8fecefeca8a7ae57ad53900dbba581245a09ad79d46ae1fc06140e0e5a5b281",
+          "trim_samples": [
+            3301,
+            57397
+          ],
+          "gain": 0.6110870876226563
+        },
+        {
+          "role": "B",
+          "speaker": "4992",
+          "start": 160508,
+          "end": 212129,
+          "utterance": "4992-41797-0005",
+          "shard": "en",
+          "text": "DONE HE AIN'T DONE A THING HE'D OUGHTER SENCE HE WAS BORN",
+          "source_sha256": "91f50a8b638a0213612c4d9c48933a0d3cf2831f33a7e5675522269b9e4f3b16",
+          "trim_samples": [
+            8017,
+            59638
+          ],
+          "gain": 0.6536320668833081
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "4446",
+          "reference": "ref-1.wav",
+          "text": "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY"
+        },
+        {
+          "role": "B",
+          "speaker": "4992",
+          "reference": "ref-2.wav",
+          "text": "IS SHE NOT AFRAID THAT I WILL THWART HER INCLINATIONS DONE HE AIN'T DONE A THING HE'D OUGHTER SENCE HE WAS BORN"
+        }
+      ],
+      "mixture_pcm_sha256": "5e52e136bf1754f5efef6eee50abec8730d28acd4236bd5b76d5cd0a7183f65f"
+    },
+    {
+      "id": "TURN-EN-2-ORDINARY",
+      "family": "EN-2",
+      "condition": "ordinary",
+      "language": "en",
+      "count": 2,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 14.19775,
+      "sequence": "ABAB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.4433979392051697,
+            "wespeaker": 0.08891800791025162
+          },
+          "selection_percentile": {
+            "camp": 0.5609195402298851,
+            "wespeaker": 0.45517241379310347
+          },
+          "test_cosine": {
+            "camp": 0.48729047179222107,
+            "wespeaker": 0.1842312216758728
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "4446",
+          "start": 2400,
+          "end": 47317,
+          "utterance": "4446-2271-0000",
+          "shard": "en",
+          "text": "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER",
+          "source_sha256": "a557057a06b5042c4f3221db043d570d0f1d1e18c3a8fce01e51248277806996",
+          "trim_samples": [
+            7239,
+            52156
+          ],
+          "gain": 0.7198354185557467
+        },
+        {
+          "role": "B",
+          "speaker": "4507",
+          "start": 49237,
+          "end": 100012,
+          "utterance": "4507-16021-0008",
+          "shard": "en",
+          "text": "WHO DENIES THAT OF COURSE IT DOES",
+          "source_sha256": "8cd148446895c16c7e40c8141eafef51f5f5cdc3a4702866f50a27aa1cc1cbf9",
+          "trim_samples": [
+            6665,
+            57440
+          ],
+          "gain": 0.8928923973047225
+        },
+        {
+          "role": "A",
+          "speaker": "4446",
+          "start": 105132,
+          "end": 159228,
+          "utterance": "4446-2271-0003",
+          "shard": "en",
+          "text": "IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY",
+          "source_sha256": "b8fecefeca8a7ae57ad53900dbba581245a09ad79d46ae1fc06140e0e5a5b281",
+          "trim_samples": [
+            3301,
+            57397
+          ],
+          "gain": 0.6110870876226563
+        },
+        {
+          "role": "B",
+          "speaker": "4507",
+          "start": 160508,
+          "end": 218364,
+          "utterance": "4507-16021-0015",
+          "shard": "en",
+          "text": "SINCE WHEN HAS MALADY BANISHED MEDICINE",
+          "source_sha256": "764fcd524c75c32551e3515e5b8ae667ab10a15dd992c8eb7594ffca1e1e62a4",
+          "trim_samples": [
+            2820,
+            60676
+          ],
+          "gain": 1.0240851761681045
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "4446",
+          "reference": "ref-1.wav",
+          "text": "MAINHALL LIKED ALEXANDER BECAUSE HE WAS AN ENGINEER IT'S BEEN ON ONLY TWO WEEKS AND I'VE BEEN HALF A DOZEN TIMES ALREADY"
+        },
+        {
+          "role": "B",
+          "speaker": "4507",
+          "reference": "ref-2.wav",
+          "text": "WHO DENIES THAT OF COURSE IT DOES SINCE WHEN HAS MALADY BANISHED MEDICINE"
+        }
+      ],
+      "mixture_pcm_sha256": "af79a3dd6b0c1984afe77bed2270e33d5e6b6a78731c28f3c246512ef1808b9b"
+    },
+    {
+      "id": "TURN-EN-3-SIMILAR",
+      "family": "EN-3",
+      "condition": "similar",
+      "language": "en",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 21.16025,
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.6486737132072449,
+            "wespeaker": 0.3380450904369354
+          },
+          "selection_percentile": {
+            "camp": 0.9724137931034482,
+            "wespeaker": 0.9862068965517241
+          },
+          "test_cosine": {
+            "camp": 0.580494225025177,
+            "wespeaker": 0.26596182584762573
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "4970",
+          "start": 2400,
+          "end": 47102,
+          "utterance": "4970-29093-0004",
+          "shard": "en",
+          "text": "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE",
+          "source_sha256": "48c89f99c44d1be73c92460e6d61d4c1090efe126701f7492184112d37575229",
+          "trim_samples": [
+            8028,
+            52730
+          ],
+          "gain": 0.5294450541738279
+        },
+        {
+          "role": "B",
+          "speaker": "6829",
+          "start": 49022,
+          "end": 110862,
+          "utterance": "6829-68769-0007",
+          "shard": "en",
+          "text": "BUT UNDER THE CIRCUMSTANCES I DOUBT IF SUCH AN ARRANGEMENT COULD BE MADE",
+          "source_sha256": "e765c65528b7a876dc8271959b20905accaf0713b75fff9a261cca1fcc93a5f3",
+          "trim_samples": [
+            0,
+            61840
+          ],
+          "gain": 0.6527930899893502
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 115982,
+          "end": 166542,
+          "utterance": "1284-1181-0018",
+          "shard": "en",
+          "text": "IT TRULY IS ASSERTED THE MAGICIAN",
+          "source_sha256": "41b4797b776b75f9b0386aa3505694ee84e4629f06002d9a867bd8ce80c56dac",
+          "trim_samples": [
+            0,
+            50560
+          ],
+          "gain": 0.6471387733263408
+        },
+        {
+          "role": "B",
+          "speaker": "6829",
+          "start": 167822,
+          "end": 216862,
+          "utterance": "6829-68769-0027",
+          "shard": "en",
+          "text": "WHOSE NAME DID YOU SIGN TO THE CHECK ASKED KENNETH",
+          "source_sha256": "932a3c6d9b694f5694c14c05fb706b1ba20e2323882458b79b73191a386a5ea6",
+          "trim_samples": [
+            0,
+            49040
+          ],
+          "gain": 0.5727383197123936
+        },
+        {
+          "role": "A",
+          "speaker": "4970",
+          "start": 225662,
+          "end": 282663,
+          "utterance": "4970-29095-0025",
+          "shard": "en",
+          "text": "AND THEE WON'T GO WHY SHOULD I",
+          "source_sha256": "5e64a90d8c6bf30e2dc976937f2a84cd440d4e6238a18449c1e5a7cc7237ae45",
+          "trim_samples": [
+            3157,
+            60158
+          ],
+          "gain": 0.5285130283005329
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 285543,
+          "end": 336644,
+          "utterance": "1284-1180-0027",
+          "shard": "en",
+          "text": "YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE",
+          "source_sha256": "9c4d5811c87e0273494850f3401459de8eafd6731f43a615c07f9ff944262a95",
+          "trim_samples": [
+            1219,
+            52320
+          ],
+          "gain": 0.6883637304379447
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "4970",
+          "reference": "ref-1.wav",
+          "text": "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE AND THEE WON'T GO WHY SHOULD I"
+        },
+        {
+          "role": "B",
+          "speaker": "6829",
+          "reference": "ref-2.wav",
+          "text": "BUT UNDER THE CIRCUMSTANCES I DOUBT IF SUCH AN ARRANGEMENT COULD BE MADE WHOSE NAME DID YOU SIGN TO THE CHECK ASKED KENNETH"
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "reference": "ref-3.wav",
+          "text": "IT TRULY IS ASSERTED THE MAGICIAN YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE"
+        }
+      ],
+      "mixture_pcm_sha256": "e080ec16263787c3a2b6e36954c4509e9cb24427e39440ebab8f84307141d337"
+    },
+    {
+      "id": "TURN-EN-3-ORDINARY",
+      "family": "EN-3",
+      "condition": "ordinary",
+      "language": "en",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 21.16025,
+      "sequence": "ABCBAC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.42229509353637695,
+            "wespeaker": 0.09818710386753082
+          },
+          "selection_percentile": {
+            "camp": 0.4850574712643678,
+            "wespeaker": 0.49885057471264366
+          },
+          "test_cosine": {
+            "camp": 0.3077957034111023,
+            "wespeaker": 0.13636654615402222
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "4970",
+          "start": 2400,
+          "end": 47102,
+          "utterance": "4970-29093-0004",
+          "shard": "en",
+          "text": "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE",
+          "source_sha256": "48c89f99c44d1be73c92460e6d61d4c1090efe126701f7492184112d37575229",
+          "trim_samples": [
+            8028,
+            52730
+          ],
+          "gain": 0.5294450541738279
+        },
+        {
+          "role": "B",
+          "speaker": "1089",
+          "start": 49022,
+          "end": 109764,
+          "utterance": "1089-134686-0026",
+          "shard": "en",
+          "text": "THE RECTOR DID NOT ASK FOR A CATECHISM TO HEAR THE LESSON FROM",
+          "source_sha256": "b227236c3de109d57e2a9cfd3e383d1c928479334c26517e44d560e959e7e3ad",
+          "trim_samples": [
+            0,
+            60742
+          ],
+          "gain": 0.7469822963634417
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 115982,
+          "end": 166542,
+          "utterance": "1284-1181-0018",
+          "shard": "en",
+          "text": "IT TRULY IS ASSERTED THE MAGICIAN",
+          "source_sha256": "41b4797b776b75f9b0386aa3505694ee84e4629f06002d9a867bd8ce80c56dac",
+          "trim_samples": [
+            0,
+            50560
+          ],
+          "gain": 0.6471387733263408
+        },
+        {
+          "role": "B",
+          "speaker": "1089",
+          "start": 167822,
+          "end": 207806,
+          "utterance": "1089-134691-0018",
+          "shard": "en",
+          "text": "AGAIN AGAIN",
+          "source_sha256": "4c76900c0c378ade0e747ce79913cb47f2a130515f39e4020898dd701df3c8c9",
+          "trim_samples": [
+            2935,
+            42919
+          ],
+          "gain": 0.5989149580128624
+        },
+        {
+          "role": "A",
+          "speaker": "4970",
+          "start": 225662,
+          "end": 282663,
+          "utterance": "4970-29095-0025",
+          "shard": "en",
+          "text": "AND THEE WON'T GO WHY SHOULD I",
+          "source_sha256": "5e64a90d8c6bf30e2dc976937f2a84cd440d4e6238a18449c1e5a7cc7237ae45",
+          "trim_samples": [
+            3157,
+            60158
+          ],
+          "gain": 0.5285130283005329
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 285543,
+          "end": 336644,
+          "utterance": "1284-1180-0027",
+          "shard": "en",
+          "text": "YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE",
+          "source_sha256": "9c4d5811c87e0273494850f3401459de8eafd6731f43a615c07f9ff944262a95",
+          "trim_samples": [
+            1219,
+            52320
+          ],
+          "gain": 0.6883637304379447
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "4970",
+          "reference": "ref-1.wav",
+          "text": "HE WAS UNABLE TO DECIDE EXACTLY WHAT IT SHOULD BE AND THEE WON'T GO WHY SHOULD I"
+        },
+        {
+          "role": "B",
+          "speaker": "1089",
+          "reference": "ref-2.wav",
+          "text": "THE RECTOR DID NOT ASK FOR A CATECHISM TO HEAR THE LESSON FROM AGAIN AGAIN"
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "reference": "ref-3.wav",
+          "text": "IT TRULY IS ASSERTED THE MAGICIAN YET THAT TASK WAS NOT SO EASY AS YOU MAY SUPPOSE"
+        }
+      ],
+      "mixture_pcm_sha256": "a49c557b4fef144fee977c89fa9ccfb35be7047ecf3b7a4f62f1ec0e0f957ee5"
+    },
+    {
+      "id": "TURN-EN-4-SIMILAR",
+      "family": "EN-4",
+      "condition": "similar",
+      "language": "en",
+      "count": 4,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 27.4941875,
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.6810529232025146,
+            "wespeaker": 0.31462836265563965
+          },
+          "selection_percentile": {
+            "camp": 0.9885057471264368,
+            "wespeaker": 0.9632183908045977
+          },
+          "test_cosine": {
+            "camp": 0.5140377879142761,
+            "wespeaker": 0.2293492555618286
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "61",
+          "start": 2400,
+          "end": 63760,
+          "utterance": "61-70970-0003",
+          "shard": "en",
+          "text": "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU",
+          "source_sha256": "07a9cee74f0d53cd796c458c39b2835c3d997d48cdf0b5cf6dda12a450709768",
+          "trim_samples": [
+            0,
+            61360
+          ],
+          "gain": 0.5926219863641349
+        },
+        {
+          "role": "B",
+          "speaker": "7176",
+          "start": 65680,
+          "end": 113440,
+          "utterance": "7176-92135-0029",
+          "shard": "en",
+          "text": "I WANT TO GET AWAY FROM IT ALL SWOONS",
+          "source_sha256": "82feec12ccb091d35c33d10142b42ee17e230447bee6c751d336eb5f683d6eb9",
+          "trim_samples": [
+            0,
+            47760
+          ],
+          "gain": 0.5420839618245559
+        },
+        {
+          "role": "A",
+          "speaker": "61",
+          "start": 118560,
+          "end": 167280,
+          "utterance": "61-70970-0010",
+          "shard": "en",
+          "text": "DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N",
+          "source_sha256": "606f016b189798d17a7c5d9bce2b7b22e2bc4314dedaa51b4229241d0acfcafc",
+          "trim_samples": [
+            0,
+            48720
+          ],
+          "gain": 0.48567926249362375
+        },
+        {
+          "role": "C",
+          "speaker": "672",
+          "start": 168560,
+          "end": 221602,
+          "utterance": "672-122797-0047",
+          "shard": "en",
+          "text": "HOW KIND MAN IS AFTER ALL",
+          "source_sha256": "5f8d99e0aeb9fc6372ed74ef01c4648d5df3192edcd3555b0f1489f87103c4e3",
+          "trim_samples": [
+            158,
+            53200
+          ],
+          "gain": 0.40491517333039423
+        },
+        {
+          "role": "D",
+          "speaker": "8455",
+          "start": 230402,
+          "end": 274368,
+          "utterance": "8455-210777-0048",
+          "shard": "en",
+          "text": "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU",
+          "source_sha256": "05522f65a6ba8a9abbcc4c2efedbd8e324b6f7b7d1298558761aa49998e7508d",
+          "trim_samples": [
+            5220,
+            49186
+          ],
+          "gain": 0.5127516166190945
+        },
+        {
+          "role": "B",
+          "speaker": "7176",
+          "start": 277248,
+          "end": 329648,
+          "utterance": "7176-92135-0007",
+          "shard": "en",
+          "text": "ANYHOW IT'S JOLLY EXCITING AND I CAN DO THE DIALOGUE ALL RIGHT",
+          "source_sha256": "545c29c0967af0d9899b2ef0610a40167b18ca6d2cd1b7ab67f3f231d6e947e7",
+          "trim_samples": [
+            0,
+            52400
+          ],
+          "gain": 0.5324185898789275
+        },
+        {
+          "role": "D",
+          "speaker": "8455",
+          "start": 331568,
+          "end": 377187,
+          "utterance": "8455-210777-0025",
+          "shard": "en",
+          "text": "WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE",
+          "source_sha256": "03b31c434e73c7b6a5f2b0c948acf8c2883095b80f9ed084d59f53f6e911dade",
+          "trim_samples": [
+            8083,
+            53702
+          ],
+          "gain": 0.4111988199269418
+        },
+        {
+          "role": "C",
+          "speaker": "672",
+          "start": 382307,
+          "end": 438627,
+          "utterance": "672-122797-0059",
+          "shard": "en",
+          "text": "ONLY THAT ONE ANSWERED THE TREE",
+          "source_sha256": "8c8eb49ce5b3135fe06fe371d3ed2e1deeeaea382c6521217b38db14a9feeab1",
+          "trim_samples": [
+            0,
+            56320
+          ],
+          "gain": 0.94095182397811
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "61",
+          "reference": "ref-1.wav",
+          "text": "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N"
+        },
+        {
+          "role": "B",
+          "speaker": "7176",
+          "reference": "ref-2.wav",
+          "text": "I WANT TO GET AWAY FROM IT ALL SWOONS ANYHOW IT'S JOLLY EXCITING AND I CAN DO THE DIALOGUE ALL RIGHT"
+        },
+        {
+          "role": "C",
+          "speaker": "672",
+          "reference": "ref-3.wav",
+          "text": "HOW KIND MAN IS AFTER ALL ONLY THAT ONE ANSWERED THE TREE"
+        },
+        {
+          "role": "D",
+          "speaker": "8455",
+          "reference": "ref-4.wav",
+          "text": "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE"
+        }
+      ],
+      "mixture_pcm_sha256": "70913bcb21e61fee07a34712bc3a86f355e317d8e7ff34878f9679cf3024a41c"
+    },
+    {
+      "id": "TURN-EN-4-ORDINARY",
+      "family": "EN-4",
+      "condition": "ordinary",
+      "language": "en",
+      "count": 4,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 27.4941875,
+      "sequence": "ABACDBDC",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.45225203037261963,
+            "wespeaker": 0.1154785230755806
+          },
+          "selection_percentile": {
+            "camp": 0.6022988505747127,
+            "wespeaker": 0.5862068965517241
+          },
+          "test_cosine": {
+            "camp": 0.3412538170814514,
+            "wespeaker": 0.020225174725055695
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "61",
+          "start": 2400,
+          "end": 63760,
+          "utterance": "61-70970-0003",
+          "shard": "en",
+          "text": "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU",
+          "source_sha256": "07a9cee74f0d53cd796c458c39b2835c3d997d48cdf0b5cf6dda12a450709768",
+          "trim_samples": [
+            0,
+            61360
+          ],
+          "gain": 0.5926219863641349
+        },
+        {
+          "role": "B",
+          "speaker": "5142",
+          "start": 65680,
+          "end": 111505,
+          "utterance": "5142-33396-0056",
+          "shard": "en",
+          "text": "HERE THEY SAID IS A RASCAL WHO HAS BEEN HARRYING OUR COASTS",
+          "source_sha256": "15822b8230aa2bf1c8515633763ea0bd8e0e5f9db052eb7972aad5e117d5af0c",
+          "trim_samples": [
+            1210,
+            47035
+          ],
+          "gain": 0.8049706450713178
+        },
+        {
+          "role": "A",
+          "speaker": "61",
+          "start": 118560,
+          "end": 167280,
+          "utterance": "61-70970-0010",
+          "shard": "en",
+          "text": "DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N",
+          "source_sha256": "606f016b189798d17a7c5d9bce2b7b22e2bc4314dedaa51b4229241d0acfcafc",
+          "trim_samples": [
+            0,
+            48720
+          ],
+          "gain": 0.48567926249362375
+        },
+        {
+          "role": "C",
+          "speaker": "672",
+          "start": 168560,
+          "end": 221602,
+          "utterance": "672-122797-0047",
+          "shard": "en",
+          "text": "HOW KIND MAN IS AFTER ALL",
+          "source_sha256": "5f8d99e0aeb9fc6372ed74ef01c4648d5df3192edcd3555b0f1489f87103c4e3",
+          "trim_samples": [
+            158,
+            53200
+          ],
+          "gain": 0.40491517333039423
+        },
+        {
+          "role": "D",
+          "speaker": "8455",
+          "start": 230402,
+          "end": 274368,
+          "utterance": "8455-210777-0048",
+          "shard": "en",
+          "text": "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU",
+          "source_sha256": "05522f65a6ba8a9abbcc4c2efedbd8e324b6f7b7d1298558761aa49998e7508d",
+          "trim_samples": [
+            5220,
+            49186
+          ],
+          "gain": 0.5127516166190945
+        },
+        {
+          "role": "B",
+          "speaker": "5142",
+          "start": 277248,
+          "end": 321505,
+          "utterance": "5142-33396-0064",
+          "shard": "en",
+          "text": "YOUR FATHER THOUGHT A MOMENT THEN LOOKED AT YOUR MOTHER AND SMILED",
+          "source_sha256": "3eb93f6ea7420451c038d66cf7085899894ce4159b041c02e42e02cc266bbc37",
+          "trim_samples": [
+            4603,
+            48860
+          ],
+          "gain": 0.8339579009909774
+        },
+        {
+          "role": "D",
+          "speaker": "8455",
+          "start": 331568,
+          "end": 377187,
+          "utterance": "8455-210777-0025",
+          "shard": "en",
+          "text": "WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE",
+          "source_sha256": "03b31c434e73c7b6a5f2b0c948acf8c2883095b80f9ed084d59f53f6e911dade",
+          "trim_samples": [
+            8083,
+            53702
+          ],
+          "gain": 0.4111988199269418
+        },
+        {
+          "role": "C",
+          "speaker": "672",
+          "start": 382307,
+          "end": 438627,
+          "utterance": "672-122797-0059",
+          "shard": "en",
+          "text": "ONLY THAT ONE ANSWERED THE TREE",
+          "source_sha256": "8c8eb49ce5b3135fe06fe371d3ed2e1deeeaea382c6521217b38db14a9feeab1",
+          "trim_samples": [
+            0,
+            56320
+          ],
+          "gain": 0.94095182397811
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "61",
+          "reference": "ref-1.wav",
+          "text": "IF FOR A WHIM YOU BEGGAR YOURSELF I CANNOT STAY YOU DISMISS YOUR SQUIRE ROBIN AND BID ME GOOD E E N"
+        },
+        {
+          "role": "B",
+          "speaker": "5142",
+          "reference": "ref-2.wav",
+          "text": "HERE THEY SAID IS A RASCAL WHO HAS BEEN HARRYING OUR COASTS YOUR FATHER THOUGHT A MOMENT THEN LOOKED AT YOUR MOTHER AND SMILED"
+        },
+        {
+          "role": "C",
+          "speaker": "672",
+          "reference": "ref-3.wav",
+          "text": "HOW KIND MAN IS AFTER ALL ONLY THAT ONE ANSWERED THE TREE"
+        },
+        {
+          "role": "D",
+          "speaker": "8455",
+          "reference": "ref-4.wav",
+          "text": "WHAT WOULD BECOME OF YOUR GUN WERE I TO KIDNAP YOU WHAT COULD I DO NOW BUT JUST LAY MYSELF DOWN AND DIE"
+        }
+      ],
+      "mixture_pcm_sha256": "dbcc32a9b700b8abac72fb0e1f9b2381be0a8d51463a94f4dacea759a91f3081"
+    },
+    {
+      "id": "TURN-EN-5-SIMILAR",
+      "family": "EN-5",
+      "condition": "similar",
+      "language": "en",
+      "count": 5,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 35.3448125,
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.7188409566879272,
+            "wespeaker": 0.30572304129600525
+          },
+          "selection_percentile": {
+            "camp": 0.9977011494252873,
+            "wespeaker": 0.9517241379310345
+          },
+          "test_cosine": {
+            "camp": 0.5650626420974731,
+            "wespeaker": 0.34939950704574585
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "1320",
+          "start": 2400,
+          "end": 58640,
+          "utterance": "1320-122612-0014",
+          "shard": "en",
+          "text": "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY",
+          "source_sha256": "af6705d72d80c0c8264af6362698a32220a69c8a2052c83410603df1ef483ffb",
+          "trim_samples": [
+            0,
+            56240
+          ],
+          "gain": 0.6848550240273418
+        },
+        {
+          "role": "B",
+          "speaker": "5105",
+          "start": 60560,
+          "end": 109680,
+          "utterance": "5105-28240-0014",
+          "shard": "en",
+          "text": "ARE YOU CERTAIN THAT THIS IS THE MEDITERRANEAN",
+          "source_sha256": "df7804e531649644097737d345fa5d1f1fa103b67dc3c573079af22bffd15018",
+          "trim_samples": [
+            0,
+            49120
+          ],
+          "gain": 0.8958751640624557
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 114800,
+          "end": 169464,
+          "utterance": "1284-1180-0014",
+          "shard": "en",
+          "text": "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE",
+          "source_sha256": "faba7421b1bce4c36ba15d0f4e18fd718366a8d7e7905f677595d3e677ebd5e0",
+          "trim_samples": [
+            2816,
+            57480
+          ],
+          "gain": 0.7173395507406802
+        },
+        {
+          "role": "D",
+          "speaker": "121",
+          "start": 170744,
+          "end": 220051,
+          "utterance": "121-127105-0019",
+          "shard": "en",
+          "text": "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT",
+          "source_sha256": "a85479fb637bd1a801302cf438c7ad4aa5f4c3c36d55b785c1f682156655908f",
+          "trim_samples": [
+            1020,
+            50327
+          ],
+          "gain": 1.1975980051882502
+        },
+        {
+          "role": "A",
+          "speaker": "1320",
+          "start": 228851,
+          "end": 290119,
+          "utterance": "1320-122617-0022",
+          "shard": "en",
+          "text": "THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER",
+          "source_sha256": "9c4d285c536c8562a3b9add558d159b84c5b3d8c27922669906ae8da831fc25c",
+          "trim_samples": [
+            0,
+            61268
+          ],
+          "gain": 0.43846108700796077
+        },
+        {
+          "role": "E",
+          "speaker": "1580",
+          "start": 292999,
+          "end": 341416,
+          "utterance": "1580-141083-0049",
+          "shard": "en",
+          "text": "ANYONE IN THE ROOM COULD GET OUT YES SIR",
+          "source_sha256": "25aace5fb29cb3434e8e97a851ec71254ce2f2ab6fa71291350e3bfe7034e9a8",
+          "trim_samples": [
+            6608,
+            55025
+          ],
+          "gain": 0.8839224368662169
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 343336,
+          "end": 400794,
+          "utterance": "1284-1180-0013",
+          "shard": "en",
+          "text": "AND YOU MUST BE OJO THE UNLUCKY SHE ADDED",
+          "source_sha256": "17f38d0094def713b03624c9eb6224b798a362ab29ba541e535ed71933ed98bb",
+          "trim_samples": [
+            0,
+            57458
+          ],
+          "gain": 0.4759847298703825
+        },
+        {
+          "role": "B",
+          "speaker": "5105",
+          "start": 405914,
+          "end": 449744,
+          "utterance": "5105-28241-0014",
+          "shard": "en",
+          "text": "ANOTHER CIRCUMSTANCE WAS MOST REMARKABLE",
+          "source_sha256": "5b7a5dd47ff3d09828a1171c196b2a5f782807ac228c59af5e0565dbc318fd52",
+          "trim_samples": [
+            4090,
+            47920
+          ],
+          "gain": 0.7736151230838187
+        },
+        {
+          "role": "E",
+          "speaker": "1580",
+          "start": 453834,
+          "end": 500822,
+          "utterance": "1580-141083-0050",
+          "shard": "en",
+          "text": "I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES",
+          "source_sha256": "5c877f5be2f33fcde4617ff782ac7363a4a2260b54f58b634b4ece2e2c6f2017",
+          "trim_samples": [
+            2372,
+            49360
+          ],
+          "gain": 1.1195652313245787
+        },
+        {
+          "role": "D",
+          "speaker": "121",
+          "start": 509622,
+          "end": 562637,
+          "utterance": "121-121726-0006",
+          "shard": "en",
+          "text": "HEREDITY THE CAUSE OF ALL OUR FAULTS",
+          "source_sha256": "026df285b2c040506672ec0147d546d9581d6fab1e3a80f37a18fdae8f1adf85",
+          "trim_samples": [
+            6717,
+            59732
+          ],
+          "gain": 0.5254920276283229
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "1320",
+          "reference": "ref-1.wav",
+          "text": "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER"
+        },
+        {
+          "role": "B",
+          "speaker": "5105",
+          "reference": "ref-2.wav",
+          "text": "ARE YOU CERTAIN THAT THIS IS THE MEDITERRANEAN ANOTHER CIRCUMSTANCE WAS MOST REMARKABLE"
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "reference": "ref-3.wav",
+          "text": "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE AND YOU MUST BE OJO THE UNLUCKY SHE ADDED"
+        },
+        {
+          "role": "D",
+          "speaker": "121",
+          "reference": "ref-4.wav",
+          "text": "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT HEREDITY THE CAUSE OF ALL OUR FAULTS"
+        },
+        {
+          "role": "E",
+          "speaker": "1580",
+          "reference": "ref-5.wav",
+          "text": "ANYONE IN THE ROOM COULD GET OUT YES SIR I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES"
+        }
+      ],
+      "mixture_pcm_sha256": "c1f8cd73b239cef9c1eeb9ae573ca8bf064e95d05503ec9bc97b3066c611611c"
+    },
+    {
+      "id": "TURN-EN-5-ORDINARY",
+      "family": "EN-5",
+      "condition": "ordinary",
+      "language": "en",
+      "count": 5,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 35.3448125,
+      "sequence": "ABCDAECBED",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.42620018124580383,
+            "wespeaker": 0.09644506126642227
+          },
+          "selection_percentile": {
+            "camp": 0.503448275862069,
+            "wespeaker": 0.4804597701149425
+          },
+          "test_cosine": {
+            "camp": 0.32441478967666626,
+            "wespeaker": 0.09951989352703094
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "1320",
+          "start": 2400,
+          "end": 58640,
+          "utterance": "1320-122612-0014",
+          "shard": "en",
+          "text": "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY",
+          "source_sha256": "af6705d72d80c0c8264af6362698a32220a69c8a2052c83410603df1ef483ffb",
+          "trim_samples": [
+            0,
+            56240
+          ],
+          "gain": 0.6848550240273418
+        },
+        {
+          "role": "B",
+          "speaker": "6829",
+          "start": 60560,
+          "end": 106285,
+          "utterance": "6829-68769-0002",
+          "shard": "en",
+          "text": "I CAN'T SEE IT IN THAT LIGHT SAID THE OLD LAWYER",
+          "source_sha256": "f5ed704cd2ea08dea3d6205e10c402b0ce2ab3bd69564badf7aac5e855292d24",
+          "trim_samples": [
+            3475,
+            49200
+          ],
+          "gain": 0.6011596818986427
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 114800,
+          "end": 169464,
+          "utterance": "1284-1180-0014",
+          "shard": "en",
+          "text": "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE",
+          "source_sha256": "faba7421b1bce4c36ba15d0f4e18fd718366a8d7e7905f677595d3e677ebd5e0",
+          "trim_samples": [
+            2816,
+            57480
+          ],
+          "gain": 0.7173395507406802
+        },
+        {
+          "role": "D",
+          "speaker": "121",
+          "start": 170744,
+          "end": 220051,
+          "utterance": "121-127105-0019",
+          "shard": "en",
+          "text": "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT",
+          "source_sha256": "a85479fb637bd1a801302cf438c7ad4aa5f4c3c36d55b785c1f682156655908f",
+          "trim_samples": [
+            1020,
+            50327
+          ],
+          "gain": 1.1975980051882502
+        },
+        {
+          "role": "A",
+          "speaker": "1320",
+          "start": 228851,
+          "end": 290119,
+          "utterance": "1320-122617-0022",
+          "shard": "en",
+          "text": "THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER",
+          "source_sha256": "9c4d285c536c8562a3b9add558d159b84c5b3d8c27922669906ae8da831fc25c",
+          "trim_samples": [
+            0,
+            61268
+          ],
+          "gain": 0.43846108700796077
+        },
+        {
+          "role": "E",
+          "speaker": "1580",
+          "start": 292999,
+          "end": 341416,
+          "utterance": "1580-141083-0049",
+          "shard": "en",
+          "text": "ANYONE IN THE ROOM COULD GET OUT YES SIR",
+          "source_sha256": "25aace5fb29cb3434e8e97a851ec71254ce2f2ab6fa71291350e3bfe7034e9a8",
+          "trim_samples": [
+            6608,
+            55025
+          ],
+          "gain": 0.8839224368662169
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "start": 343336,
+          "end": 400794,
+          "utterance": "1284-1180-0013",
+          "shard": "en",
+          "text": "AND YOU MUST BE OJO THE UNLUCKY SHE ADDED",
+          "source_sha256": "17f38d0094def713b03624c9eb6224b798a362ab29ba541e535ed71933ed98bb",
+          "trim_samples": [
+            0,
+            57458
+          ],
+          "gain": 0.4759847298703825
+        },
+        {
+          "role": "B",
+          "speaker": "6829",
+          "start": 405914,
+          "end": 452554,
+          "utterance": "6829-68769-0050",
+          "shard": "en",
+          "text": "BETH UNEASY AT HIS SILENCE NUDGED HIM",
+          "source_sha256": "738db9d8995841b7c9cac77cb8b2520fedfead75ba60af44a2589396970e9771",
+          "trim_samples": [
+            0,
+            46640
+          ],
+          "gain": 0.5998661165377112
+        },
+        {
+          "role": "E",
+          "speaker": "1580",
+          "start": 453834,
+          "end": 500822,
+          "utterance": "1580-141083-0050",
+          "shard": "en",
+          "text": "I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES",
+          "source_sha256": "5c877f5be2f33fcde4617ff782ac7363a4a2260b54f58b634b4ece2e2c6f2017",
+          "trim_samples": [
+            2372,
+            49360
+          ],
+          "gain": 1.1195652313245787
+        },
+        {
+          "role": "D",
+          "speaker": "121",
+          "start": 509622,
+          "end": 562637,
+          "utterance": "121-121726-0006",
+          "shard": "en",
+          "text": "HEREDITY THE CAUSE OF ALL OUR FAULTS",
+          "source_sha256": "026df285b2c040506672ec0147d546d9581d6fab1e3a80f37a18fdae8f1adf85",
+          "trim_samples": [
+            6717,
+            59732
+          ],
+          "gain": 0.5254920276283229
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "1320",
+          "reference": "ref-1.wav",
+          "text": "THE EXAMINATION HOWEVER RESULTED IN NO DISCOVERY THE DELAWARES ARE CHILDREN OF THE TORTOISE AND THEY OUTSTRIP THE DEER"
+        },
+        {
+          "role": "B",
+          "speaker": "6829",
+          "reference": "ref-2.wav",
+          "text": "I CAN'T SEE IT IN THAT LIGHT SAID THE OLD LAWYER BETH UNEASY AT HIS SILENCE NUDGED HIM"
+        },
+        {
+          "role": "C",
+          "speaker": "1284",
+          "reference": "ref-3.wav",
+          "text": "OJO HAD NEVER EATEN SUCH A FINE MEAL IN ALL HIS LIFE AND YOU MUST BE OJO THE UNLUCKY SHE ADDED"
+        },
+        {
+          "role": "D",
+          "speaker": "121",
+          "reference": "ref-4.wav",
+          "text": "MISSUS GRIFFIN HOWEVER EXPRESSED THE NEED FOR A LITTLE MORE LIGHT HEREDITY THE CAUSE OF ALL OUR FAULTS"
+        },
+        {
+          "role": "E",
+          "speaker": "1580",
+          "reference": "ref-5.wav",
+          "text": "ANYONE IN THE ROOM COULD GET OUT YES SIR I REALLY DON'T THINK HE KNEW MUCH ABOUT IT MISTER HOLMES"
+        }
+      ],
+      "mixture_pcm_sha256": "05f8c906a335a6afb9d2a2ecaf5c3e11fd62737099ce1b06dd1324663f48ea8f"
+    },
+    {
+      "id": "TURN-EN-TRIO-SIMILAR",
+      "family": "EN-TRIO",
+      "condition": "similar",
+      "language": "en",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 20.482875,
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.5774158239364624,
+            "wespeaker": 0.2698293924331665
+          },
+          "selection_percentile": {
+            "camp": 0.8827586206896552,
+            "wespeaker": 0.9195402298850575
+          },
+          "test_cosine": {
+            "camp": 0.5919566750526428,
+            "wespeaker": 0.2133626788854599
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.6090765595436096,
+            "wespeaker": 0.3255327343940735
+          },
+          "selection_percentile": {
+            "camp": 0.9287356321839081,
+            "wespeaker": 0.9724137931034482
+          },
+          "test_cosine": {
+            "camp": 0.579626202583313,
+            "wespeaker": 0.2778676748275757
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.6721277832984924,
+            "wespeaker": 0.2409212738275528
+          },
+          "selection_percentile": {
+            "camp": 0.9839080459770115,
+            "wespeaker": 0.8781609195402299
+          },
+          "test_cosine": {
+            "camp": 0.5940886735916138,
+            "wespeaker": 0.20913028717041016
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "260",
+          "start": 2400,
+          "end": 54546,
+          "utterance": "260-123440-0018",
+          "shard": "en",
+          "text": "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE",
+          "source_sha256": "a80d66d866b8f9114094301a965a7b6d0a62d9467c96885ff1098a27f5b02cb4",
+          "trim_samples": [
+            0,
+            52146
+          ],
+          "gain": 0.6057006111541771
+        },
+        {
+          "role": "B",
+          "speaker": "7021",
+          "start": 56466,
+          "end": 108797,
+          "utterance": "7021-79740-0009",
+          "shard": "en",
+          "text": "THEY WERE NOW PLAYING WITH THEIR DOLLS IN THE PARLOR",
+          "source_sha256": "cab3b74608292c4d01d43818816dc30e0ddcbd02d573d143d5c9184212b4d917",
+          "trim_samples": [
+            2630,
+            54961
+          ],
+          "gain": 0.49225285740313185
+        },
+        {
+          "role": "C",
+          "speaker": "7176",
+          "start": 113917,
+          "end": 163917,
+          "utterance": "7176-92135-0039",
+          "shard": "en",
+          "text": "TEA PLEASE MATTHEWS BUTLER IMPASSIVELY",
+          "source_sha256": "40b0ed79e7388da364eeb027aadc70875dc739c948ff63f1bff3c37c281fe6a6",
+          "trim_samples": [
+            0,
+            50000
+          ],
+          "gain": 0.5266708426788184
+        },
+        {
+          "role": "A",
+          "speaker": "260",
+          "start": 165197,
+          "end": 222604,
+          "utterance": "260-123440-0014",
+          "shard": "en",
+          "text": "AND I DECLARE IT'S TOO BAD THAT IT IS",
+          "source_sha256": "946cf9562ff8631baac54b30fd9c423b022044a5089a08a188d38b22b84ec0d7",
+          "trim_samples": [
+            3633,
+            61040
+          ],
+          "gain": 0.5150537388119183
+        },
+        {
+          "role": "C",
+          "speaker": "7176",
+          "start": 231404,
+          "end": 283884,
+          "utterance": "7176-88083-0008",
+          "shard": "en",
+          "text": "IN DESPAIR HE HURLED HIMSELF DOWNWARD TOO SOON",
+          "source_sha256": "2b8384c497239a7056328df985549238c813cbab24becf7075515e3f04fbbc6d",
+          "trim_samples": [
+            0,
+            52480
+          ],
+          "gain": 0.4983703496504065
+        },
+        {
+          "role": "B",
+          "speaker": "7021",
+          "start": 286764,
+          "end": 325134,
+          "utterance": "7021-85628-0000",
+          "shard": "en",
+          "text": "BUT ANDERS CARED NOTHING ABOUT THAT",
+          "source_sha256": "8ccea4e97d6044cde3a147f5b14d1c272b80703041ba43d8286d8a956eba9474",
+          "trim_samples": [
+            5985,
+            44355
+          ],
+          "gain": 0.33899180633444387
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "260",
+          "reference": "ref-1.wav",
+          "text": "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE AND I DECLARE IT'S TOO BAD THAT IT IS"
+        },
+        {
+          "role": "B",
+          "speaker": "7021",
+          "reference": "ref-2.wav",
+          "text": "THEY WERE NOW PLAYING WITH THEIR DOLLS IN THE PARLOR BUT ANDERS CARED NOTHING ABOUT THAT"
+        },
+        {
+          "role": "C",
+          "speaker": "7176",
+          "reference": "ref-3.wav",
+          "text": "TEA PLEASE MATTHEWS BUTLER IMPASSIVELY IN DESPAIR HE HURLED HIMSELF DOWNWARD TOO SOON"
+        }
+      ],
+      "mixture_pcm_sha256": "79e0052dc604ae6e32c340f172434d6551b7db6fd335c3b8da297e60a25f7325"
+    },
+    {
+      "id": "TURN-EN-TRIO-ORDINARY",
+      "family": "EN-TRIO",
+      "condition": "ordinary",
+      "language": "en",
+      "count": 3,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 20.482875,
+      "sequence": "ABCACB",
+      "pairs": [
+        {
+          "roles": "AB",
+          "selection_cosine": {
+            "camp": 0.42996692657470703,
+            "wespeaker": 0.11290254443883896
+          },
+          "selection_percentile": {
+            "camp": 0.5149425287356322,
+            "wespeaker": 0.5678160919540229
+          },
+          "test_cosine": {
+            "camp": 0.4932028353214264,
+            "wespeaker": 0.15101653337478638
+          }
+        },
+        {
+          "roles": "AC",
+          "selection_cosine": {
+            "camp": 0.3704560697078705,
+            "wespeaker": 0.0868123322725296
+          },
+          "selection_percentile": {
+            "camp": 0.33793103448275863,
+            "wespeaker": 0.4413793103448276
+          },
+          "test_cosine": {
+            "camp": 0.40913400053977966,
+            "wespeaker": 0.1165168285369873
+          }
+        },
+        {
+          "roles": "BC",
+          "selection_cosine": {
+            "camp": 0.43680429458618164,
+            "wespeaker": 0.09936781972646713
+          },
+          "selection_percentile": {
+            "camp": 0.5379310344827586,
+            "wespeaker": 0.5011494252873563
+          },
+          "test_cosine": {
+            "camp": 0.3977122902870178,
+            "wespeaker": 0.016509100794792175
+          }
+        }
+      ],
+      "turns": [
+        {
+          "role": "A",
+          "speaker": "260",
+          "start": 2400,
+          "end": 54546,
+          "utterance": "260-123440-0018",
+          "shard": "en",
+          "text": "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE",
+          "source_sha256": "a80d66d866b8f9114094301a965a7b6d0a62d9467c96885ff1098a27f5b02cb4",
+          "trim_samples": [
+            0,
+            52146
+          ],
+          "gain": 0.6057006111541771
+        },
+        {
+          "role": "B",
+          "speaker": "3729",
+          "start": 56466,
+          "end": 95188,
+          "utterance": "3729-6852-0019",
+          "shard": "en",
+          "text": "I TELL HIM TO GIVE ME SOME COFFEE IF IT IS GOOD",
+          "source_sha256": "7f2be9e05a42f20a56ca81ef8f92f111a315bc2322502902a3e85388cc0f1d6e",
+          "trim_samples": [
+            7005,
+            45727
+          ],
+          "gain": 1.3163571395093687
+        },
+        {
+          "role": "C",
+          "speaker": "4970",
+          "start": 113917,
+          "end": 154893,
+          "utterance": "4970-29095-0008",
+          "shard": "en",
+          "text": "MOTHER I'M GOING TO STUDY MEDICINE",
+          "source_sha256": "cd2a3b352b93beb33caced744406acf8dace3f1bbb5fc63c8feb4c8a0ed55bb4",
+          "trim_samples": [
+            656,
+            41632
+          ],
+          "gain": 0.8884223501526555
+        },
+        {
+          "role": "A",
+          "speaker": "260",
+          "start": 165197,
+          "end": 222604,
+          "utterance": "260-123440-0014",
+          "shard": "en",
+          "text": "AND I DECLARE IT'S TOO BAD THAT IT IS",
+          "source_sha256": "946cf9562ff8631baac54b30fd9c423b022044a5089a08a188d38b22b84ec0d7",
+          "trim_samples": [
+            3633,
+            61040
+          ],
+          "gain": 0.5150537388119183
+        },
+        {
+          "role": "C",
+          "speaker": "4970",
+          "start": 231404,
+          "end": 272728,
+          "utterance": "4970-29095-0014",
+          "shard": "en",
+          "text": "WHERE THEE AND THY FAMILY ARE KNOWN",
+          "source_sha256": "f20690fa5e9e2dd9ef983df03b3e5cccd761c258d76690b46b170f841d4cc826",
+          "trim_samples": [
+            8351,
+            49675
+          ],
+          "gain": 0.5764124067130878
+        },
+        {
+          "role": "B",
+          "speaker": "3729",
+          "start": 286764,
+          "end": 325806,
+          "utterance": "3729-6852-0025",
+          "shard": "en",
+          "text": "IS THERE NOT A MERIDIAN EVERYWHERE",
+          "source_sha256": "41892dd21edd6b787a9a5aa3a5cd6641b9193387ab528ded79b4273e2dba3083",
+          "trim_samples": [
+            3591,
+            42633
+          ],
+          "gain": 1.3313836938451602
+        }
+      ],
+      "speakers": [
+        {
+          "role": "A",
+          "speaker": "260",
+          "reference": "ref-1.wav",
+          "text": "I AM VERY TIRED OF SWIMMING ABOUT HERE O MOUSE AND I DECLARE IT'S TOO BAD THAT IT IS"
+        },
+        {
+          "role": "B",
+          "speaker": "3729",
+          "reference": "ref-2.wav",
+          "text": "I TELL HIM TO GIVE ME SOME COFFEE IF IT IS GOOD IS THERE NOT A MERIDIAN EVERYWHERE"
+        },
+        {
+          "role": "C",
+          "speaker": "4970",
+          "reference": "ref-3.wav",
+          "text": "MOTHER I'M GOING TO STUDY MEDICINE WHERE THEE AND THY FAMILY ARE KNOWN"
+        }
+      ],
+      "mixture_pcm_sha256": "839f27258e1f66b2a27f0323654e807aa6e9e57ecb8cc1cfe69d453492c1ec0a"
+    }
+  ]
+}
