@@ -1,0 +1,1837 @@
+{
+  "seed": 46112510,
+  "sample_rate": 16000,
+  "source_shards": {
+    "en": "https://huggingface.co/datasets/openslr/librispeech_asr/resolve/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1/clean/test/0000.parquet",
+    "zh0": "https://huggingface.co/datasets/TwinkStart/AISHELL-1/resolve/2a509ef3a7a88d3234205eaeecba39fdd9d50518/data/test-00000-of-00003.parquet",
+    "zh2": "https://huggingface.co/datasets/TwinkStart/AISHELL-1/resolve/2a509ef3a7a88d3234205eaeecba39fdd9d50518/data/test-00002-of-00003.parquet"
+  },
+  "cases": [
+    {
+      "id": "BVR-001",
+      "language": "zh",
+      "count": 1,
+      "timing": "solo",
+      "background": "noise",
+      "snr_db": 4,
+      "duration_s": 4.282,
+      "mixture_pcm_sha256": "89253514ef4bc68df69fe14ba6975716b73980d731e4e126324c55f9ab41907c",
+      "speakers": [
+        {
+          "speaker": "S0766",
+          "utterance": "BAC009S0766W0448",
+          "text": "对  中央  坚定  不  移  继续  改革  开放",
+          "shard": "zh2",
+          "source_sha256": "1555d1cab879cf512fe718d52df0eb39fcac308605468ba1728ac59483f662d4",
+          "trim_samples": [
+            0,
+            63312
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-002",
+      "language": "en",
+      "count": 1,
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 4.024875,
+      "mixture_pcm_sha256": "e67e152ef54af405d5ce479443cab894fd019e3def517d9f856e5e8644aeeff1",
+      "speakers": [
+        {
+          "speaker": "8230",
+          "utterance": "8230-279154-0032",
+          "text": "IT IS THIS THAT IS OF INTEREST TO THEORY OF KNOWLEDGE",
+          "shard": "en",
+          "source_sha256": "d60da130333b0e1adba450d171b7f753f423dce0f66a00448dfb036d43a7231d",
+          "trim_samples": [
+            2154,
+            58952
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-003",
+      "language": "zh",
+      "count": 1,
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 3.427875,
+      "mixture_pcm_sha256": "4c7d269d63195b07906b7159d82f798b383feef21c3083697fa6457688008ace",
+      "speakers": [
+        {
+          "speaker": "S0903",
+          "utterance": "BAC009S0903W0302",
+          "text": "这  行  字  对于  我们  来说",
+          "shard": "zh2",
+          "source_sha256": "a1477f1775d90e8787ac47367697c5ca1b1fb6e27744f616023897ec792462b7",
+          "trim_samples": [
+            6036,
+            53282
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-004",
+      "language": "en",
+      "count": 1,
+      "timing": "solo",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 3.1813125,
+      "mixture_pcm_sha256": "b31c2d71719fa57ddcb776c3b91ff058da00da31e7e95d9c8303ce6bde27456f",
+      "speakers": [
+        {
+          "speaker": "121",
+          "utterance": "121-127105-0032",
+          "text": "YES BUT THAT'S JUST THE BEAUTY OF HER PASSION",
+          "shard": "en",
+          "source_sha256": "b625b83e805cc8e53f44e37fe2a970801ca32efe881e6c8d12754e191a59821b",
+          "trim_samples": [
+            3826,
+            49527
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-005",
+      "language": "zh",
+      "count": 1,
+      "timing": "solo",
+      "background": "instrumental",
+      "snr_db": 10,
+      "duration_s": 6.059875,
+      "mixture_pcm_sha256": "54d4ef387c50bbaf9b035f8a908394c10608f15f7a2effdf3ad2d6b562ba46b6",
+      "speakers": [
+        {
+          "speaker": "S0913",
+          "utterance": "BAC009S0913W0391",
+          "text": "二零一五  年  第  十二  届  女排  世界  杯  战  至  第  八  轮",
+          "shard": "zh0",
+          "source_sha256": "366f9b89b54c5d00a6a6e862d126df3491301d76b2a6337f296f3583f3c4f3e4",
+          "trim_samples": [
+            0,
+            91758
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-006",
+      "language": "en",
+      "count": 1,
+      "timing": "solo",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 6.42,
+      "mixture_pcm_sha256": "d0e7efa0528a4b07a6fcef4b76ca95b0c69d9a3c26d78a53ae8791996f1e1242",
+      "speakers": [
+        {
+          "speaker": "1188",
+          "utterance": "1188-133604-0010",
+          "text": "BUT IN THIS VIGNETTE COPIED FROM TURNER YOU HAVE THE TWO PRINCIPLES BROUGHT OUT PERFECTLY",
+          "shard": "en",
+          "source_sha256": "22bda5e7b49d6964cb7cd63a32887eb2a06e537ff89f5130211bfabd10ea6b5b",
+          "trim_samples": [
+            0,
+            97520
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-007",
+      "language": "zh",
+      "count": 1,
+      "timing": "solo",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 4.1396875,
+      "mixture_pcm_sha256": "39ee433c10775f1a658f8a67eaa8b503d3f261937b7492dfed6bfa8a8c8f3d93",
+      "speakers": [
+        {
+          "speaker": "S0767",
+          "utterance": "BAC009S0767W0312",
+          "text": "上述  成飞  集成  人士  表示",
+          "shard": "zh2",
+          "source_sha256": "a37fbd78346a9d89d51109a05ec320d78603fcd208af8c9281e06bc3c0334855",
+          "trim_samples": [
+            0,
+            61035
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-008",
+      "language": "en",
+      "count": 1,
+      "timing": "solo",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 2.875,
+      "mixture_pcm_sha256": "695eb89cbab1ded33db2766fc81b87dcbc93246743f02737212924df6d73af26",
+      "speakers": [
+        {
+          "speaker": "61",
+          "utterance": "61-70970-0017",
+          "text": "REST AND BE STILL UNTIL I WARN YOU",
+          "shard": "en",
+          "source_sha256": "4a62e4f2cec7bb62f4be8a19ab7034bdad6b674e8facdea43f0da0f34bdac63c",
+          "trim_samples": [
+            0,
+            40800
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-009",
+      "language": "zh",
+      "count": 1,
+      "timing": "solo",
+      "background": "noise",
+      "snr_db": 4,
+      "duration_s": 6.2400625,
+      "mixture_pcm_sha256": "90a1b8306c1a525c3ec78c1717af86a748b2798bbac39e6f316ca3d51d699398",
+      "speakers": [
+        {
+          "speaker": "S0902",
+          "utterance": "BAC009S0902W0395",
+          "text": "赛艇  比赛  所在  湖区  的  水  污染  问题  近年  来得  到  改善",
+          "shard": "zh2",
+          "source_sha256": "9f35d5afee8e9e991a896101b51ad4e72f978e4beff3269fcb6402205a578a15",
+          "trim_samples": [
+            4847,
+            99488
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-010",
+      "language": "en",
+      "count": 1,
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 2.7999375,
+      "mixture_pcm_sha256": "000e192e6a7c67a3ae8c0ee6d25b02325f5f0a3b849a93aed433c644a71d355e",
+      "speakers": [
+        {
+          "speaker": "5639",
+          "utterance": "5639-40744-0011",
+          "text": "SHE FOUND THE DOOR BUT IT WAS LOCKED OUTSIDE",
+          "shard": "en",
+          "source_sha256": "87be092fd8082c51d4e5911412e057ff0a1947822a106b6c25052631bd3c6b75",
+          "trim_samples": [
+            3203,
+            40402
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-011",
+      "language": "zh",
+      "count": 1,
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 4.186875,
+      "mixture_pcm_sha256": "503fe6737f4002abacf31047c4b6dd280c59770c5ceed638cc0216308a3d5dde",
+      "speakers": [
+        {
+          "speaker": "S0904",
+          "utterance": "BAC009S0904W0399",
+          "text": "深知  世界  杯  夺冠  是  对过  去  努力  的  肯定",
+          "shard": "zh2",
+          "source_sha256": "f00f30d59371587363967478a064118dec5bb5d609feeacabed016f3eb093903",
+          "trim_samples": [
+            0,
+            59390
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-012",
+      "language": "en",
+      "count": 2,
+      "timing": "turns",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 9.88175,
+      "mixture_pcm_sha256": "f12b229845a7f22b91cbede0cce53f64c1bc763ed2265a939baa1157132f452b",
+      "speakers": [
+        {
+          "speaker": "7127",
+          "utterance": "7127-75946-0010",
+          "text": "YOUR MAJESTY'S PLAN THEN IN THIS AFFAIR IS",
+          "shard": "en",
+          "source_sha256": "81b5e7b6f5b7ea7c57ebbc25fdbfc15e2e6e3ce3ed84da981aebfc3ef7965e87",
+          "trim_samples": [
+            3990,
+            56700
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "8224",
+          "utterance": "8224-274384-0007",
+          "text": "HAVE MERCY LORD ON ME I PRAY FOR MEN WOULD ME DEVOUR",
+          "shard": "en",
+          "source_sha256": "1017a853428ffa1fb25e08e3d09405e15ea08ac75363e108aa097ffb81791e7d",
+          "trim_samples": [
+            1408,
+            93190
+          ],
+          "start_sample": 60310,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-013",
+      "language": "zh",
+      "count": 2,
+      "timing": "staggered",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 7.8355,
+      "mixture_pcm_sha256": "42474dcea8494e35943bfa8262b0f2b01db6b027d78263c8496a07debb08b86d",
+      "speakers": [
+        {
+          "speaker": "S0770",
+          "utterance": "BAC009S0770W0336",
+          "text": "浪潮  集团  与  海关  总署  启动  战略  合作",
+          "shard": "zh0",
+          "source_sha256": "3d5a4dc600240bbf3f65f67864afc21998b004cb02b750cf2b1768d033098807",
+          "trim_samples": [
+            0,
+            100512
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0906",
+          "utterance": "BAC009S0906W0134",
+          "text": "各地  对  公积金  贷款  的  松绑  力度  更  大",
+          "shard": "zh0",
+          "source_sha256": "bee7fdbc548a21228d767c4d6425ee29c17bbf45aa5481081bd2f7adf0cec632",
+          "trim_samples": [
+            0,
+            83984
+          ],
+          "start_sample": 38184,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-014",
+      "language": "en",
+      "count": 2,
+      "timing": "simultaneous",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 6.745,
+      "mixture_pcm_sha256": "f2d9b8afe052f8f2d24bf2813680cde8c4e91e35d913f25b628736a9723839e9",
+      "speakers": [
+        {
+          "speaker": "3729",
+          "utterance": "3729-6852-0037",
+          "text": "SHE INTRODUCED ME TO ALL HER GUESTS AND GAVE ME SOME PARTICULARS RESPECTING EVERY ONE OF THEM",
+          "shard": "en",
+          "source_sha256": "ec0b6610988af3d11c5701cbae45b270f8bed6a592ce7916f909ae61ef95806c",
+          "trim_samples": [
+            3173,
+            90089
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "672",
+          "utterance": "672-122797-0007",
+          "text": "IN AUTUMN THE WOOD CUTTERS ALWAYS CAME AND FELLED SOME OF THE LARGEST TREES",
+          "shard": "en",
+          "source_sha256": "848b9d923e1de6abe33c1df720a50c74fe47f0a06748507e6910687b788dd515",
+          "trim_samples": [
+            0,
+            102720
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-015",
+      "language": "zh",
+      "count": 2,
+      "timing": "quiet_overlap",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 6.2990625,
+      "mixture_pcm_sha256": "6a4f61f17e120c4b4b44c08366e0839b1ba28559178be075fae5adcbf6bbe25a",
+      "speakers": [
+        {
+          "speaker": "S0769",
+          "utterance": "BAC009S0769W0286",
+          "text": "印度  斯坦  时报  二十四  日  援引  消息  人士  的  话  报道",
+          "shard": "zh2",
+          "source_sha256": "7d09ba570c3c3fff3ada454c1c62ab1c25cb17a9beebcedbead781afb526aefd",
+          "trim_samples": [
+            0,
+            93791
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0901",
+          "utterance": "BAC009S0901W0408",
+          "text": "搞怪  调皮  吐舌  卖  萌  娱乐  频道",
+          "shard": "zh0",
+          "source_sha256": "7d485bdbe368f3eba81791e527d92a591cdb676f68143b9b06f5a8d42270dc7e",
+          "trim_samples": [
+            0,
+            68386
+          ],
+          "start_sample": 29199,
+          "relative_db": -10.0,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-016",
+      "language": "en",
+      "count": 2,
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.4365,
+      "mixture_pcm_sha256": "dbb0b3c5684a297c0bf3dee59035666323658d259b76990984ac8ad2c4082595",
+      "speakers": [
+        {
+          "speaker": "4970",
+          "utterance": "4970-29095-0002",
+          "text": "WELL MOTHER SAID THE YOUNG STUDENT LOOKING UP WITH A SHADE OF IMPATIENCE",
+          "shard": "en",
+          "source_sha256": "dcfed616c4f4fa1f3b87ea9f77ab57b32769f78d27a7ce61397f029664fff334",
+          "trim_samples": [
+            0,
+            81784
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "7729",
+          "utterance": "7729-102255-0013",
+          "text": "IT WAS IN FACT THE BEST WEAPON OF ITS DAY",
+          "shard": "en",
+          "source_sha256": "756d150933b956a50bfb438c266059c04592df7c1cb64008dfd6b2953db765d7",
+          "trim_samples": [
+            877,
+            42800
+          ],
+          "start_sample": 31442,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-017",
+      "language": "zh",
+      "count": 2,
+      "timing": "turns",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 6.6616875,
+      "mixture_pcm_sha256": "177419b94af63f8b281e4a99ee02d4a1fc85da4400a629d19dec25432bc2e97b",
+      "speakers": [
+        {
+          "speaker": "S0768",
+          "utterance": "BAC009S0768W0420",
+          "text": "她  回应  是  么",
+          "shard": "zh2",
+          "source_sha256": "4d799a2715bf27a55342ba0a3c23f3f7db7aae0edc31ac13080a0cf3c02e4c55",
+          "trim_samples": [
+            0,
+            40192
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0912",
+          "utterance": "BAC009S0912W0138",
+          "text": "建设  用地  方面  也  暴露  了  不  少  问题",
+          "shard": "zh0",
+          "source_sha256": "1f541b8fc16124375e737d71d474325f86ed66a2e6a48b4e50d54f7c21590f01",
+          "trim_samples": [
+            6616,
+            64611
+          ],
+          "start_sample": 45392,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-018",
+      "language": "en",
+      "count": 2,
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 7.302125,
+      "mixture_pcm_sha256": "8efd4b172f28a69aeddc82f81125921763b0d5257097f2bf81d3ff31cc72d8f0",
+      "speakers": [
+        {
+          "speaker": "5683",
+          "utterance": "5683-32879-0005",
+          "text": "THIS TRANSIENT SPRING AND LIGHTING UP ARE BEAUTIFUL A GLAMOUR BEGUILING OUR SENSES",
+          "shard": "en",
+          "source_sha256": "3095fbc36e945f8d369a0e10094303d7132150a89fe6b466115b78e46509e035",
+          "trim_samples": [
+            0,
+            95598
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "2300",
+          "utterance": "2300-131720-0000",
+          "text": "THE PARIS PLANT LIKE THAT AT THE CRYSTAL PALACE WAS A TEMPORARY EXHIBIT",
+          "shard": "en",
+          "source_sha256": "84cb3f03857e7a68d5811c2f07f14725f8583a61d3a280816e30ec44956d8d7e",
+          "trim_samples": [
+            0,
+            77219
+          ],
+          "start_sample": 36415,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-019",
+      "language": "zh",
+      "count": 2,
+      "timing": "simultaneous",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 5.971125,
+      "mixture_pcm_sha256": "870a9ed5a9bb651fa324ddb8880f8adb3360a9ce3f1970e0074f3081ca81d398",
+      "speakers": [
+        {
+          "speaker": "S0914",
+          "utterance": "BAC009S0914W0472",
+          "text": "并  最  新发  微  博  表示  当地  警方  已  介入  调查",
+          "shard": "zh0",
+          "source_sha256": "07cb921b1fe0914dfa5ee953008c1413e88c21fee0dbcb6013042ac3dc328975",
+          "trim_samples": [
+            0,
+            87938
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0915",
+          "utterance": "BAC009S0915W0235",
+          "text": "江苏  省  交通  厅  相关  负责  人  昨日  对  记者  表示",
+          "shard": "zh0",
+          "source_sha256": "7d236ab3012c4f792eb2ee72ac42b26ee4803c982a4b2087e02ebd750d6de8e2",
+          "trim_samples": [
+            0,
+            82494
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-020",
+      "language": "en",
+      "count": 2,
+      "timing": "quiet_overlap",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 4.815,
+      "mixture_pcm_sha256": "1cd305ebdf55cafba297c6f7b3accf49c7408f05fd8ebc4ba86eb2da9d03c5b3",
+      "speakers": [
+        {
+          "speaker": "6930",
+          "utterance": "6930-81414-0022",
+          "text": "I HAD AGAIN BEEN ACTING UNDER THE INFLUENCE OF THIS MAN'S POWER",
+          "shard": "en",
+          "source_sha256": "59e122d317a0f9cff20afb6d544be31bafc704fe117bd1e9f1e78c443a7f84c1",
+          "trim_samples": [
+            0,
+            69440
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "5105",
+          "utterance": "5105-28240-0013",
+          "text": "NOTHING MORE THAN YOU KNOW YOURSELF",
+          "shard": "en",
+          "source_sha256": "e94358ca5adce3d71366474149183976309901422d5b811047d29e2baa945f04",
+          "trim_samples": [
+            0,
+            47360
+          ],
+          "start_sample": 22834,
+          "relative_db": -10.0,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-021",
+      "language": "zh",
+      "count": 2,
+      "timing": "staggered",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 6.439625,
+      "mixture_pcm_sha256": "97fdb48f3bae1092a161b2c90e06c4af92ff4a71b53f1f5e857646b9d65c06b1",
+      "speakers": [
+        {
+          "speaker": "S0768",
+          "utterance": "BAC009S0768W0412",
+          "text": "自小  卖得  一  脸  好萌",
+          "shard": "zh2",
+          "source_sha256": "6840a266fedf537303fbec524eed2b86689c2cf7b9dfce08ae3909a758c7f147",
+          "trim_samples": [
+            0,
+            66609
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0769",
+          "utterance": "BAC009S0769W0385",
+          "text": "曾经  在  鸟巢  服务  的  志愿  者  们",
+          "shard": "zh2",
+          "source_sha256": "e0c93d68ecf2e903ab034ac2aa7e3914dba5c4ef9b9839f4e583eb4f1dc048d4",
+          "trim_samples": [
+            0,
+            73855
+          ],
+          "start_sample": 25979,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-022",
+      "language": "en",
+      "count": 2,
+      "timing": "turns",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 8.7068125,
+      "mixture_pcm_sha256": "f2e7b49b107df39f2c19ecf78f9902407bc8592b45c999aaf2286f52c88777ad",
+      "speakers": [
+        {
+          "speaker": "1284",
+          "utterance": "1284-1181-0021",
+          "text": "ASKED THE VOICE IN SCORNFUL ACCENTS",
+          "shard": "en",
+          "source_sha256": "003586f06bc53ad20bcabf37279ea58c4feb05a0ada81ed6920b763fccece605",
+          "trim_samples": [
+            0,
+            42429
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "7176",
+          "utterance": "7176-88083-0026",
+          "text": "THE DRAG UPON HIS BEAK AND THE LIGHT CHECK UPON HIS WINGS WERE INEXPLICABLE TO HIM AND APPALLING",
+          "shard": "en",
+          "source_sha256": "c637736d1dbd70e42d9ad3e319b273baf390cbc3f3ec8b31239ea7dca8e9d5d6",
+          "trim_samples": [
+            0,
+            88480
+          ],
+          "start_sample": 47629,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-023",
+      "language": "zh",
+      "count": 2,
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 7.85725,
+      "mixture_pcm_sha256": "774059e59ff69664ad02dc6c96e9445ee5da1b2f8668e76144db51f231949e46",
+      "speakers": [
+        {
+          "speaker": "S0915",
+          "utterance": "BAC009S0915W0477",
+          "text": "警方  已  抓获  一五  名  犯罪  嫌疑  人",
+          "shard": "zh0",
+          "source_sha256": "d8cc6e68b2013ca88dc8dc903df900eadd69e521fe0fe7a5aff97bda42c1f214",
+          "trim_samples": [
+            0,
+            93840
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0914",
+          "utterance": "BAC009S0914W0360",
+          "text": "关键  的  第  四  局  一  开始  中国  队  便  发生  了  意外",
+          "shard": "zh0",
+          "source_sha256": "416d5919c9524eee6f76f48e2b1aea30d434457c1c07a8bcc5cdb052fb9833cd",
+          "trim_samples": [
+            0,
+            86734
+          ],
+          "start_sample": 35782,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-024",
+      "language": "en",
+      "count": 2,
+      "timing": "simultaneous",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 4.9215,
+      "mixture_pcm_sha256": "9b6f0bf6f5e612aae3f5d0a045a1dda2007f8e219738cf299d9fc4168977ab55",
+      "speakers": [
+        {
+          "speaker": "5142",
+          "utterance": "5142-33396-0038",
+          "text": "HE SHALL NOT LEAVE YOU DAY OR NIGHT WHETHER YOU ARE WORKING OR PLAYING OR SLEEPING",
+          "shard": "en",
+          "source_sha256": "caf78a36b6a4ab4bfc927d31dd79ba3d1f97a9784afd83d54a676e4438693dd9",
+          "trim_samples": [
+            88,
+            66880
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "7021",
+          "utterance": "7021-85628-0005",
+          "text": "SEEING THAT I AM SO FINE I MAY AS WELL GO AND VISIT THE KING",
+          "shard": "en",
+          "source_sha256": "96ec05f8232ee838e2cdf5ff25c247505d87e650b0179b74d1084afb8a27f820",
+          "trim_samples": [
+            2994,
+            76538
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-025",
+      "language": "zh",
+      "count": 2,
+      "timing": "quiet_overlap",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 5.579375,
+      "mixture_pcm_sha256": "788f7e43f5828c7f2d53f334ae2b1657a55c4e475381fa5de029172b70894549",
+      "speakers": [
+        {
+          "speaker": "S0902",
+          "utterance": "BAC009S0902W0219",
+          "text": "实施  全国  增长  千亿  斤  粮食  生产  能力  规划",
+          "shard": "zh2",
+          "source_sha256": "572e0a6b370ede13088f234ed5b7ae61ee99815af3f3edb33a6daf406cad2519",
+          "trim_samples": [
+            2875,
+            80576
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0904",
+          "utterance": "BAC009S0904W0252",
+          "text": "淘汰  报废  高  耗能  老旧  农业  机械",
+          "shard": "zh2",
+          "source_sha256": "534d222640ec3707c9aaf81658d2d6d06deacd29bc0493307a83ceb85e590029",
+          "trim_samples": [
+            0,
+            61537
+          ],
+          "start_sample": 24533,
+          "relative_db": -10.0,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-026",
+      "language": "en",
+      "count": 2,
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 6.702,
+      "mixture_pcm_sha256": "123d778a86e28cc435bdf6e1226086bf53065b232bc1bca4eed1757f5839f36e",
+      "speakers": [
+        {
+          "speaker": "2094",
+          "utterance": "2094-142345-0026",
+          "text": "SHE'S GOING TO PUT THE IRONING THINGS AWAY",
+          "shard": "en",
+          "source_sha256": "b88cd4fba8be47a7389f1ae52dfa047f7f2e2717bce75e6f8d42c7d43a9c4578",
+          "trim_samples": [
+            0,
+            45200
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "2961",
+          "utterance": "2961-961-0020",
+          "text": "THIS IS THE EXPLANATION OF THE SHALLOWS WHICH ARE FOUND IN THAT PART OF THE ATLANTIC OCEAN",
+          "shard": "en",
+          "source_sha256": "e49ef8dab9f60e1c7f99b6ab05fb426c88bed6b795e2e48e4adce2969ef89ff5",
+          "trim_samples": [
+            6889,
+            92649
+          ],
+          "start_sample": 18272,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-027",
+      "language": "zh",
+      "count": 2,
+      "timing": "turns",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 9.6770625,
+      "mixture_pcm_sha256": "6f1591717f6f5cecae1400dd8615b707685b468bbb4d331879e28e45a84ce979",
+      "speakers": [
+        {
+          "speaker": "S0770",
+          "utterance": "BAC009S0770W0127",
+          "text": "一  线  城市  超过  三成",
+          "shard": "zh0",
+          "source_sha256": "9fcdd6572253b0d5161eb7ff28170aa9c3e8595349dfc5241821f2b156d28c05",
+          "trim_samples": [
+            0,
+            74016
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0903",
+          "utterance": "BAC009S0903W0185",
+          "text": "以及  前  几  次  公积金  新政  的  实施",
+          "shard": "zh2",
+          "source_sha256": "b5a18a08ef288cc7686baad99f809a2f414974649dd9ce88da66c36ea88e2061",
+          "trim_samples": [
+            0,
+            67201
+          ],
+          "start_sample": 81616,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-028",
+      "language": "en",
+      "count": 2,
+      "timing": "staggered",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 6.2485625,
+      "mixture_pcm_sha256": "4420220172b003bca3e1e0bd07ceb5b6af5ee42e4c1e406c9c5f77ad39fdfab9",
+      "speakers": [
+        {
+          "speaker": "1995",
+          "utterance": "1995-1826-0008",
+          "text": "SOME OTHERS TOO BIG COTTON COUNTY",
+          "shard": "en",
+          "source_sha256": "57bb938d247c0c140b80ead1d44eba03bab9ff57a154f72db0120d13d1d52bf9",
+          "trim_samples": [
+            0,
+            41935
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "1221",
+          "utterance": "1221-135766-0014",
+          "text": "PEARL SAW AND GAZED INTENTLY BUT NEVER SOUGHT TO MAKE ACQUAINTANCE",
+          "shard": "en",
+          "source_sha256": "9378d3b134dfadc2aec857f0a212c18c01e453de25643b3ef68a8705cd775814",
+          "trim_samples": [
+            0,
+            76000
+          ],
+          "start_sample": 17961,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-029",
+      "language": "zh",
+      "count": 2,
+      "timing": "simultaneous",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 5.475,
+      "mixture_pcm_sha256": "31b90727a1dcadd08a0487ac154a431467fc2ed46be5d2c6cc514621707c6743",
+      "speakers": [
+        {
+          "speaker": "S0767",
+          "utterance": "BAC009S0767W0476",
+          "text": "但是  干旱  原因  主要  系  降水  减少",
+          "shard": "zh2",
+          "source_sha256": "3565cdf3bf958439e5f81047ac3dd02bd0c3921102c909884649ce8901b95d0b",
+          "trim_samples": [
+            737,
+            79152
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0912",
+          "utterance": "BAC009S0912W0172",
+          "text": "百分  之  五  的  网友  认为  房价  将  普遍  上涨",
+          "shard": "zh0",
+          "source_sha256": "41b4937fe6ec93b08858816084f8a4add257550df0b2e9b7ea5fdcdc04894bc7",
+          "trim_samples": [
+            0,
+            82400
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-030",
+      "language": "en",
+      "count": 2,
+      "timing": "quiet_overlap",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 5.675,
+      "mixture_pcm_sha256": "8d687cd0a93786de016617be57daa8c57eae035c99cd4fd6383250e10130edb5",
+      "speakers": [
+        {
+          "speaker": "4507",
+          "utterance": "4507-16021-0037",
+          "text": "THERE IT CLOTHES ITSELF IN WORD MASKS IN METAPHOR RAGS",
+          "shard": "en",
+          "source_sha256": "521d18ddbabd2fdea641ab2a85be768e92e580f34f5abad44aa15d851f2e68f3",
+          "trim_samples": [
+            0,
+            85600
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "3575",
+          "utterance": "3575-170457-0049",
+          "text": "THIS DECISION WAS COMMUNICATED TO THE GIRLS",
+          "shard": "en",
+          "source_sha256": "5553df37db71e5c7bb8897a9f9a043d0b2ac40c3c1caa223ec932af4a5030146",
+          "trim_samples": [
+            0,
+            43440
+          ],
+          "start_sample": 26824,
+          "relative_db": -10.0,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-031",
+      "language": "zh",
+      "count": 2,
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 6.9714375,
+      "mixture_pcm_sha256": "5e6111abb9e145d9003bc1b3b8adb8edce3751afdd2988c1ef5c734be638e2bd",
+      "speakers": [
+        {
+          "speaker": "S0913",
+          "utterance": "BAC009S0913W0187",
+          "text": "为  环境  保护  提供  更加  完备  有效  的  法制  保障",
+          "shard": "zh0",
+          "source_sha256": "b47c0603e56488752df13cb53815991475465b6b704d29826bfc1c8b1f2bcd7d",
+          "trim_samples": [
+            0,
+            82224
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0901",
+          "utterance": "BAC009S0901W0416",
+          "text": "陈  冠希  穿  休闲  短袖  配  宽松  裤子",
+          "shard": "zh0",
+          "source_sha256": "773f5c8fd4c814bad2923efe2cc35fcd1dac339605f464700465ca1c4294a225",
+          "trim_samples": [
+            0,
+            76742
+          ],
+          "start_sample": 31601,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-032",
+      "language": "en",
+      "count": 2,
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.20925,
+      "mixture_pcm_sha256": "bb8e975ec984bc556316f0c87c38812704acf914b02392177a17dac3d9ab88c2",
+      "speakers": [
+        {
+          "speaker": "8455",
+          "utterance": "8455-210777-0021",
+          "text": "BUT I MEAN TO HAVE MY INNINGS BEFORE LONG",
+          "shard": "en",
+          "source_sha256": "007fa2e3e42bd5d77ddd01ad73030204250289731c8bafca4e30e1cda63388fb",
+          "trim_samples": [
+            2291,
+            43440
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "908",
+          "utterance": "908-31957-0011",
+          "text": "AND LOVE BE FALSE",
+          "shard": "en",
+          "source_sha256": "41c288737c13105a8dd5e82d8cc5ece48ab8085d188f61f89e785b1230c827a8",
+          "trim_samples": [
+            568,
+            34367
+          ],
+          "start_sample": 46349,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-033",
+      "language": "zh",
+      "count": 2,
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 6.4030625,
+      "mixture_pcm_sha256": "a31b264f6fbb994e5b1b7e6dc545792e1f0f337c7518269d5d049aed60e14748",
+      "speakers": [
+        {
+          "speaker": "S0766",
+          "utterance": "BAC009S0766W0425",
+          "text": "和  往日  的  端庄  淑女  形象  大有  不  同",
+          "shard": "zh2",
+          "source_sha256": "06dd938f5132e6e553c17ea7a874686fdfa50d1dc9263cdf65bed45fb12dc299",
+          "trim_samples": [
+            0,
+            64672
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0906",
+          "utterance": "BAC009S0906W0216",
+          "text": "加强  园艺  作物  标准  园建  设",
+          "shard": "zh0",
+          "source_sha256": "32a91e35fddc5d3f128b88cf7c12ac7a0c9ddcc6b93cfe83f49b2292be12b827",
+          "trim_samples": [
+            0,
+            73967
+          ],
+          "start_sample": 25282,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-034",
+      "language": "en",
+      "count": 2,
+      "timing": "simultaneous",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 4.730375,
+      "mixture_pcm_sha256": "37f4acb441ec0db59d42a1b60eb62566d7f39b4a1b37c1dfe798a798a69ce671",
+      "speakers": [
+        {
+          "speaker": "4446",
+          "utterance": "4446-2275-0001",
+          "text": "SHE BLUSHED AND SMILED AND FUMBLED HIS CARD IN HER CONFUSION BEFORE SHE RAN UPSTAIRS",
+          "shard": "en",
+          "source_sha256": "cf18b3c4f8a445625c91de9d5528462a1110d7636988d0541553792bcf9f68df",
+          "trim_samples": [
+            2395,
+            72881
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "4077",
+          "utterance": "4077-13754-0001",
+          "text": "BUT A WORD FURTHER CONCERNING THE EXPEDITION IN GENERAL",
+          "shard": "en",
+          "source_sha256": "45a33624cbbe1069aa750b5646175194c90e653455baac9c67615688731290e7",
+          "trim_samples": [
+            0,
+            60320
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-035",
+      "language": "zh",
+      "count": 2,
+      "timing": "quiet_overlap",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 6.1938125,
+      "mixture_pcm_sha256": "a2076647665d80f89f7d9f7859b27a740d70f817d9c4f654043c744404cd9e67",
+      "speakers": [
+        {
+          "speaker": "S0913",
+          "utterance": "BAC009S0913W0489",
+          "text": "近  千  人  在  隧道  里  上演  生死  时速",
+          "shard": "zh0",
+          "source_sha256": "83a6603be1739ff9ec5bf700919e03fa2b60d5f6caa8516dc4fac6b962c9176a",
+          "trim_samples": [
+            0,
+            73617
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0912",
+          "utterance": "BAC009S0912W0238",
+          "text": "落实  环境  监管  责任  和安  全保  障  措施",
+          "shard": "zh0",
+          "source_sha256": "de3d9ca0252a43a8793606f7ee2e8bd01c845e0ea58abe52a5d504f62acf1466",
+          "trim_samples": [
+            6821,
+            75861
+          ],
+          "start_sample": 24045,
+          "relative_db": -10.0,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-036",
+      "language": "en",
+      "count": 2,
+      "timing": "staggered",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 5.753625,
+      "mixture_pcm_sha256": "86c888f5d88bcd46d3f53844115d25e273aafaac258534ca9af47a69656bab25",
+      "speakers": [
+        {
+          "speaker": "8555",
+          "utterance": "8555-292519-0013",
+          "text": "THAT WAS BUT RUSTLING OF DRIPPING PLANTS IN THE DARK",
+          "shard": "en",
+          "source_sha256": "79be9dbcdd615b7ecbfb5591bfc2709c9316f607cd71d892b8269bd581fab2f6",
+          "trim_samples": [
+            5718,
+            61351
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "237",
+          "utterance": "237-134500-0010",
+          "text": "IT'S EXCITING TO SEE EVERYTHING GROWING SO FAST AND TO GET THE GRASS CUT",
+          "shard": "en",
+          "source_sha256": "7777efcd005b5ef03888b8ec650c0dcd20e6b92cdcc7d88c865597b7b0ddc272",
+          "trim_samples": [
+            0,
+            63150
+          ],
+          "start_sample": 22892,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-037",
+      "language": "zh",
+      "count": 3,
+      "timing": "turns",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 14.979875,
+      "mixture_pcm_sha256": "ba46b3f853668df70ed09c34138eff8b644abb9a9f7368f51b89ec68bdb1552e",
+      "speakers": [
+        {
+          "speaker": "S0901",
+          "utterance": "BAC009S0901W0464",
+          "text": "清洁  工  被  电梯  咬断  腿  曾  反映  这样  擦  电源  危险",
+          "shard": "zh0",
+          "source_sha256": "e96934ece067e06e803f0679a389cbe6a2fd3007315f271e29db08872b7395c5",
+          "trim_samples": [
+            3499,
+            96481
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0914",
+          "utterance": "BAC009S0914W0330",
+          "text": "空调  业务  总  营收  接近  七百亿  元",
+          "shard": "zh0",
+          "source_sha256": "bb9b8511a7956874381d66ece2701235bd7b97245304e21726cf7de373d5c8f0",
+          "trim_samples": [
+            0,
+            67840
+          ],
+          "start_sample": 98182,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "S0769",
+          "utterance": "BAC009S0769W0141",
+          "text": "为  改善  中低  收入  家庭  住房  条件",
+          "shard": "zh2",
+          "source_sha256": "3387155d24137c5c5410772007f0bfe0827048503f2fe5892bcd7604e11b8ca8",
+          "trim_samples": [
+            0,
+            67256
+          ],
+          "start_sample": 169222,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-038",
+      "language": "en",
+      "count": 3,
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.08425,
+      "mixture_pcm_sha256": "7c1b8013e9b539cbd0d908992b6c651bcb9109581313b1ee22e16de74385cbc9",
+      "speakers": [
+        {
+          "speaker": "8463",
+          "utterance": "8463-294825-0014",
+          "text": "FATHOM SIX FEET",
+          "shard": "en",
+          "source_sha256": "536530ad300f75abc09955e63d776330b18383573adeb484da6328d5385d87ca",
+          "trim_samples": [
+            0,
+            35064
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "260",
+          "utterance": "260-123288-0012",
+          "text": "THAT WILL BE SAFEST NO NO NEVER",
+          "shard": "en",
+          "source_sha256": "8b88c766dbe4a31591cbc2bdb8521497e8c7597485d1892a9cef55666cf80799",
+          "trim_samples": [
+            4652,
+            56720
+          ],
+          "start_sample": 14623,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "1580",
+          "utterance": "1580-141084-0019",
+          "text": "YES MY DEAR WATSON I HAVE SOLVED THE MYSTERY",
+          "shard": "en",
+          "source_sha256": "72ef39ac59b230569d92df0ec5920e867e511aa8ec290c088c39dbb9887a5d4d",
+          "trim_samples": [
+            4265,
+            49046
+          ],
+          "start_sample": 33367,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-039",
+      "language": "zh",
+      "count": 3,
+      "timing": "simultaneous",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.5339375,
+      "mixture_pcm_sha256": "29c57cfda2ed3422ef02bee8ab396d67722c49f7524d93fedff922ac80a0a945",
+      "speakers": [
+        {
+          "speaker": "S0902",
+          "utterance": "BAC009S0902W0263",
+          "text": "孙  永杰  对  二十一  世纪  报道  记者  表示",
+          "shard": "zh2",
+          "source_sha256": "1ba4b15c6ff98547403d527978c9683e0251bd0145ec146a065c337b44202fb2",
+          "trim_samples": [
+            4353,
+            87696
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0915",
+          "utterance": "BAC009S0915W0229",
+          "text": "二零一一  年  一月  至  七  月",
+          "shard": "zh0",
+          "source_sha256": "7348c6b98dd446a9343970edd3d53697e0b99f2e3317c77d74052216dfef07dc",
+          "trim_samples": [
+            6764,
+            59688
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "S0903",
+          "utterance": "BAC009S0903W0274",
+          "text": "美国  股市  九  点  五十  起",
+          "shard": "zh2",
+          "source_sha256": "c8522c34d1a4b4508ff0559807275d046d3ea27db4f300835da914b513796711",
+          "trim_samples": [
+            0,
+            58574
+          ],
+          "start_sample": 2000,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-040",
+      "language": "en",
+      "count": 3,
+      "timing": "quiet_overlap",
+      "background": "noise",
+      "snr_db": 4,
+      "duration_s": 6.356625,
+      "mixture_pcm_sha256": "027b299b4e3db6dbc1bd3d1ec02594760150cebd450e47293144b7726c452d7e",
+      "speakers": [
+        {
+          "speaker": "4992",
+          "utterance": "4992-41797-0002",
+          "text": "GRANDFATHER WAS ALEXANDER CAREY L L D DOCTOR OF LAWS THAT IS",
+          "shard": "en",
+          "source_sha256": "e73908eb6be7c201532454af08998eb1e7b4b37bd4e4c115832457ab95b907ba",
+          "trim_samples": [
+            4387,
+            83610
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "3570",
+          "utterance": "3570-5694-0019",
+          "text": "BUT THE GENERAL DISTINCTION IS NOT ON THAT ACCOUNT TO BE OVERLOOKED",
+          "shard": "en",
+          "source_sha256": "fc0ce009b73613f05eae21ef25d455d6858a98ee01105b77e662a4abcb03fca9",
+          "trim_samples": [
+            0,
+            58244
+          ],
+          "start_sample": 24975,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "2830",
+          "utterance": "2830-3980-0028",
+          "text": "THIS SHOULD GO FAR IN SHUTTING THE MOUTHS OF THE FALSE APOSTLES",
+          "shard": "en",
+          "source_sha256": "07b772ad1a9c5e1af32f3c933adb3c1d55810d167cc7d4c12b1bc9ff2b9c0af5",
+          "trim_samples": [
+            0,
+            56640
+          ],
+          "start_sample": 41866,
+          "relative_db": -10.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-041",
+      "language": "zh",
+      "count": 3,
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 7.4193125,
+      "mixture_pcm_sha256": "becfd8aaa2537f02d8755bba5af9853685c27d080919c77c2e849cfc59dd5d0d",
+      "speakers": [
+        {
+          "speaker": "S0904",
+          "utterance": "BAC009S0904W0340",
+          "text": "筹备  时间  和  比赛  周期  都  将  延长",
+          "shard": "zh2",
+          "source_sha256": "0ab192e6b67b71f23c92d604ca58130f141aa3722a0ca8b1c7394796c344c90b",
+          "trim_samples": [
+            0,
+            49982
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0768",
+          "utterance": "BAC009S0768W0421",
+          "text": "没  有  人同  我  讲",
+          "shard": "zh2",
+          "source_sha256": "f7afc9745eaef485c3f3eaed692b60dadae8be98d671c7be649f40f112aa72bd",
+          "trim_samples": [
+            0,
+            43406
+          ],
+          "start_sample": 19994,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "S0906",
+          "utterance": "BAC009S0906W0161",
+          "text": "上海  易居  房地  产  研究  院  数据  显示",
+          "shard": "zh0",
+          "source_sha256": "752fc57e64c85029b765437d0cabc4f20991a4375b3085057e92048b3e7165ac",
+          "trim_samples": [
+            0,
+            79889
+          ],
+          "start_sample": 35620,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-042",
+      "language": "en",
+      "count": 3,
+      "timing": "turns",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 10.6913125,
+      "mixture_pcm_sha256": "f87811d608ad54885b2b90635ada6d079d283aeb9d279e8f716a2ae28054f674",
+      "speakers": [
+        {
+          "speaker": "1089",
+          "utterance": "1089-134691-0020",
+          "text": "HELLO STEPHANOS HERE COMES THE DEDALUS",
+          "shard": "en",
+          "source_sha256": "1b7d78200da35324d6f4b17fd6ff3338c5eb91decbb15d54d41316ffe108dfc2",
+          "trim_samples": [
+            4866,
+            63358
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "1320",
+          "utterance": "1320-122612-0009",
+          "text": "IT WOULD HAVE BEEN MORE WONDERFUL HAD HE SPOKEN WITHOUT A BIDDING",
+          "shard": "en",
+          "source_sha256": "3c2fcb9c66a2a739560ce849ba8b3ad18ec0481186bcb400fbb5a10dd4ba9d44",
+          "trim_samples": [
+            5536,
+            62080
+          ],
+          "start_sample": 66092,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "6829",
+          "utterance": "6829-68769-0038",
+          "text": "AND IT RUINS A MAN'S DISPOSITION",
+          "shard": "en",
+          "source_sha256": "0f141cbbe137a2927bbf38106a3b14d2b2f186b86e1a54bcbd354d8c2a8981c4",
+          "trim_samples": [
+            0,
+            35977
+          ],
+          "start_sample": 128652,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-043",
+      "language": "zh",
+      "count": 3,
+      "timing": "staggered",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 8.3940625,
+      "mixture_pcm_sha256": "9db74b04dcfaf53402c7455384163525ac09a9b017d4fa32453e58c2e687adcd",
+      "speakers": [
+        {
+          "speaker": "S0766",
+          "utterance": "BAC009S0766W0241",
+          "text": "也  降低  了  城  投  债券  的  风险",
+          "shard": "zh2",
+          "source_sha256": "8a7f46fa330d312da98fa1e125c266912a65a4ccfbbaf21cb9427101d30b1eb7",
+          "trim_samples": [
+            0,
+            49424
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0770",
+          "utterance": "BAC009S0770W0319",
+          "text": "与  互联  网  企业  深度  合作",
+          "shard": "zh0",
+          "source_sha256": "e22aec7fcee03f6ebc69f22e20fd55d0a92605ca8990a23a94debc5d8f2591ce",
+          "trim_samples": [
+            0,
+            73137
+          ],
+          "start_sample": 20657,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "S0767",
+          "utterance": "BAC009S0767W0235",
+          "text": "远  低于  发生  债务  危机  的  欧美  国家",
+          "shard": "zh2",
+          "source_sha256": "db6747a7172e6b1b837442f488c9688949b76585798efa9c6fdbf72e90c2652b",
+          "trim_samples": [
+            0,
+            79873
+          ],
+          "start_sample": 48000,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-044",
+      "language": "en",
+      "count": 3,
+      "timing": "simultaneous",
+      "background": "instrumental",
+      "snr_db": 10,
+      "duration_s": 5.1741875,
+      "mixture_pcm_sha256": "56748d5b67ed242b23ab113924f332bc98fe5a0358824f544a5c316bf9b55672",
+      "speakers": [
+        {
+          "speaker": "237",
+          "utterance": "237-134500-0027",
+          "text": "MARIE'S FACE FELL UNDER HIS BROODING GAZE",
+          "shard": "en",
+          "source_sha256": "7af508ee4ccc187ec1eb7f6f8d44ac9c9f6906e0a6174ab7abe6bd6016d178bc",
+          "trim_samples": [
+            2491,
+            51413
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "8224",
+          "utterance": "8224-274384-0013",
+          "text": "HIS DEATH IN THIS CONJUNCTURE WAS A PUBLIC MISFORTUNE",
+          "shard": "en",
+          "source_sha256": "2fe30e413c874c9b16a83096d507922d3b620e280a6169d80ddb48538c9e8607",
+          "trim_samples": [
+            6343,
+            83930
+          ],
+          "start_sample": 2000,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "4970",
+          "utterance": "4970-29093-0008",
+          "text": "HE WANTED TO BEGIN AT THE TOP OF THE LADDER",
+          "shard": "en",
+          "source_sha256": "516ac4e539db97cf47ff6ec3e9699630f4c4800151f9521a9ef8481d58e84e62",
+          "trim_samples": [
+            4678,
+            57280
+          ],
+          "start_sample": 2000,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-045",
+      "language": "zh",
+      "count": 3,
+      "timing": "quiet_overlap",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 6.1323125,
+      "mixture_pcm_sha256": "d479788f3d7192da643f53e45c76c9d955fa47180818927da8446e4ddb8a0836",
+      "speakers": [
+        {
+          "speaker": "S0915",
+          "utterance": "BAC009S0915W0490",
+          "text": "经  十堰  市中  级  人民  法院  确认",
+          "shard": "zh0",
+          "source_sha256": "f4cf0adc34c800b7cd2594808e87f22b00ae4eeb7bdb4541e2b4603acb4ddedb",
+          "trim_samples": [
+            1357,
+            80109
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "S0767",
+          "utterance": "BAC009S0767W0333",
+          "text": "锂电  池  作为  新能  源  车  的  重要  部件",
+          "shard": "zh2",
+          "source_sha256": "d0a61339ee36db04396a8bf836c58c752120b0ec18362a010b338c9b9d397c25",
+          "trim_samples": [
+            0,
+            66207
+          ],
+          "start_sample": 24838,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "S0913",
+          "utterance": "BAC009S0913W0451",
+          "text": "成为  了  网民  争相  讨论  的  话题",
+          "shard": "zh0",
+          "source_sha256": "42775865fcc114abd6d0bcf866db2b30f72a772d39f200c76033fe2629e2a74e",
+          "trim_samples": [
+            0,
+            50879
+          ],
+          "start_sample": 44038,
+          "relative_db": -10.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    },
+    {
+      "id": "BVR-046",
+      "language": "en",
+      "count": 3,
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 7.5394375,
+      "mixture_pcm_sha256": "cfe900778f373cd47a92c9e67425ddb3778273519512c0471f1f4f715556e486",
+      "speakers": [
+        {
+          "speaker": "3729",
+          "utterance": "3729-6852-0030",
+          "text": "IS IT BETTER THAN ANYWHERE ELSE",
+          "shard": "en",
+          "source_sha256": "734f7552dca3a1ba59e9a72df4598248c9adf07e3a3c59280f0cf1f59007bb9c",
+          "trim_samples": [
+            0,
+            45440
+          ],
+          "start_sample": 2000,
+          "relative_db": -0.0,
+          "reference": "ref-1.wav"
+        },
+        {
+          "speaker": "2094",
+          "utterance": "2094-142345-0053",
+          "text": "FOR IF HE'S ANYWHERE ON THE FARM WE CAN SEND FOR HIM IN A MINUTE",
+          "shard": "en",
+          "source_sha256": "41167c43cf7e66d8dc66354ac0dce53d157519b2ec8c7f7fe2c3f96235bf5594",
+          "trim_samples": [
+            0,
+            54320
+          ],
+          "start_sample": 18358,
+          "relative_db": -1.5,
+          "reference": "ref-2.wav"
+        },
+        {
+          "speaker": "7729",
+          "utterance": "7729-102255-0005",
+          "text": "THIS WAS A FORMIDABLE ARRAY OF ADVANTAGES SLAVERY WAS PLAYING WITH LOADED DICE",
+          "shard": "en",
+          "source_sha256": "935720974fe96ff02339c814290c5b645981a1efe0acbf655946c72b2226c078",
+          "trim_samples": [
+            2556,
+            82074
+          ],
+          "start_sample": 37913,
+          "relative_db": -3.0,
+          "reference": "ref-3.wav"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2619 @@
+{
+  "asr": {
+    "model": "mlx-community/whisper-large-v3-mlx",
+    "revision": "49e6aa286ad60c14352c404340ded53710378a11",
+    "mlx_whisper": "0.4.3",
+    "language": "per-case",
+    "task": "transcribe",
+    "temperature": 0.0,
+    "condition_on_previous_text": false
+  },
+  "total": {
+    "clips": 46,
+    "count_correct": 27,
+    "under": 15,
+    "over": 4,
+    "all_8db": 12,
+    "reference_units": 1088,
+    "output_errors": 562,
+    "output_pi_wer": 0.5165441176470589,
+    "mix_errors": 673,
+    "mix_pi_wer": 0.6185661764705882,
+    "source_errors": 72,
+    "source_pi_wer": 0.0661764705882353
+  },
+  "groups": {
+    "count": {
+      "1": {
+        "clips": 11,
+        "count_correct": 10,
+        "under": 0,
+        "over": 1,
+        "all_8db": 4,
+        "reference_units": 140,
+        "output_errors": 42,
+        "output_pi_wer": 0.3,
+        "mix_errors": 14,
+        "mix_pi_wer": 0.1,
+        "source_errors": 12,
+        "source_pi_wer": 0.08571428571428572
+      },
+      "2": {
+        "clips": 25,
+        "count_correct": 16,
+        "under": 7,
+        "over": 2,
+        "all_8db": 8,
+        "reference_units": 624,
+        "output_errors": 219,
+        "output_pi_wer": 0.35096153846153844,
+        "mix_errors": 365,
+        "mix_pi_wer": 0.5849358974358975,
+        "source_errors": 31,
+        "source_pi_wer": 0.049679487179487176
+      },
+      "3": {
+        "clips": 10,
+        "count_correct": 1,
+        "under": 8,
+        "over": 1,
+        "all_8db": 0,
+        "reference_units": 324,
+        "output_errors": 301,
+        "output_pi_wer": 0.9290123456790124,
+        "mix_errors": 294,
+        "mix_pi_wer": 0.9074074074074074,
+        "source_errors": 29,
+        "source_pi_wer": 0.08950617283950617
+      }
+    },
+    "timing": {
+      "quiet_overlap": {
+        "clips": 7,
+        "count_correct": 1,
+        "under": 6,
+        "over": 0,
+        "all_8db": 0,
+        "reference_units": 199,
+        "output_errors": 109,
+        "output_pi_wer": 0.5477386934673367,
+        "mix_errors": 118,
+        "mix_pi_wer": 0.592964824120603,
+        "source_errors": 14,
+        "source_pi_wer": 0.07035175879396985
+      },
+      "simultaneous": {
+        "clips": 7,
+        "count_correct": 3,
+        "under": 3,
+        "over": 1,
+        "all_8db": 2,
+        "reference_units": 210,
+        "output_errors": 91,
+        "output_pi_wer": 0.43333333333333335,
+        "mix_errors": 121,
+        "mix_pi_wer": 0.5761904761904761,
+        "source_errors": 21,
+        "source_pi_wer": 0.1
+      },
+      "solo": {
+        "clips": 11,
+        "count_correct": 10,
+        "under": 0,
+        "over": 1,
+        "all_8db": 4,
+        "reference_units": 140,
+        "output_errors": 42,
+        "output_pi_wer": 0.3,
+        "mix_errors": 14,
+        "mix_pi_wer": 0.1,
+        "source_errors": 12,
+        "source_pi_wer": 0.08571428571428572
+      },
+      "staggered": {
+        "clips": 14,
+        "count_correct": 9,
+        "under": 3,
+        "over": 2,
+        "all_8db": 4,
+        "reference_units": 373,
+        "output_errors": 184,
+        "output_pi_wer": 0.4932975871313673,
+        "mix_errors": 283,
+        "mix_pi_wer": 0.7587131367292225,
+        "source_errors": 17,
+        "source_pi_wer": 0.045576407506702415
+      },
+      "turns": {
+        "clips": 7,
+        "count_correct": 4,
+        "under": 3,
+        "over": 0,
+        "all_8db": 2,
+        "reference_units": 166,
+        "output_errors": 136,
+        "output_pi_wer": 0.8192771084337349,
+        "mix_errors": 137,
+        "mix_pi_wer": 0.8253012048192772,
+        "source_errors": 8,
+        "source_pi_wer": 0.04819277108433735
+      }
+    },
+    "background": {
+      "clean": {
+        "clips": 11,
+        "count_correct": 5,
+        "under": 5,
+        "over": 1,
+        "all_8db": 4,
+        "reference_units": 273,
+        "output_errors": 105,
+        "output_pi_wer": 0.38461538461538464,
+        "mix_errors": 158,
+        "mix_pi_wer": 0.5787545787545788,
+        "source_errors": 25,
+        "source_pi_wer": 0.09157509157509157
+      },
+      "echo": {
+        "clips": 13,
+        "count_correct": 10,
+        "under": 3,
+        "over": 0,
+        "all_8db": 3,
+        "reference_units": 267,
+        "output_errors": 103,
+        "output_pi_wer": 0.3857677902621723,
+        "mix_errors": 158,
+        "mix_pi_wer": 0.5917602996254682,
+        "source_errors": 12,
+        "source_pi_wer": 0.0449438202247191
+      },
+      "instrumental": {
+        "clips": 11,
+        "count_correct": 5,
+        "under": 3,
+        "over": 3,
+        "all_8db": 3,
+        "reference_units": 288,
+        "output_errors": 243,
+        "output_pi_wer": 0.84375,
+        "mix_errors": 205,
+        "mix_pi_wer": 0.7118055555555556,
+        "source_errors": 16,
+        "source_pi_wer": 0.05555555555555555
+      },
+      "noise": {
+        "clips": 11,
+        "count_correct": 7,
+        "under": 4,
+        "over": 0,
+        "all_8db": 2,
+        "reference_units": 260,
+        "output_errors": 111,
+        "output_pi_wer": 0.4269230769230769,
+        "mix_errors": 152,
+        "mix_pi_wer": 0.5846153846153846,
+        "source_errors": 19,
+        "source_pi_wer": 0.07307692307692308
+      }
+    },
+    "language": {
+      "en": {
+        "clips": 23,
+        "count_correct": 14,
+        "under": 7,
+        "over": 2,
+        "all_8db": 8,
+        "reference_units": 484,
+        "output_errors": 144,
+        "output_pi_wer": 0.2975206611570248,
+        "mix_errors": 273,
+        "mix_pi_wer": 0.5640495867768595,
+        "source_errors": 10,
+        "source_pi_wer": 0.02066115702479339
+      },
+      "zh": {
+        "clips": 23,
+        "count_correct": 13,
+        "under": 8,
+        "over": 2,
+        "all_8db": 4,
+        "reference_units": 604,
+        "output_errors": 418,
+        "output_pi_wer": 0.6920529801324503,
+        "mix_errors": 400,
+        "mix_pi_wer": 0.6622516556291391,
+        "source_errors": 62,
+        "source_pi_wer": 0.10264900662251655
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "BVR-001",
+      "count": 1,
+      "language": "zh",
+      "timing": "solo",
+      "background": "noise",
+      "snr_db": 4,
+      "duration_s": 4.282,
+      "predicted": 1,
+      "units": 13,
+      "errors": {
+        "output": 3,
+        "mix": 5,
+        "source": 5
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        6.895969028842938
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "对  中央  坚定  不  移  继续  改革  开放"
+      ],
+      "asr_text": {
+        "output": [
+          "中央先进不移继续改革开放"
+        ],
+        "mix": [
+          "對中央堅定不移繼續改革開放"
+        ],
+        "source": [
+          "對中央堅定不移繼續改革開放"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-001/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 9.397,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 3,
+        "mix": 0,
+        "source": 0
+      }
+    },
+    {
+      "id": "BVR-002",
+      "count": 1,
+      "language": "en",
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 4.024875,
+      "predicted": 1,
+      "units": 11,
+      "errors": {
+        "output": 0,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        7.827515139764162
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "IT IS THIS THAT IS OF INTEREST TO THEORY OF KNOWLEDGE"
+      ],
+      "asr_text": {
+        "output": [
+          "It is this that is of interest to Theory of Knowledge."
+        ],
+        "mix": [
+          "It is this that is of interest to Theory of Knowledge."
+        ],
+        "source": [
+          "It is this that is of interest to Theory of Knowledge."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-002/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 25.1,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-003",
+      "count": 1,
+      "language": "zh",
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 3.427875,
+      "predicted": 1,
+      "units": 9,
+      "errors": {
+        "output": 0,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        12.56860186603378
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "这  行  字  对于  我们  来说"
+      ],
+      "asr_text": {
+        "output": [
+          "这行字对于我们来说"
+        ],
+        "mix": [
+          "这行字对于我们来说"
+        ],
+        "source": [
+          "这行字对于我们来说"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-003/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 2.131,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 0,
+        "mix": 0,
+        "source": 0
+      }
+    },
+    {
+      "id": "BVR-004",
+      "count": 1,
+      "language": "en",
+      "timing": "solo",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 3.1813125,
+      "predicted": 1,
+      "units": 9,
+      "errors": {
+        "output": 0,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        11.911649747478986
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "YES BUT THAT'S JUST THE BEAUTY OF HER PASSION"
+      ],
+      "asr_text": {
+        "output": [
+          "Yes, but that's just the beauty of her passion."
+        ],
+        "mix": [
+          "Yes, but that's just the beauty of her passion."
+        ],
+        "source": [
+          "Yes, but that's just the beauty of her passion."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-004/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 1.545,
+      "warnings": []
+    },
+    {
+      "id": "BVR-005",
+      "count": 1,
+      "language": "zh",
+      "timing": "solo",
+      "background": "instrumental",
+      "snr_db": 10,
+      "duration_s": 6.059875,
+      "predicted": 2,
+      "units": 19,
+      "errors": {
+        "output": 5,
+        "mix": 4,
+        "source": 4
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        12.917577170135923
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "二零一五  年  第  十二  届  女排  世界  杯  战  至  第  八  轮"
+      ],
+      "asr_text": {
+        "output": [
+          "2015年第十二届女排世界杯战事第八轮",
+          ""
+        ],
+        "mix": [
+          "2015年第十二届女排世界杯战至第八轮"
+        ],
+        "source": [
+          "2015年第十二届女排世界杯战至第八轮"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-005/tracks/speech.speaker_01.wav",
+        "projects/BVR-005/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 2.983,
+      "warnings": [],
+      "simplified_zh_errors": {
+        "output": 5,
+        "mix": 4,
+        "source": 4
+      }
+    },
+    {
+      "id": "BVR-006",
+      "count": 1,
+      "language": "en",
+      "timing": "solo",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 6.42,
+      "predicted": 1,
+      "units": 15,
+      "errors": {
+        "output": 1,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        12.290320940419246
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "BUT IN THIS VIGNETTE COPIED FROM TURNER YOU HAVE THE TWO PRINCIPLES BROUGHT OUT PERFECTLY"
+      ],
+      "asr_text": {
+        "output": [
+          "In this vignette, copied from Turner, you have the two principles brought out perfectly."
+        ],
+        "mix": [
+          "But in this vignette, copied from Turner, you have the two principles brought out perfectly."
+        ],
+        "source": [
+          "But in this vignette, copied from Turner, you have the two principles brought out perfectly."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-006/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 3.018,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-007",
+      "count": 1,
+      "language": "zh",
+      "timing": "solo",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 4.1396875,
+      "predicted": 1,
+      "units": 10,
+      "errors": {
+        "output": 4,
+        "mix": 3,
+        "source": 3
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        4.054062244680393
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "上述  成飞  集成  人士  表示"
+      ],
+      "asr_text": {
+        "output": [
+          "大树成飞机成人是表示"
+        ],
+        "mix": [
+          "上述乘飞机乘人士表示,"
+        ],
+        "source": [
+          "上述乘飞机乘人士表示,"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-007/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 6.847,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 4,
+        "mix": 3,
+        "source": 3
+      }
+    },
+    {
+      "id": "BVR-008",
+      "count": 1,
+      "language": "en",
+      "timing": "solo",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 2.875,
+      "predicted": 1,
+      "units": 8,
+      "errors": {
+        "output": 2,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        3.486479453317343
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "REST AND BE STILL UNTIL I WARN YOU"
+      ],
+      "asr_text": {
+        "output": [
+          "then be still until i warn you"
+        ],
+        "mix": [
+          "Rest and be still until I warn you."
+        ],
+        "source": [
+          "Rest, and be still until I warn you."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-008/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 4.957,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-009",
+      "count": 1,
+      "language": "zh",
+      "timing": "solo",
+      "background": "noise",
+      "snr_db": 4,
+      "duration_s": 6.2400625,
+      "predicted": 1,
+      "units": 21,
+      "errors": {
+        "output": 19,
+        "mix": 2,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        -6.338029320305488
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "赛艇  比赛  所在  湖区  的  水  污染  问题  近年  来得  到  改善"
+      ],
+      "asr_text": {
+        "output": [
+          "在你比赛"
+        ],
+        "mix": [
+          "赛艇比赛所在湖区的水污染问题近年来不断改善"
+        ],
+        "source": [
+          "赛艇比赛所在湖区的水污染问题近年来得到改善"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-009/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 11.083,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 19,
+        "mix": 2,
+        "source": 0
+      }
+    },
+    {
+      "id": "BVR-010",
+      "count": 1,
+      "language": "en",
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 2.7999375,
+      "predicted": 1,
+      "units": 9,
+      "errors": {
+        "output": 1,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        15.967269532684474
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "SHE FOUND THE DOOR BUT IT WAS LOCKED OUTSIDE"
+      ],
+      "asr_text": {
+        "output": [
+          "He found the door, but it was locked outside."
+        ],
+        "mix": [
+          "She found the door, but it was locked outside."
+        ],
+        "source": [
+          "She found the door, but it was locked outside."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-010/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 4.995,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-011",
+      "count": 1,
+      "language": "zh",
+      "timing": "solo",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 4.186875,
+      "predicted": 1,
+      "units": 16,
+      "errors": {
+        "output": 7,
+        "mix": 0,
+        "source": 0
+      },
+      "asr_assignment": [
+        0
+      ],
+      "si_sdr_db": [
+        7.333744668103077
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "深知  世界  杯  夺冠  是  对过  去  努力  的  肯定"
+      ],
+      "asr_text": {
+        "output": [
+          "深圳世界杯夺冠师队过去的"
+        ],
+        "mix": [
+          "深知世界杯夺冠是对过去努力的肯定"
+        ],
+        "source": [
+          "深知世界杯夺冠是对过去努力的肯定"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-011/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 8.609,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 7,
+        "mix": 0,
+        "source": 0
+      }
+    },
+    {
+      "id": "BVR-012",
+      "count": 2,
+      "language": "en",
+      "timing": "turns",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 9.88175,
+      "predicted": 2,
+      "units": 20,
+      "errors": {
+        "output": 0,
+        "mix": 16,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        6.963906608077553,
+        9.521007037160121
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "YOUR MAJESTY'S PLAN THEN IN THIS AFFAIR IS",
+        "HAVE MERCY LORD ON ME I PRAY FOR MEN WOULD ME DEVOUR"
+      ],
+      "asr_text": {
+        "output": [
+          "Your Majesty's plan, then, in this affair is...",
+          "have mercy lord on me i pray for men would me devour"
+        ],
+        "mix": [
+          "Your Majesty's plan then in this affair is? Have mercy, Lord, on me, I pray, for men would me devour."
+        ],
+        "source": [
+          "Your Majesty's plan, then, in this affair is...",
+          "Have mercy, Lord, on me, I pray, for men would me devour."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-012/tracks/speech.speaker_01.wav",
+        "projects/BVR-012/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 87.631,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-013",
+      "count": 2,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 7.8355,
+      "predicted": 4,
+      "units": 30,
+      "errors": {
+        "output": 43,
+        "mix": 30,
+        "source": 1
+      },
+      "asr_assignment": [
+        1,
+        3
+      ],
+      "si_sdr_db": [
+        5.82253048797297,
+        3.5018752901582637
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "浪潮  集团  与  海关  总署  启动  战略  合作",
+        "各地  对  公积金  贷款  的  松绑  力度  更  大"
+      ],
+      "asr_text": {
+        "output": [
+          "广场集团员关注视频广场联合作",
+          "浪潮集团与海关总组启动战略合作",
+          "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+          "个地贷款的通房地度更大"
+        ],
+        "mix": [
+          "浪潮集团与海关总统各级公积金贷款党策划案力度更大"
+        ],
+        "source": [
+          "浪潮集团与海关总署启动战略合作",
+          "各地公积金贷款的松绑力度更大"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-013/tracks/speech.speaker_01.wav",
+        "projects/BVR-013/tracks/speech.speaker_02.wav",
+        "projects/BVR-013/tracks/speech.speaker_03.wav",
+        "projects/BVR-013/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 9.406,
+      "warnings": [],
+      "simplified_zh_errors": {
+        "output": 43,
+        "mix": 30,
+        "source": 1
+      }
+    },
+    {
+      "id": "BVR-014",
+      "count": 2,
+      "language": "en",
+      "timing": "simultaneous",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 6.745,
+      "predicted": 3,
+      "units": 31,
+      "errors": {
+        "output": 25,
+        "mix": 14,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        0.5004596219708223,
+        -2.495535064663483
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "SHE INTRODUCED ME TO ALL HER GUESTS AND GAVE ME SOME PARTICULARS RESPECTING EVERY ONE OF THEM",
+        "IN AUTUMN THE WOOD CUTTERS ALWAYS CAME AND FELLED SOME OF THE LARGEST TREES"
+      ],
+      "asr_text": {
+        "output": [
+          "She introduced me to all her",
+          "Woodcutters always came and fell.",
+          "The largest trees."
+        ],
+        "mix": [
+          "She introduced me to all her guests and gave me some particulars respecting every one of them."
+        ],
+        "source": [
+          "She introduced me to all her guests and gave me some particulars respecting every one of them.",
+          "In autumn, the woodcutters always came and felled some of the largest trees."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-014/tracks/speech.speaker_01.wav",
+        "projects/BVR-014/tracks/speech.speaker_02.wav",
+        "projects/BVR-014/tracks/speech.speaker_03.wav"
+      ],
+      "runtime_s": 3.631,
+      "warnings": []
+    },
+    {
+      "id": "BVR-015",
+      "count": 2,
+      "language": "zh",
+      "timing": "quiet_overlap",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 6.2990625,
+      "predicted": 1,
+      "units": 32,
+      "errors": {
+        "output": 15,
+        "mix": 15,
+        "source": 5
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        13.732430996154172,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "印度  斯坦  时报  二十四  日  援引  消息  人士  的  话  报道",
+        "搞怪  调皮  吐舌  卖  萌  娱乐  频道"
+      ],
+      "asr_text": {
+        "output": [
+          "印度斯坦时报24日援引消息人士的话报道"
+        ],
+        "mix": [
+          "印度斯坦时报24日援引消息人士的话报道"
+        ],
+        "source": [
+          "印度斯坦时报24日援引消息人士的话报道",
+          "搞怪调皮 土蛇卖萌 娱乐频道"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-015/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 3.342,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 15,
+        "mix": 15,
+        "source": 5
+      }
+    },
+    {
+      "id": "BVR-016",
+      "count": 2,
+      "language": "en",
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.4365,
+      "predicted": 2,
+      "units": 23,
+      "errors": {
+        "output": 0,
+        "mix": 10,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        14.68791404184693,
+        17.75129911813138
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "WELL MOTHER SAID THE YOUNG STUDENT LOOKING UP WITH A SHADE OF IMPATIENCE",
+        "IT WAS IN FACT THE BEST WEAPON OF ITS DAY"
+      ],
+      "asr_text": {
+        "output": [
+          "well mother said the young student looking up with a shade of impatience",
+          "it was in fact the best weapon of its day"
+        ],
+        "mix": [
+          "well mother said the young student looking up with a shade of impatience"
+        ],
+        "source": [
+          "well mother said the young student looking up with a shade of impatience",
+          "It was, in fact, the best weapon of its day."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-016/tracks/speech.speaker_01.wav",
+        "projects/BVR-016/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 2.543,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-017",
+      "count": 2,
+      "language": "zh",
+      "timing": "turns",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 6.6616875,
+      "predicted": 2,
+      "units": 19,
+      "errors": {
+        "output": 6,
+        "mix": 10,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        7.260355648828404,
+        13.496014670615624
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "她  回应  是  么",
+        "建设  用地  方面  也  暴露  了  不  少  问题"
+      ],
+      "asr_text": {
+        "output": [
+          "您是吗",
+          "建设用地方面也泡入了不少问题"
+        ],
+        "mix": [
+          "他回应是吗建设用地方面也暴露了不少问题"
+        ],
+        "source": [
+          "他回应是吗?",
+          "建设用地方面也暴露了不少问题"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-017/tracks/speech.speaker_01.wav",
+        "projects/BVR-017/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 19.556,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 6,
+        "mix": 10,
+        "source": 2
+      }
+    },
+    {
+      "id": "BVR-018",
+      "count": 2,
+      "language": "en",
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 7.302125,
+      "predicted": 2,
+      "units": 26,
+      "errors": {
+        "output": 3,
+        "mix": 18,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        10.293184867811236,
+        12.836278979587433
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "THIS TRANSIENT SPRING AND LIGHTING UP ARE BEAUTIFUL A GLAMOUR BEGUILING OUR SENSES",
+        "THE PARIS PLANT LIKE THAT AT THE CRYSTAL PALACE WAS A TEMPORARY EXHIBIT"
+      ],
+      "asr_text": {
+        "output": [
+          "transient spring and lighting up our beauty a glamour beguiling our senses",
+          "The Paris plant, like that at the Crystal Palace, was a temporary exhibit."
+        ],
+        "mix": [
+          "This transient spring and lighting up our beautiful, a glamour beguiling our senses, was a temporary exhibit."
+        ],
+        "source": [
+          "This transient spring and lighting up are beautiful, a glamour beguiling our senses.",
+          "The Paris plant, like that at the Crystal Palace, was a temporary exhibit."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-018/tracks/speech.speaker_01.wav",
+        "projects/BVR-018/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 48.395,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-019",
+      "count": 2,
+      "language": "zh",
+      "timing": "simultaneous",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 5.971125,
+      "predicted": 2,
+      "units": 35,
+      "errors": {
+        "output": 12,
+        "mix": 17,
+        "source": 3
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        9.208732236762264,
+        7.1243367471851515
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "并  最  新发  微  博  表示  当地  警方  已  介入  调查",
+        "江苏  省  交通  厅  相关  负责  人  昨日  对  记者  表示"
+      ],
+      "asr_text": {
+        "output": [
+          "並推薦讓微博展示和記者當地介入校場。",
+          "江苏省交通厅相关负责人昨日对记者表示"
+        ],
+        "mix": [
+          "江苏省交通厅相关负责人昨日对记者表示"
+        ],
+        "source": [
+          "并对刑法微博表示,当地警方已介入调查。",
+          "江苏省交通厅相关负责人昨日对记者表示"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-019/tracks/speech.speaker_01.wav",
+        "projects/BVR-019/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 16.61,
+      "warnings": [
+        "crosstalk_gate_fallbacks:1"
+      ],
+      "simplified_zh_errors": {
+        "output": 11,
+        "mix": 17,
+        "source": 3
+      }
+    },
+    {
+      "id": "BVR-020",
+      "count": 2,
+      "language": "en",
+      "timing": "quiet_overlap",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 4.815,
+      "predicted": 1,
+      "units": 18,
+      "errors": {
+        "output": 6,
+        "mix": 6,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        5.529203597951538,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "I HAD AGAIN BEEN ACTING UNDER THE INFLUENCE OF THIS MAN'S POWER",
+        "NOTHING MORE THAN YOU KNOW YOURSELF"
+      ],
+      "asr_text": {
+        "output": [
+          "i had again been acting under the influence of this man's power"
+        ],
+        "mix": [
+          "I had again been acting under the influence of this man's power."
+        ],
+        "source": [
+          "I had again been acting under the influence of this man's power.",
+          "Nothing more than you know yourself."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-020/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 36.343,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-021",
+      "count": 2,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 6.439625,
+      "predicted": 2,
+      "units": 20,
+      "errors": {
+        "output": 15,
+        "mix": 18,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        4.442460037403954,
+        2.9931231567441605
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "自小  卖得  一  脸  好萌",
+        "曾经  在  鸟巢  服务  的  志愿  者  们"
+      ],
+      "asr_text": {
+        "output": [
+          "是小麦的兄弟们好吗重要者们",
+          "曾经在暖房服务的住院者们"
+        ],
+        "mix": [
+          "自小卖得一年好吗曾经在纽约服务的志愿者们"
+        ],
+        "source": [
+          "自小卖得一脸好萌",
+          "曾经在鸟巢服务的志愿者们"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-021/tracks/speech.speaker_01.wav",
+        "projects/BVR-021/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 3.818,
+      "warnings": [
+        "crosstalk_gate_fallbacks:1",
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 15,
+        "mix": 18,
+        "source": 0
+      }
+    },
+    {
+      "id": "BVR-022",
+      "count": 2,
+      "language": "en",
+      "timing": "turns",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 8.7068125,
+      "predicted": 2,
+      "units": 24,
+      "errors": {
+        "output": 0,
+        "mix": 12,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        9.348915529551334,
+        9.884573995106196
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "ASKED THE VOICE IN SCORNFUL ACCENTS",
+        "THE DRAG UPON HIS BEAK AND THE LIGHT CHECK UPON HIS WINGS WERE INEXPLICABLE TO HIM AND APPALLING"
+      ],
+      "asr_text": {
+        "output": [
+          "asked the voice in scornful accents.",
+          "The drag upon his beak and the light check upon his wings were inexplicable to him and appalling."
+        ],
+        "mix": [
+          "asked the voice in scornful accents. The drag upon his beak and the light check upon his wings were inexplicable to him and appalling."
+        ],
+        "source": [
+          "asked the voice in scornful accents",
+          "The drag upon his beak and the light check upon his wings were inexplicable to him and appalling."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-022/tracks/speech.speaker_01.wav",
+        "projects/BVR-022/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 4.182,
+      "warnings": []
+    },
+    {
+      "id": "BVR-023",
+      "count": 2,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 7.85725,
+      "predicted": 1,
+      "units": 31,
+      "errors": {
+        "output": 25,
+        "mix": 19,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        9.48324324810586,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "警方  已  抓获  一五  名  犯罪  嫌疑  人",
+        "关键  的  第  四  局  一  开始  中国  队  便  发生  了  意外"
+      ],
+      "asr_text": {
+        "output": [
+          "警方以抓獲以5名犯罪"
+        ],
+        "mix": [
+          "警方以抓获一五名犯罪嫌疑人"
+        ],
+        "source": [
+          "警方已抓获一五名犯罪嫌疑人",
+          "关键的第四局一开始中国队便发生了意外"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-023/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 21.647,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 24,
+        "mix": 19,
+        "source": 0
+      }
+    },
+    {
+      "id": "BVR-024",
+      "count": 2,
+      "language": "en",
+      "timing": "simultaneous",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 4.9215,
+      "predicted": 2,
+      "units": 31,
+      "errors": {
+        "output": 0,
+        "mix": 15,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        10.09834169013108,
+        16.06658795477682
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "HE SHALL NOT LEAVE YOU DAY OR NIGHT WHETHER YOU ARE WORKING OR PLAYING OR SLEEPING",
+        "SEEING THAT I AM SO FINE I MAY AS WELL GO AND VISIT THE KING"
+      ],
+      "asr_text": {
+        "output": [
+          "he shall not leave you day or night whether you are working or playing or sleeping",
+          "Seeing that I am so fine, I may as well go and visit the king."
+        ],
+        "mix": [
+          "He shall not leave you day or night, whether you are working or playing or sleeping."
+        ],
+        "source": [
+          "He shall not leave you day or night, whether you are working or playing or sleeping.",
+          "Seeing that I am so fine, I may as well go and visit the king."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-024/tracks/speech.speaker_01.wav",
+        "projects/BVR-024/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 8.316,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-025",
+      "count": 2,
+      "language": "zh",
+      "timing": "quiet_overlap",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 5.579375,
+      "predicted": 1,
+      "units": 30,
+      "errors": {
+        "output": 13,
+        "mix": 13,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        9.293887921076415,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "实施  全国  增长  千亿  斤  粮食  生产  能力  规划",
+        "淘汰  报废  高  耗能  老旧  农业  机械"
+      ],
+      "asr_text": {
+        "output": [
+          "实施全国增长千亿斤粮食生产能力规划"
+        ],
+        "mix": [
+          "实施全国增长千亿斤粮食生产能力规划"
+        ],
+        "source": [
+          "实施全国增长千亿斤粮食生产能力规划",
+          "淘汰报废,高耗能老旧农业基线"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-025/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 13.447,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 13,
+        "mix": 13,
+        "source": 2
+      }
+    },
+    {
+      "id": "BVR-026",
+      "count": 2,
+      "language": "en",
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 6.702,
+      "predicted": 2,
+      "units": 25,
+      "errors": {
+        "output": 0,
+        "mix": 16,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        9.490335280746041,
+        10.811665519817922
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "SHE'S GOING TO PUT THE IRONING THINGS AWAY",
+        "THIS IS THE EXPLANATION OF THE SHALLOWS WHICH ARE FOUND IN THAT PART OF THE ATLANTIC OCEAN"
+      ],
+      "asr_text": {
+        "output": [
+          "She's going to put the ironing things away.",
+          "this is the explanation of the shallows which are found in that part of the atlantic ocean"
+        ],
+        "mix": [
+          "She's going to put the ironing things away. This is the explanation of the shallows which are found in that part of the Atlantic Ocean."
+        ],
+        "source": [
+          "She's going to put the ironing things away.",
+          "this is the explanation of the shallows which are found in that part of the atlantic ocean"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-026/tracks/speech.speaker_01.wav",
+        "projects/BVR-026/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 44.133,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-027",
+      "count": 2,
+      "language": "zh",
+      "timing": "turns",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 9.6770625,
+      "predicted": 2,
+      "units": 21,
+      "errors": {
+        "output": 3,
+        "mix": 16,
+        "source": 3
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        8.800548930128162,
+        10.428345356582216
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "一  线  城市  超过  三成",
+        "以及  前  几  次  公积金  新政  的  实施"
+      ],
+      "asr_text": {
+        "output": [
+          "一线程度超过三成",
+          "以前几次公积金新政的实施"
+        ],
+        "mix": [
+          "一线城市超过三成以及前几次公积金新政的实施"
+        ],
+        "source": [
+          "一线程式超过三乘",
+          "以及前几次公积金新政的实施"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-027/tracks/speech.speaker_01.wav",
+        "projects/BVR-027/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 44.667,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 3,
+        "mix": 16,
+        "source": 3
+      }
+    },
+    {
+      "id": "BVR-028",
+      "count": 2,
+      "language": "en",
+      "timing": "staggered",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 6.2485625,
+      "predicted": 2,
+      "units": 17,
+      "errors": {
+        "output": 3,
+        "mix": 13,
+        "source": 1
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        10.507320756223104,
+        -1.7709429080512449
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "SOME OTHERS TOO BIG COTTON COUNTY",
+        "PEARL SAW AND GAZED INTENTLY BUT NEVER SOUGHT TO MAKE ACQUAINTANCE"
+      ],
+      "asr_text": {
+        "output": [
+          "Some others too. Big cotton coffee.",
+          "and gazed intently but never sought to make acquaintance."
+        ],
+        "mix": [
+          "Some others too. Big cross-entities. And gazed intently, but never stopped to make acquaintance."
+        ],
+        "source": [
+          "Some others too. Big Cotton County.",
+          "Pearl saw and gazed intently, but never stopped to make acquaintance."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-028/tracks/speech.speaker_01.wav",
+        "projects/BVR-028/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 17.293,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-029",
+      "count": 2,
+      "language": "zh",
+      "timing": "simultaneous",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 5.475,
+      "predicted": 2,
+      "units": 29,
+      "errors": {
+        "output": 5,
+        "mix": 18,
+        "source": 4
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        12.093078557792635,
+        10.111907846195372
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "但是  干旱  原因  主要  系  降水  减少",
+        "百分  之  五  的  网友  认为  房价  将  普遍  上涨"
+      ],
+      "asr_text": {
+        "output": [
+          "但是干旱原因主要是降水减少",
+          "5%的网友认为房价将普遍上涨"
+        ],
+        "mix": [
+          "但是干旱原因主要是降水減少"
+        ],
+        "source": [
+          "但是干旱原因主要系降水减少",
+          "5%的网友认为房价将普遍上涨"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-029/tracks/speech.speaker_01.wav",
+        "projects/BVR-029/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 2.738,
+      "warnings": [],
+      "simplified_zh_errors": {
+        "output": 5,
+        "mix": 17,
+        "source": 4
+      }
+    },
+    {
+      "id": "BVR-030",
+      "count": 2,
+      "language": "en",
+      "timing": "quiet_overlap",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 5.675,
+      "predicted": 2,
+      "units": 17,
+      "errors": {
+        "output": 2,
+        "mix": 7,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        12.97806728072178,
+        2.8559237579009427
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "THERE IT CLOTHES ITSELF IN WORD MASKS IN METAPHOR RAGS",
+        "THIS DECISION WAS COMMUNICATED TO THE GIRLS"
+      ],
+      "asr_text": {
+        "output": [
+          "there it clothes itself in word-mass in metaphor rags",
+          "This decision was communicated to the girl."
+        ],
+        "mix": [
+          "There it clothes itself in word masks, in metaphor rags."
+        ],
+        "source": [
+          "There it clothes itself in word masks, in metaphor rags,",
+          "This decision was communicated to the girls."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-030/tracks/speech.speaker_01.wav",
+        "projects/BVR-030/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 10.045,
+      "warnings": []
+    },
+    {
+      "id": "BVR-031",
+      "count": 2,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 6.9714375,
+      "predicted": 2,
+      "units": 31,
+      "errors": {
+        "output": 1,
+        "mix": 19,
+        "source": 1
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        12.649769595649571,
+        11.104922052110453
+      ],
+      "all_8db": true,
+      "reference_text": [
+        "为  环境  保护  提供  更加  完备  有效  的  法制  保障",
+        "陈  冠希  穿  休闲  短袖  配  宽松  裤子"
+      ],
+      "asr_text": {
+        "output": [
+          "为环境保护提供更加完备有效的法治保障",
+          "陈冠希穿休闲短袖配宽松裤子"
+        ],
+        "mix": [
+          "为环境保护提供更加完备有效的法治保障配宽松裤子"
+        ],
+        "source": [
+          "为环境保护提供更加完备有效的法治保障。",
+          "陈冠希穿休闲短袖配宽松裤子"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-031/tracks/speech.speaker_01.wav",
+        "projects/BVR-031/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 19.636,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 1,
+        "mix": 19,
+        "source": 1
+      }
+    },
+    {
+      "id": "BVR-032",
+      "count": 2,
+      "language": "en",
+      "timing": "turns",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.20925,
+      "predicted": 1,
+      "units": 13,
+      "errors": {
+        "output": 4,
+        "mix": 8,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        28.425692147228773,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "BUT I MEAN TO HAVE MY INNINGS BEFORE LONG",
+        "AND LOVE BE FALSE"
+      ],
+      "asr_text": {
+        "output": [
+          "but i mean to have my innings before long"
+        ],
+        "mix": [
+          "but i mean to have my innings before long and love be false"
+        ],
+        "source": [
+          "But I mean to have my innings before long.",
+          "And love be false."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-032/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 11.851,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-033",
+      "count": 2,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 6.4030625,
+      "predicted": 2,
+      "units": 25,
+      "errors": {
+        "output": 7,
+        "mix": 14,
+        "source": 5
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        6.787798888215127,
+        0.9759835975826964
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "和  往日  的  端庄  淑女  形象  大有  不  同",
+        "加强  园艺  作物  标准  园建  设"
+      ],
+      "asr_text": {
+        "output": [
+          "和往日的端庄顺义形象大有不同",
+          "加强原意标准院建设"
+        ],
+        "mix": [
+          "和晚日的端庄输液形象大有不同"
+        ],
+        "source": [
+          "和往日的端庄水泥形象大有不同",
+          "加强原液作物标准源建设"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-033/tracks/speech.speaker_01.wav",
+        "projects/BVR-033/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 13.83,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 7,
+        "mix": 14,
+        "source": 5
+      }
+    },
+    {
+      "id": "BVR-034",
+      "count": 2,
+      "language": "en",
+      "timing": "simultaneous",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 4.730375,
+      "predicted": 1,
+      "units": 24,
+      "errors": {
+        "output": 10,
+        "mix": 9,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        4.706565552993491,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "SHE BLUSHED AND SMILED AND FUMBLED HIS CARD IN HER CONFUSION BEFORE SHE RAN UPSTAIRS",
+        "BUT A WORD FURTHER CONCERNING THE EXPEDITION IN GENERAL"
+      ],
+      "asr_text": {
+        "output": [
+          "she blushed and smiled and fumbled this card in her confusion before she ran upstairs"
+        ],
+        "mix": [
+          "She blushed and smiled and fumbled his card in her confusion before she ran upstairs."
+        ],
+        "source": [
+          "She blushed and smiled and fumbled his card in her confusion before she ran upstairs.",
+          "But a word further concerning the expedition in general."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-034/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 18.531,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-035",
+      "count": 2,
+      "language": "zh",
+      "timing": "quiet_overlap",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 6.1938125,
+      "predicted": 1,
+      "units": 28,
+      "errors": {
+        "output": 17,
+        "mix": 17,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        5.273148227351355,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "近  千  人  在  隧道  里  上演  生死  时速",
+        "落实  环境  监管  责任  和安  全保  障  措施"
+      ],
+      "asr_text": {
+        "output": [
+          "近千人在隧道里上演生死尸"
+        ],
+        "mix": [
+          "近千人在隧道里上演生死死数"
+        ],
+        "source": [
+          "近千人在隧道里上演生死词述",
+          "落实环境监管责任和安全保障措施"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-035/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 15.19,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 17,
+        "mix": 17,
+        "source": 2
+      }
+    },
+    {
+      "id": "BVR-036",
+      "count": 2,
+      "language": "en",
+      "timing": "staggered",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 5.753625,
+      "predicted": 2,
+      "units": 24,
+      "errors": {
+        "output": 4,
+        "mix": 15,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        3.366831403685959,
+        7.558303426519676
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "THAT WAS BUT RUSTLING OF DRIPPING PLANTS IN THE DARK",
+        "IT'S EXCITING TO SEE EVERYTHING GROWING SO FAST AND TO GET THE GRASS CUT"
+      ],
+      "asr_text": {
+        "output": [
+          "That was but rustling of dripping.",
+          "It's exciting to see everything growing so fast and to get the grass cut."
+        ],
+        "mix": [
+          "That was but rustling of drippy plants in the dark."
+        ],
+        "source": [
+          "that was but rustling of dripping plants in the dark.",
+          "It's exciting to see everything growing so fast and to get the grass cut."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-036/tracks/speech.speaker_01.wav",
+        "projects/BVR-036/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 23.87,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-037",
+      "count": 3,
+      "language": "zh",
+      "timing": "turns",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 14.979875,
+      "predicted": 2,
+      "units": 45,
+      "errors": {
+        "output": 108,
+        "mix": 51,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        null,
+        1
+      ],
+      "si_sdr_db": [
+        10.360420929175016,
+        -5.1235119440767125,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "清洁  工  被  电梯  咬断  腿  曾  反映  这样  擦  电源  危险",
+        "空调  业务  总  营收  接近  七百亿  元",
+        "为  改善  中低  收入  家庭  住房  条件"
+      ],
+      "asr_text": {
+        "output": [
+          "清潔工被电梯咬断腿从反应这样擦电源危险",
+          "有些人就不想去所以就不去所以就不去有些人就不想去有些人就不想去所以就不去有些人就不想去有些人就不想去有些人就不想去有些人就不想去有些人就不想去有些人就不想去有些人就不想去有些人就不想去"
+        ],
+        "mix": [
+          "清洁工被电梯咬断腿曾反映这样擦电源危险空调业务总营收接近700亿元为改善中低收入家庭住房条件"
+        ],
+        "source": [
+          "清洁工被电梯咬断腿曾反映这样擦电源危险",
+          "空调业务总营收接近700亿元",
+          "为改善中低收入家庭住房条件"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-037/tracks/speech.speaker_01.wav",
+        "projects/BVR-037/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 10.851,
+      "warnings": [],
+      "simplified_zh_errors": {
+        "output": 107,
+        "mix": 51,
+        "source": 2
+      }
+    },
+    {
+      "id": "BVR-038",
+      "count": 3,
+      "language": "en",
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.08425,
+      "predicted": 2,
+      "units": 19,
+      "errors": {
+        "output": 10,
+        "mix": 13,
+        "source": 1
+      },
+      "asr_assignment": [
+        0,
+        1,
+        null
+      ],
+      "si_sdr_db": [
+        8.652369180920799,
+        18.554319659398498,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "FATHOM SIX FEET",
+        "THAT WILL BE SAFEST NO NO NEVER",
+        "YES MY DEAR WATSON I HAVE SOLVED THE MYSTERY"
+      ],
+      "asr_text": {
+        "output": [
+          "Fathom six feet.",
+          "that will be the safest no no never"
+        ],
+        "mix": [
+          "Fathom six feet. Yes, my dear Watson, I have solved the mystery."
+        ],
+        "source": [
+          "Fathom six feet.",
+          "That will be the safest. No, no, never!",
+          "yes my dear watson i have solved the mystery"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-038/tracks/speech.speaker_01.wav",
+        "projects/BVR-038/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 27.514,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-039",
+      "count": 3,
+      "language": "zh",
+      "timing": "simultaneous",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 5.5339375,
+      "predicted": 2,
+      "units": 34,
+      "errors": {
+        "output": 27,
+        "mix": 28,
+        "source": 12
+      },
+      "asr_assignment": [
+        0,
+        1,
+        null
+      ],
+      "si_sdr_db": [
+        0.04173046335708823,
+        -2.8419342037529423,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "孙  永杰  对  二十一  世纪  报道  记者  表示",
+        "二零一一  年  一月  至  七  月",
+        "美国  股市  九  点  五十  起"
+      ],
+      "asr_text": {
+        "output": [
+          "而并没对21世纪流点武之起报道记者表示",
+          "01年1月7月"
+        ],
+        "mix": [
+          "2011年21世纪9.5时期报道记者表示"
+        ],
+        "source": [
+          "孙永杰对21世纪报道记者表示",
+          "2011年1月至7月",
+          "美国股市9.5十起"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-039/tracks/speech.speaker_01.wav",
+        "projects/BVR-039/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 12.946,
+      "warnings": [
+        "crosstalk_gate_fallbacks:1",
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 27,
+        "mix": 28,
+        "source": 12
+      }
+    },
+    {
+      "id": "BVR-040",
+      "count": 3,
+      "language": "en",
+      "timing": "quiet_overlap",
+      "background": "noise",
+      "snr_db": 4,
+      "duration_s": 6.356625,
+      "predicted": 1,
+      "units": 36,
+      "errors": {
+        "output": 28,
+        "mix": 29,
+        "source": 2
+      },
+      "asr_assignment": [
+        0,
+        null,
+        null
+      ],
+      "si_sdr_db": [
+        10.851571741564452,
+        null,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "GRANDFATHER WAS ALEXANDER CAREY L L D DOCTOR OF LAWS THAT IS",
+        "BUT THE GENERAL DISTINCTION IS NOT ON THAT ACCOUNT TO BE OVERLOOKED",
+        "THIS SHOULD GO FAR IN SHUTTING THE MOUTHS OF THE FALSE APOSTLES"
+      ],
+      "asr_text": {
+        "output": [
+          "Grandfather was Alexander Carey, LLD, Doctor of Law, that is."
+        ],
+        "mix": [
+          "Grandfather was Alexander Carey, LLD, the Doctor of Law that year."
+        ],
+        "source": [
+          "grandfather was alexander carey ll d doctor of laws that is",
+          "But the general distinction is not on that account to be overlooked.",
+          "This should go far in shutting the mouths of the false apostles."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-040/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 22.191,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-041",
+      "count": 3,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "noise",
+      "snr_db": 10,
+      "duration_s": 7.4193125,
+      "predicted": 2,
+      "units": 33,
+      "errors": {
+        "output": 20,
+        "mix": 36,
+        "source": 3
+      },
+      "asr_assignment": [
+        null,
+        0,
+        1
+      ],
+      "si_sdr_db": [
+        null,
+        4.739838876915659,
+        6.840610962615746
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "筹备  时间  和  比赛  周期  都  将  延长",
+        "没  有  人同  我  讲",
+        "上海  易居  房地  产  研究  院  数据  显示"
+      ],
+      "asr_text": {
+        "output": [
+          "没有人去扶你",
+          "上海一居房地产研究院数据里先知"
+        ],
+        "mix": [
+          "收费时间和比赛中期都将延长上海一居房地产研究院数据履行室"
+        ],
+        "source": [
+          "抽配时间和比赛周期都将延长",
+          "没有人同我讲",
+          "上海义居房地产研究院数据显示"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-041/tracks/speech.speaker_01.wav",
+        "projects/BVR-041/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 16.956,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 20,
+        "mix": 36,
+        "source": 3
+      }
+    },
+    {
+      "id": "BVR-042",
+      "count": 3,
+      "language": "en",
+      "timing": "turns",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 10.6913125,
+      "predicted": 2,
+      "units": 24,
+      "errors": {
+        "output": 15,
+        "mix": 24,
+        "source": 1
+      },
+      "asr_assignment": [
+        0,
+        1,
+        null
+      ],
+      "si_sdr_db": [
+        -14.269960006296872,
+        8.543833242637755,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "HELLO STEPHANOS HERE COMES THE DEDALUS",
+        "IT WOULD HAVE BEEN MORE WONDERFUL HAD HE SPOKEN WITHOUT A BIDDING",
+        "AND IT RUINS A MAN'S DISPOSITION"
+      ],
+      "asr_text": {
+        "output": [
+          "Hello, Step... ...or Wonderful had he spoken without a video.",
+          "it would have been more wonderful had he spoken without a bidding"
+        ],
+        "mix": [
+          "Hello, Stephanos. Here comes the Daedalus. It would have been more wonderful had he spoken without a bidding. And it ruins a man's disposition."
+        ],
+        "source": [
+          "Hello, Stephanos. Here comes the Daedalus.",
+          "it would have been more wonderful had he spoken without a bidding",
+          "And it ruins a man's disposition."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-042/tracks/speech.speaker_01.wav",
+        "projects/BVR-042/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 67.306,
+      "warnings": [
+        "windowed_redundant_clusters_dropped:1",
+        "windowed_clean_gating_anchors:2",
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-043",
+      "count": 3,
+      "language": "zh",
+      "timing": "staggered",
+      "background": "echo",
+      "snr_db": null,
+      "duration_s": 8.3940625,
+      "predicted": 3,
+      "units": 35,
+      "errors": {
+        "output": 35,
+        "mix": 34,
+        "source": 2
+      },
+      "asr_assignment": [
+        1,
+        0,
+        2
+      ],
+      "si_sdr_db": [
+        -1.9712743841659175,
+        -20.666262335612203,
+        -2.2203105957897855
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "也  降低  了  城  投  债券  的  风险",
+        "与  互联  网  企业  深度  合作",
+        "远  低于  发生  债务  危机  的  欧美  国家"
+      ],
+      "asr_text": {
+        "output": [
+          "下午微稀的欧美国家",
+          "也降低了長頭戰線的風險",
+          "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目"
+        ],
+        "mix": [
+          "也降低了城投债券的风险中文字幕志愿者 杨茜茜"
+        ],
+        "source": [
+          "也降低了重头债券的风险",
+          "与互联网企业深度合作",
+          "远低于发生债务危机的欧美国家"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-043/tracks/speech.speaker_01.wav",
+        "projects/BVR-043/tracks/speech.speaker_02.wav",
+        "projects/BVR-043/tracks/speech.speaker_03.wav"
+      ],
+      "runtime_s": 39.23,
+      "warnings": [
+        "crosstalk_gate_fallbacks:3",
+        "possible_unresolved_speech_in_background"
+      ],
+      "simplified_zh_errors": {
+        "output": 33,
+        "mix": 34,
+        "source": 2
+      }
+    },
+    {
+      "id": "BVR-044",
+      "count": 3,
+      "language": "en",
+      "timing": "simultaneous",
+      "background": "instrumental",
+      "snr_db": 10,
+      "duration_s": 5.1741875,
+      "predicted": 2,
+      "units": 26,
+      "errors": {
+        "output": 12,
+        "mix": 20,
+        "source": 0
+      },
+      "asr_assignment": [
+        0,
+        1,
+        null
+      ],
+      "si_sdr_db": [
+        15.22846918667919,
+        4.1898049015336465,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "MARIE'S FACE FELL UNDER HIS BROODING GAZE",
+        "HIS DEATH IN THIS CONJUNCTURE WAS A PUBLIC MISFORTUNE",
+        "HE WANTED TO BEGIN AT THE TOP OF THE LADDER"
+      ],
+      "asr_text": {
+        "output": [
+          "marie's face fell under his brooding gaze",
+          "in this conjuncture was a public misfortune"
+        ],
+        "mix": [
+          "His death and his conjunction was a public misfortune."
+        ],
+        "source": [
+          "Marie's face fell under his brooding gaze.",
+          "His death, in this conjuncture, was a public misfortune.",
+          "He wanted to begin at the top of the ladder."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-044/tracks/speech.speaker_01.wav",
+        "projects/BVR-044/tracks/speech.speaker_02.wav"
+      ],
+      "runtime_s": 2.785,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    },
+    {
+      "id": "BVR-045",
+      "count": 3,
+      "language": "zh",
+      "timing": "quiet_overlap",
+      "background": "instrumental",
+      "snr_db": 4,
+      "duration_s": 6.1323125,
+      "predicted": 1,
+      "units": 38,
+      "errors": {
+        "output": 28,
+        "mix": 31,
+        "source": 3
+      },
+      "asr_assignment": [
+        null,
+        0,
+        null
+      ],
+      "si_sdr_db": [
+        -0.9350611837571489,
+        null,
+        null
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "经  十堰  市中  级  人民  法院  确认",
+        "锂电  池  作为  新能  源  车  的  重要  部件",
+        "成为  了  网民  争相  讨论  的  话题"
+      ],
+      "asr_text": {
+        "output": [
+          "实验室作为新能源圈的重要部件"
+        ],
+        "mix": [
+          "经实验室作为新能源圈的重要铺建"
+        ],
+        "source": [
+          "经实验室中级人民法院确认",
+          "锂电池作为新能源车的重要部件",
+          "成为了网民争相讨论的话题"
+        ]
+      },
+      "tracks": [
+        "projects/BVR-045/tracks/speech.speaker_01.wav"
+      ],
+      "runtime_s": 1.925,
+      "warnings": [],
+      "simplified_zh_errors": {
+        "output": 28,
+        "mix": 31,
+        "source": 3
+      }
+    },
+    {
+      "id": "BVR-046",
+      "count": 3,
+      "language": "en",
+      "timing": "staggered",
+      "background": "clean",
+      "snr_db": null,
+      "duration_s": 7.5394375,
+      "predicted": 4,
+      "units": 34,
+      "errors": {
+        "output": 18,
+        "mix": 28,
+        "source": 3
+      },
+      "asr_assignment": [
+        1,
+        2,
+        3
+      ],
+      "si_sdr_db": [
+        13.574398267234315,
+        14.243975539895438,
+        11.13215758525836
+      ],
+      "all_8db": false,
+      "reference_text": [
+        "IS IT BETTER THAN ANYWHERE ELSE",
+        "FOR IF HE'S ANYWHERE ON THE FARM WE CAN SEND FOR HIM IN A MINUTE",
+        "THIS WAS A FORMIDABLE ARRAY OF ADVANTAGES SLAVERY WAS PLAYING WITH LOADED DICE"
+      ],
+      "asr_text": {
+        "output": [
+          "This is a work of fiction. Any resemblance to actual persons, living or dead, is coincidental.",
+          "Is it better than anywhere else?",
+          "for if he's anywhere on the farm we can send for him in a minute.",
+          "was a formable array of advantages slavery was playing with loaded dice"
+        ],
+        "mix": [
+          "Is it better than anywhere else? This was a formable array of advantages. Slavery was playing with loaded dice."
+        ],
+        "source": [
+          "Is it better than anywhere else?",
+          "For if he is anywhere on the farm we can send for him in a minute.",
+          "This was a formable array of advantages. Slavery was playing with loaded dice."
+        ]
+      },
+      "tracks": [
+        "projects/BVR-046/tracks/speech.speaker_01.wav",
+        "projects/BVR-046/tracks/speech.speaker_02.wav",
+        "projects/BVR-046/tracks/speech.speaker_03.wav",
+        "projects/BVR-046/tracks/speech.speaker_04.wav"
+      ],
+      "runtime_s": 32.044,
+      "warnings": [
+        "possible_unresolved_speech_in_background"
+      ]
+    }
+  ],
+  "simplified_zh": {
+    "clips": 23,
+    "count_correct": 13,
+    "under": 8,
+    "over": 2,
+    "all_8db": 4,
+    "reference_units": 604,
+    "output_errors": 413,
+    "output_pi_wer": 0.6837748344370861,
+    "mix_errors": 394,
+    "mix_pi_wer": 0.652317880794702,
+    "source_errors": 57,
+    "source_pi_wer": 0.09437086092715231
+  }
+}
