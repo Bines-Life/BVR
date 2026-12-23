@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -19,13 +20,16 @@ from ..audio import (
     peak_dbfs,
     rms_dbfs,
 )
-from ..config import EngineConfig
-from ..embedding import (
-    CamPlusEmbedder,
-)
+from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
+from ..embedding import load_speaker_embedder
 from ..errors import BvrError, GalleryError, ModelError, ModelMismatchError
 from ..gallery import Gallery
-from ..models import ModelPaths, ensure_models
+from ..models import (
+    SPEAKER_MODEL_IDS,
+    ModelPaths,
+    ensure_models,
+    speaker_model_components,
+)
 from ..semantic import SemanticAssessor
 from ..separation import (
     SepFormerSeparator,
@@ -33,6 +37,8 @@ from ..separation import (
     SpleeterSeparator,
     TargetSpeakerExtractor,
 )
+from ..separation.variable_count import VariableCountSeparator
+from ..separation.wideband import WidebandSeparator
 from ..timeline import (
     RenderMode,
     TimelineClip,
@@ -41,30 +47,45 @@ from ..timeline import (
     TrackKind,
 )
 from ..vad import SileroSegmenter
+from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
+from .anchor_residual import ANCHOR_CHECK
 from .audio_ops import (
     _normalized_with_gain,
     _resample_to_master,
 )
 from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
+from .conditioned_turns import split_mixed_turn
 from .config import DecompositionConfig
 from .context import _DecomposerContext
+from .crowded_vocal_bus import recover_crowded_bus
+from .echo_recovery import recover_echo
+from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
+from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
+from .music_overlap import recover_music_overlap
+from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
+from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
+from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
+from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
 from .sepformer_recovery import SepFormerRecoveryMixin
 from .sepformer_windows import SepFormerWindowMixin
+from .soundtrack_repair import repair_soundtrack
 from .speech_finalization import SpeechFinalizationMixin
 from .speech_peeling import SpeechPeelingMixin
 from .speech_rendering import SpeechRenderingMixin
 from .speech_routing import SpeechRoutingMixin
-from .types import (
-    _MusicFirstState,
-    _RenderedTrack,
-)
+from .stereo_recovery import recover_stereo_speakers
+from .sung_transfer import transfer_sung_tracks
+from .turn_export import ORIGIN as TURN_ORIGIN
+from .turn_recovery import recover_turns
+from .types import _MusicFirstState
+from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
 
 
@@ -98,6 +119,8 @@ class Decomposer(
         gallery_path: Path | str | None = None,
     ):
         self.config = config or DecompositionConfig()
+        if self.config.gallery_guided and gallery_path is None:
+            raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         cfg = self.config
         self._models_dir = Path(models_dir).expanduser() if models_dir else None
         use_blind_separation = (
@@ -105,8 +128,13 @@ class Decomposer(
             and find_spec("torch") is not None
             and find_spec("speechbrain") is not None
         )
+        components = speaker_model_components(cfg.voiceprint_model)
+        if cfg.cinematic_vocals and find_spec("torch") is None:
+            raise ModelError("影视歌声复核需要 PyTorch，请安装 bvr[sepformer]")
+        self._cinematic = None
         self.models: ModelPaths = ensure_models(
             self._models_dir,
+            include_cinematic=cfg.cinematic_vocals,
             include_denoiser=False,
             include_semantic=cfg.enable_event_tracks,
             include_diarization=cfg.enable_diarization,
@@ -114,13 +142,14 @@ class Decomposer(
             include_blind_separation=use_blind_separation,
             include_music_separation=cfg.enable_music_separation,
             include_eres2net=(
-                cfg.voiceprint_model == "eres2net_base"
+                "eres2net_base" in components
                 or (
                     cfg.enable_diarization
                     and cfg.diarization_embedding == "eres2net_base"
                 )
             ),
-            include_wespeaker_en=(cfg.voiceprint_model == "wespeaker_en_r34_lm"),
+            include_wespeaker_en="wespeaker_en_r34_lm" in components,
+            include_titanet="titanet_large" in components,
             download=cfg.auto_download,
         )
         self._engine_config = EngineConfig(
@@ -131,15 +160,12 @@ class Decomposer(
             enable_semantic_filter=cfg.enable_event_tracks,
             embedding_model=cfg.voiceprint_model,
             use_full_context_embedding=cfg.use_full_context_embedding,
+            legacy_raw_context=cfg.legacy_raw_context,
         )
-        embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
-            self.models.speaker_model(cfg.voiceprint_model)
+        self._embedder, self._speaker_model_sha256 = load_speaker_embedder(
+            self.models, self._engine_config
         )
-        self._embedder = CamPlusEmbedder(
-            embedder_path,
-            self._engine_config,
-            model_id=self._speaker_model_id,
-        )
+        self._speaker_model_id = self._embedder.model_id
         self._segmenter = SileroSegmenter(self.models.silero_vad, self._engine_config)
         self._semantic = (
             SemanticAssessor(
@@ -205,6 +231,21 @@ class Decomposer(
                     self._blind_separation_warning = (
                         f"blind_speaker_separation_unavailable:{exc}"
                     )
+        self._wideband = (
+            WidebandSeparator(self.models.campplus.parent, cfg.auto_download)
+            if self._blind_separator is not None
+            else None
+        )
+        self._pair_separator = (
+            WidebandSeparator(self.models.campplus.parent, cfg.auto_download, sources=2)
+            if self._wideband is not None
+            else None
+        )
+        self._variable_count = (
+            VariableCountSeparator(self.models.campplus.parent)
+            if cfg.refine_crowded_speech and self._wideband is not None
+            else None
+        )
         self._music = (
             SpleeterSeparator(
                 self.models.spleeter_vocals,
@@ -219,25 +260,67 @@ class Decomposer(
         )
         self._music_first_state: _MusicFirstState | None = None
         self._gallery: Gallery | None = None
+        self._identity_config = self._engine_config
+        self._identity_embedder = self._embedder
         self._gallery_warning = ""
         if gallery_path is not None:
             path = Path(gallery_path).expanduser()
             if path.is_file():
                 try:
-                    self._gallery = Gallery(
-                        path,
-                        model_id=self._embedding_recipe_id,
-                        model_sha256=self._speaker_model_sha256,
-                        embedding_dim=self._embedder.dim,
-                    )
-                except (GalleryError, ModelMismatchError, ValueError) as exc:
+                    self._open_identity_gallery(path)
+                except (
+                    GalleryError,
+                    ModelError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                ) as exc:
                     self._gallery_warning = f"声纹库不可用：{exc}"
             else:
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
 
-    @property
-    def _embedding_recipe_id(self) -> str:
-        return f"{self._speaker_model_id}{self._engine_config.embedding_recipe_suffix}"
+    def _open_identity_gallery(self, path: Path) -> None:
+        recipe = Gallery.stored_model_id(path)
+        base = recipe.partition(":")[0] if recipe else self._speaker_model_id
+        if base == self._speaker_model_id:
+            config, embedder = self._engine_config, self._embedder
+            fingerprint = self._speaker_model_sha256
+        elif self._gallery is not None and base == self._identity_embedder.model_id:
+            config, embedder = self._identity_config, self._identity_embedder
+            fingerprint = self._gallery.model_sha256
+        else:
+            name = next(
+                (key for key, value in SPEAKER_MODEL_IDS.items() if value == base), None
+            )
+            if name is None:
+                raise ModelMismatchError(f"声纹库使用未知模型 {base}")
+            config = replace(
+                self._engine_config,
+                embedding_model=name,
+                match_threshold=SPEAKER_MODEL_MATCH_THRESHOLDS[name],
+            )
+            components = speaker_model_components(name)
+            paths = ensure_models(
+                self._models_dir,
+                include_denoiser=False,
+                include_semantic=False,
+                include_eres2net="eres2net_base" in components,
+                include_wespeaker_en="wespeaker_en_r34_lm" in components,
+                include_titanet="titanet_large" in components,
+                download=self.config.auto_download,
+            )
+            embedder, fingerprint = load_speaker_embedder(paths, config)
+        gallery = Gallery(
+            path,
+            model_id=base + config.embedding_recipe_suffix,
+            model_sha256=fingerprint,
+            embedding_dim=embedder.dim,
+        )
+        self._identity_config, self._identity_embedder, self._gallery = (
+            config,
+            embedder,
+            gallery,
+        )
 
     def decompose(
         self,
@@ -266,19 +349,113 @@ class Decomposer(
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
-        rendered_tracks: list[_RenderedTrack] = []
-        rendered_tracks.extend(self._speech_rendered_tracks(candidates, gain, duration))
+        candidates, residual_scaled = recover_music_overlap(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        program = separate_program_dialogue(
+            self, master, mixture_scaled, gain, candidates
+        )
+        if program is not None:
+            candidates, residual_scaled, speech_warnings = program
+        recovered = recover_stereo_speakers(
+            self, master, mixture_scaled, gain, candidates
+        )
+        if recovered is not None:
+            candidates = recovered
+            residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
+        echo = recover_echo(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        if echo is not None:
+            candidates, residual_scaled = echo
+        elif master.channels == 1 or (
+            master.channels == 2
+            and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+        ):
+            mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
+            if mono is None:
+                mono = recover_turns(self, mixture_scaled, candidates, residual_scaled)
+            if mono is not None:
+                candidates, residual_scaled = mono
+            split = split_mixed_turn(self, mixture_scaled, candidates)
+            if split is not None:
+                candidates, residual_scaled = split
+        vocal = recover_vocal_dialogue(
+            self, master, mixture_scaled, gain, candidates, residual_scaled
+        )
+        if vocal is None and self.config.refine_crowded_speech:
+            vocal = recover_crowded_bus(
+                self,
+                master,
+                mixture_scaled,
+                candidates,
+                residual_scaled,
+                decoded=mixture,
+                gain=gain,
+            )
+        if vocal is not None:
+            candidates, residual_scaled = vocal
+        candidates = transfer_sung_tracks(self, candidates, residual_scaled)
+        candidates, residual_scaled = repair_soundtrack(
+            self, mixture_scaled, candidates, residual_scaled
+        )
+        rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        music_first = self._music_first_state
+        if music_first is not None and (
+            vocal is not None
+            or music_first.verified_overlap_intervals
+            or music_first.soundtrack_projection_intervals
+            or music_first.soundtrack_faint_turns
+            or music_first.soundtrack_background_turns
+            or (
+                music_first.soundtrack_turn_intervals
+                and music_first.overlap_residual_ratio is not None
+            )
+        ):
+            # The music-first RMS flag was recomputed on the final candidates;
+            # background classification can independently raise the same warning.
+            speech_warnings = [
+                w
+                for w in speech_warnings
+                if w != "possible_unresolved_speech_in_background"
+            ]
+            if music_first.unresolved_overlap:
+                speech_warnings.append("possible_unresolved_speech_in_background")
         warnings = list(speech_warnings)
         if self._blind_separation_warning:
             warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
+        checked = (
+            echo is not None
+            or vocal is not None
+            or any(
+                any(
+                    o in c.origins
+                    for o in (
+                        PROMPTED_ORIGIN,
+                        ANCHOR_CHECK,
+                        ACTIVITY_ORIGIN,
+                        FRAGMENT_ORIGIN,
+                        RESIDUAL_ORIGIN,
+                        PHRASE_ORIGIN,
+                        TURN_ORIGIN,
+                    )
+                )
+                for c in candidates
+            )
+        )
         background_tracks, background_warnings = self._background_tracks(
-            residual_scaled, mixture_scaled, gain, duration
+            residual_scaled,
+            mixture_scaled,
+            gain,
+            duration,
+            reconstruction_dc=float(np.mean(mixture, dtype=np.float64))
+            if checked
+            else None,
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
-        music_first = getattr(self, "_music_first_state", None)
 
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")

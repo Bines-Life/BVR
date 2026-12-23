@@ -146,3 +146,25 @@ def test_load_jsonl_manifest_is_serializable(tmp_path) -> None:
     cases = load_separation_manifest(path)
     assert cases[0].case_id == "x"
     assert cases[0].overlap_ratio == 0.4
+
+
+@pytest.mark.parametrize("estimate_count", [3, 6])
+def test_five_reference_assignment_matches_exhaustive_optimum(estimate_count):
+    from itertools import permutations
+
+    rng = np.random.default_rng(52)
+    refs = rng.standard_normal((5, 160)).astype("float32")
+    estimates = rng.normal(size=(estimate_count, 5)) @ refs
+    _, _, _, _, _, order = permutation_metrics(
+        refs.sum(0), list(estimates), list(refs), compute_audio_metrics=False
+    )
+    padded = list(estimates) + [np.zeros_like(refs[0])] * max(0, 5 - estimate_count)
+    scores = [[si_sdr(e.astype("float32"), r) for e in padded] for r in refs]
+
+    def objective(indices):
+        return sum(row[k] for row, k in zip(scores, indices, strict=True))
+
+    assert len(set(order)) == len(refs)
+    assert objective(order) == pytest.approx(
+        max(map(objective, permutations(range(len(padded)), 5)))
+    )

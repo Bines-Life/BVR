@@ -12,6 +12,7 @@ from ..audio import (
     peak_dbfs,
     rms_dbfs,
 )
+from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS
 from ..embedding import (
     EmbeddingWindow,
     extract_windows,
@@ -31,11 +32,41 @@ from .types import (
     _estimate_snr_db,
     _region_quality,
     _RegionInternal,
+    _speech_level_range_db,
     _WindowInternal,
 )
 
 
 class _EngineAnalysisMixin(_EngineState):
+    def _embed_context(self, samples: np.ndarray) -> np.ndarray:
+        normalized = normalize_level(
+            samples,
+            target_rms_dbfs=self.config.target_rms_dbfs,
+            peak_ceiling_dbfs=self.config.peak_ceiling_dbfs,
+        )
+        return self._embedder.embed(normalized, self.config.sample_rate)
+
+    def _full_context_embedding(
+        self, raw: np.ndarray, selected: np.ndarray, regions: list[RegionReport]
+    ) -> np.ndarray:
+        embedding = self._embed_context(selected)
+        if selected is raw:
+            return embedding
+        # Forced enhancement can discard speaker cues. Only consider the raw
+        # view if every raw region independently passed the speech/noise gate.
+        cfg = self.config
+        if all(
+            region.accepted
+            and region.raw_speech_probability >= cfg.speech_probability_threshold
+            and region.interference_probability <= cfg.high_interference_threshold
+            for region in regions
+        ):
+            raw_embedding = self._embed_context(raw)
+            similarity = float(np.dot(embedding, raw_embedding))
+            if similarity >= SPEAKER_MODEL_MATCH_THRESHOLDS[cfg.embedding_model]:
+                return weighted_aggregate([embedding, raw_embedding], [1.0, 1.0])
+        return embedding
+
     def _analyze_internal(self, source: AudioInput) -> _AnalysisInternal:
         audio: AudioData = load_audio(source, target_rate=self.config.sample_rate)
         cfg = self.config
@@ -58,6 +89,7 @@ class _EngineAnalysisMixin(_EngineState):
         warnings: list[str] = []
         rejected_reasons: list[str] = []
         accepted_seconds = 0.0
+        context_samples = audio.samples
 
         if not basic_reasons:
             for index, vad_segment in enumerate(raw_segments):
@@ -134,6 +166,12 @@ class _EngineAnalysisMixin(_EngineState):
                     selection_reasons,
                     region_warnings,
                 ) = selection
+                if (
+                    denoised
+                    and cfg.use_full_context_embedding
+                    and not cfg.legacy_raw_context
+                ):
+                    chosen_audio = chosen_audio[: end - start]
                 normalized = normalize_level(
                     chosen_audio,
                     target_rms_dbfs=cfg.target_rms_dbfs,
@@ -200,6 +238,29 @@ class _EngineAnalysisMixin(_EngineState):
                     rejected_reasons.append("no_embedding_windows")
                     continue
 
+                if (
+                    denoised
+                    and cfg.use_full_context_embedding
+                    and not cfg.legacy_raw_context
+                    and audio.duration_seconds <= cfg.full_context_max_seconds
+                ):
+                    # Preserve pauses and the original time base. Some enhancers
+                    # return a slightly different number of samples at the tail.
+                    if context_samples is audio.samples:
+                        context_samples = audio.samples.copy()
+                    size = min(end - start, len(chosen_audio))
+                    # The enhancer normalizes each region independently. Restore
+                    # its level relative to raw regions before global normalization.
+                    raw_level = rms_dbfs(raw_audio)
+                    context_samples[start : start + size] = normalize_level(
+                        chosen_audio[:size],
+                        target_rms_dbfs=raw_level
+                        if raw_level is not None
+                        else cfg.target_rms_dbfs,
+                        peak_ceiling_dbfs=0.0,
+                    )
+                    context_samples[start + size : end] = 0
+
                 quality_score = _region_quality(
                     used_seconds,
                     final_semantic.speech_probability,
@@ -259,6 +320,7 @@ class _EngineAnalysisMixin(_EngineState):
         analysis_reason: str
         embedding: np.ndarray | None = None
         consistency = 1.0
+        level_range_db = None
 
         if basic_reasons:
             status = AnalysisStatus.LOW_QUALITY
@@ -313,14 +375,15 @@ class _EngineAnalysisMixin(_EngineState):
                     regions=region_internals,
                     speech_ratio=speech_ratio,
                 ):
-                    full_context_audio = normalize_level(
-                        audio.samples,
-                        target_rms_dbfs=cfg.target_rms_dbfs,
-                        peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
+                    embedding = self._full_context_embedding(
+                        audio.samples, context_samples, region_reports
                     )
-                    embedding = self._embedder.embed(
-                        full_context_audio, cfg.sample_rate
-                    )
+                    if self._semantic is not None and all(
+                        r.accepted and not r.denoised for r in region_reports
+                    ):
+                        level_range_db = _speech_level_range_db(
+                            audio.samples, raw_segments, cfg.sample_rate
+                        )
                 else:
                     embedding = weighted_aggregate(embeddings, weights)
                 total_quality_weight = sum(
@@ -369,6 +432,7 @@ class _EngineAnalysisMixin(_EngineState):
             windows=tuple(all_windows),
             regions=tuple(region_internals),
             consistency=consistency,
+            full_context_level_range_db=level_range_db,
         )
 
     def analyze(self, source: AudioInput) -> AnalysisReport:

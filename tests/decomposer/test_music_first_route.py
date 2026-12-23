@@ -99,6 +99,27 @@ def test_music_first_route_groups_alternating_turns_and_reconstructs_exactly(
     assert warnings == []
     assert len(candidates) == 3
     assert [len(candidate.clips) for candidate in candidates] == [2, 1, 1]
+    # All final clusters clear one profile's threshold. Only its strongest
+    # claimant gets the name; the anonymous stems and residual stay intact.
+    engine._identity_config = engine._engine_config
+    engine._identity_embedder = engine._embedder
+    engine._gallery = SimpleNamespace(
+        search=lambda embedding, top_k: [
+            {
+                "speaker_id": "alice",
+                "display_name": "Alice",
+                "threshold": None,
+                "score": 0.95 if embedding.argmax() == 0 else 0.75,
+            }
+        ]
+    )
+    named, named_residual, named_warnings = engine._extract_speech_tracks(mixture)
+    assert [c.speaker_id for c in named] == ["alice", None, None]
+    assert "ambiguous_speaker_identities:2" in named_warnings
+    for original, mapped in zip(candidates, named, strict=True):
+        np.testing.assert_array_equal(original.audio, mapped.audio)
+    np.testing.assert_array_equal(residual, named_residual)
+    engine._gallery = None
     assert candidates[0].clips[0][0] == pytest.approx(0.0)
     assert candidates[0].clips[0][1] < 1.25
     assert candidates[1].clips[0][0] < 1.55

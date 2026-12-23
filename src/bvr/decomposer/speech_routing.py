@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 
 import numpy as np
@@ -15,6 +16,11 @@ from .constants import (
     _WINDOWED_SEPARATION_WINDOW_SECONDS,
 )
 from .context import _DecomposerContext
+from .gallery_guidance import corroborate_local_names, recover_gallery_tracks
+from .gallery_native import recover_native_identities
+from .gallery_overlap import recover_overlapping_tracks
+from .gallery_pair import recover_short_gallery_tracks
+from .gallery_peers import confirm_remaining_identity
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -30,7 +36,67 @@ class SpeechRoutingMixin(_DecomposerContext):
         music_first = self._extract_music_first_speech_tracks(mixture_scaled)
         if music_first is not None:
             return music_first
-        return self._extract_conventional_speech_tracks(mixture_scaled)
+        previous, residual, warnings = self._extract_conventional_speech_tracks(
+            mixture_scaled
+        )
+        if (
+            self.config.gallery_guided
+            and self._gallery is not None
+            and self._blind_separator is not None
+        ):
+            try:
+                profiles = self._gallery.search_snapshot(include_enrollments=True)
+                for recover in (
+                    recover_gallery_tracks,
+                    recover_overlapping_tracks,
+                    recover_short_gallery_tracks,
+                ):
+                    guided = recover(self, mixture_scaled, previous, profiles)
+                    if guided is None:
+                        continue
+                    previous, residual = guided
+                    # The conventional track diagnostics no longer apply.
+                    warnings = [
+                        w for w in warnings if w.partition(":")[0].endswith("_failed")
+                    ]
+                    ambiguous = sum(c.identity_ambiguous for c in previous)
+                    if ambiguous:
+                        warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
+                native = recover_native_identities(
+                    self, mixture_scaled, previous, profiles
+                )
+                if native is not None:
+                    residual = mixture_scaled.copy()
+                    for track in native:
+                        residual -= track.audio
+                    previous = native
+                names_changed = native is not None or bool(
+                    corroborate_local_names(self, profiles, previous)
+                )
+                confirmed = confirm_remaining_identity(
+                    self, profiles, mixture_scaled, previous
+                )
+                if confirmed is not None:
+                    previous = confirmed
+                if names_changed or confirmed is not None:
+                    warnings = [
+                        w
+                        for w in warnings
+                        if not w.startswith("ambiguous_speaker_identities:")
+                    ]
+                    ambiguous = sum(c.identity_ambiguous for c in previous)
+                    if ambiguous:
+                        warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
+            except (
+                BvrError,
+                RuntimeError,
+                ValueError,
+                OSError,
+                sqlite3.Error,
+                np.linalg.LinAlgError,
+            ) as exc:
+                warnings.append(f"gallery_guidance_unavailable:{exc}")
+        return previous, residual, warnings
 
     def _extract_conventional_speech_tracks(
         self, mixture_scaled: np.ndarray
@@ -127,12 +193,16 @@ class SpeechRoutingMixin(_DecomposerContext):
                 )
                 state.crosstalk_fallbacks += frontend_fallbacks
                 state.frontend_candidates = list(state.candidates)
+                original_count = sum(
+                    "sepformer:voiceprint_recovery" not in candidate.origins
+                    for candidate in state.candidates
+                )
                 # A fixed three-source frontend that only needed one or two
                 # active streams, or whose delayed echo masks collapsed into
                 # one voice, has not provided evidence of another speaker.
                 state.allow_voxlock_residual = not frontend_echo_collapse and (
                     len(state.candidates) >= blind_separator.num_sources
-                    or state.target_count > len(state.candidates)
+                    or state.target_count > original_count
                 )
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
                 state.warnings.append(f"blind_speaker_separation_failed:{exc}")

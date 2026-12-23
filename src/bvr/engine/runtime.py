@@ -10,7 +10,7 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..config import DenoiseMode, EngineConfig
-from ..embedding import CamPlusEmbedder
+from ..embedding import load_speaker_embedder
 from ..enhance import GtcrnDenoiser
 from ..gallery import Gallery
 from ..models import (
@@ -18,6 +18,7 @@ from ..models import (
     default_data_dir,
     default_models_dir,
     ensure_models,
+    speaker_model_components,
 )
 from ..semantic import SemanticAssessor
 from ..types import SemanticAssessment
@@ -45,12 +46,14 @@ class _EngineRuntimeMixin(_EngineState):
         self._models_dir = (
             Path(models_dir).expanduser() if models_dir else default_models_dir()
         )
+        components = speaker_model_components(self.config.embedding_model)
         self.model_paths: ModelPaths = ensure_models(
             self._models_dir,
             include_denoiser=include_denoiser,
             include_semantic=include_semantic,
-            include_eres2net=self.config.embedding_model == "eres2net_base",
-            include_wespeaker_en=(self.config.embedding_model == "wespeaker_en_r34_lm"),
+            include_eres2net="eres2net_base" in components,
+            include_wespeaker_en="wespeaker_en_r34_lm" in components,
+            include_titanet="titanet_large" in components,
             download=self.config.auto_download,
         )
         self._segmenter = SileroSegmenter(self.model_paths.silero_vad, self.config)
@@ -70,14 +73,10 @@ class _EngineRuntimeMixin(_EngineState):
             if include_denoiser and self.model_paths.gtcrn is not None
             else None
         )
-        embedder_path, self._speaker_model_id, self._speaker_model_sha256 = (
-            self.model_paths.speaker_model(self.config.embedding_model)
+        self._embedder, self._speaker_model_sha256 = load_speaker_embedder(
+            self.model_paths, self.config
         )
-        self._embedder = CamPlusEmbedder(
-            embedder_path,
-            self.config,
-            model_id=self._speaker_model_id,
-        )
+        self._speaker_model_id = self._embedder.model_id
         self._gallery_path = (
             Path(gallery_path).expanduser()
             if gallery_path is not None

@@ -8,8 +8,10 @@ import numpy as np
 
 from ..audio import AudioInput
 from ..calibration import compute_calibration
+from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS
 from ..embedding import l2_normalize
 from ..errors import EnrollmentError
+from ..gallery import GalleryDecision, GallerySearchSnapshot, decide_match, match_cutoff
 from ..types import (
     AnalysisStatus,
     CalibrationReport,
@@ -24,40 +26,115 @@ from .state import _EngineState
 from .types import _AnalysisInternal
 
 
+def _validated_threshold(value: float | None) -> float | None:
+    if value is None:
+        return None
+    value = float(value)
+    if not 0.0 <= value <= 1.0:
+        raise ValueError("threshold 必须在 0 到 1 之间")
+    return value
+
+
 class _EngineMatchingMixin(_EngineState):
-    def _region_matches(self, internal: _AnalysisInternal) -> tuple[RegionMatch, ...]:
+    def _recording_decision(
+        self,
+        profiles: GallerySearchSnapshot,
+        embedding: np.ndarray | None,
+        ranked: list[dict],
+        threshold: float | None,
+        corroborate: bool,
+    ) -> GalleryDecision:
+        decision = decide_match(ranked, self.config, threshold)
+        if (
+            corroborate
+            and decision.status is RecognitionStatus.IDENTIFIED
+            and embedding is not None
+            and ranked[0]["threshold"] is None
+            and ranked[0]["gallery_threshold"] is None
+            and not profiles.supports_centered(
+                embedding,
+                ranked[0]["speaker_id"],
+                decision.threshold,
+                self.config.match_margin,
+            )
+        ):
+            return GalleryDecision(
+                RecognitionStatus.AMBIGUOUS,
+                "insufficient_gallery_contrast",
+                decision.threshold,
+                decision.margin,
+            )
+        return decision
+
+    def _match_span(
+        self,
+        index: int,
+        start: float,
+        end: float,
+        embedding: np.ndarray,
+        profiles: GallerySearchSnapshot,
+        threshold: float | None,
+        corroborate: bool,
+    ) -> RegionMatch:
+        ranked = profiles.search(embedding, top_k=2)
+        decision = self._recording_decision(
+            profiles, embedding, ranked, threshold, corroborate
+        )
+        accepted = decision.status is RecognitionStatus.IDENTIFIED
+        return RegionMatch(
+            index=index,
+            start_seconds=start,
+            end_seconds=end,
+            speaker_id=ranked[0]["speaker_id"] if accepted else None,
+            display_name=ranked[0]["display_name"] if accepted else None,
+            score=float(ranked[0]["score"]) if ranked else None,
+        )
+
+    def _region_matches(
+        self,
+        internal: _AnalysisInternal,
+        profiles: GallerySearchSnapshot,
+        threshold: float | None,
+        corroborate: bool = False,
+    ) -> tuple[RegionMatch, ...]:
         rows: list[RegionMatch] = []
         for region in internal.regions:
             if not region.report.accepted or region.embedding is None:
                 continue
-            matches = self.gallery.search(region.embedding, top_k=1)
-            if not matches:
-                rows.append(
-                    RegionMatch(
-                        index=region.report.index,
-                        start_seconds=region.report.start_seconds,
-                        end_seconds=region.report.end_seconds,
-                        speaker_id=None,
-                        display_name=None,
-                        score=None,
+            report = region.report
+            # A VAD span can include a change of voice without a pause. Only
+            # report evidence from complete, disjoint windows at its ends.
+            if len(profiles) >= 2 and len(region.windows) >= 2:
+                full = [win for win in region.windows if win.weight == 1.0]
+                if full and full[0].end_seconds <= full[-1].start_seconds:
+                    first, last = (
+                        self._match_span(
+                            report.index,
+                            win.start_seconds,
+                            win.end_seconds,
+                            win.embedding,
+                            profiles,
+                            threshold,
+                            corroborate,
+                        )
+                        for win in (full[0], full[-1])
                     )
-                )
-                continue
-            top = matches[0]
-            threshold = (
-                top["threshold"]
-                if top["threshold"] is not None
-                else self.config.match_threshold
-            )
-            accepted = top["score"] >= threshold
+                    if (
+                        first.speaker_id
+                        and last.speaker_id
+                        and first.speaker_id != last.speaker_id
+                    ):
+                        rows.extend((first, last))
+                        continue
             rows.append(
-                RegionMatch(
-                    index=region.report.index,
-                    start_seconds=region.report.start_seconds,
-                    end_seconds=region.report.end_seconds,
-                    speaker_id=top["speaker_id"] if accepted else None,
-                    display_name=top["display_name"] if accepted else None,
-                    score=float(top["score"]),
+                self._match_span(
+                    report.index,
+                    report.start_seconds,
+                    report.end_seconds,
+                    region.embedding,
+                    profiles,
+                    threshold,
+                    corroborate,
                 )
             )
         return tuple(rows)
@@ -69,40 +146,55 @@ class _EngineMatchingMixin(_EngineState):
         top_k: int | None = None,
         threshold: float | None = None,
     ) -> IdentificationResult:
+        threshold = _validated_threshold(threshold)
         internal = self._analyze_internal(source)
         report = internal.report
         requested_top_k = self.config.top_k if top_k is None else max(1, int(top_k))
-        default_threshold = (
-            self.config.match_threshold if threshold is None else float(threshold)
-        )
-        if report.status is AnalysisStatus.NO_SPEECH:
+        inconsistent = report.reason == "inconsistent_speaker_windows"
+        if report.status is not AnalysisStatus.READY and not inconsistent:
             return IdentificationResult(
-                status=RecognitionStatus.NO_SPEECH,
+                status=RecognitionStatus.NO_SPEECH
+                if report.status is AnalysisStatus.NO_SPEECH
+                else RecognitionStatus.LOW_QUALITY,
                 reason=report.reason,
                 speaker_id=None,
                 display_name=None,
                 score=None,
-                threshold=default_threshold,
-                margin=None,
-                candidates=(),
-                region_matches=(),
-                analysis=report,
-            )
-        if report.status is AnalysisStatus.LOW_QUALITY or internal.embedding is None:
-            return IdentificationResult(
-                status=RecognitionStatus.LOW_QUALITY,
-                reason=report.reason,
-                speaker_id=None,
-                display_name=None,
-                score=None,
-                threshold=default_threshold,
+                threshold=self.config.match_threshold
+                if threshold is None
+                else threshold,
                 margin=None,
                 candidates=(),
                 region_matches=(),
                 analysis=report,
             )
 
-        ranked = self.gallery.search(internal.embedding, top_k=max(requested_top_k, 2))
+        snr = report.quality.estimated_snr_db
+        # Corroborate the raw score for these clean-input presets. Explicitly
+        # calibrated cutoffs retain their original score space.
+        default_recipe = (
+            threshold is None
+            and self.config.embedding_model
+            in ("eres2net_base", "eres2net_wespeaker", "titanet_large")
+            and self.config.use_full_context_embedding
+            and not self.config.legacy_raw_context
+            and self.config.match_threshold
+            == SPEAKER_MODEL_MATCH_THRESHOLDS[self.config.embedding_model]
+        )
+        corroborate = default_recipe and snr is not None and snr >= 15.0
+        # A sustained noise floor compresses the frame levels and can move a
+        # genuine recording away from every clean registration.
+        check_samples = (
+            default_recipe
+            and internal.full_context_level_range_db is not None
+            and internal.full_context_level_range_db >= 15.0
+        )
+        profiles = self.gallery.search_snapshot(include_enrollments=check_samples)
+        ranked = (
+            profiles.search(internal.embedding, top_k=requested_top_k + 1)
+            if internal.embedding is not None
+            else []
+        )
         candidates = []
         for index, row in enumerate(ranked[:requested_top_k]):
             next_score = ranked[index + 1]["score"] if index + 1 < len(ranked) else None
@@ -115,97 +207,52 @@ class _EngineMatchingMixin(_EngineState):
                     margin=margin,
                 )
             )
-        region_matches = self._region_matches(internal)
-        if (
-            len(internal.windows) >= 2
-            and internal.consistency < self.config.min_input_consistency
-        ):
-            return IdentificationResult(
-                status=RecognitionStatus.AMBIGUOUS,
-                reason="inconsistent_speaker_windows",
-                speaker_id=None,
-                display_name=None,
-                score=candidates[0].score if candidates else None,
-                threshold=default_threshold,
-                margin=candidates[0].margin if candidates else None,
-                candidates=tuple(candidates),
-                region_matches=region_matches,
-                analysis=report,
-            )
-        if not ranked:
-            return IdentificationResult(
-                status=RecognitionStatus.UNKNOWN,
-                reason="gallery_empty",
-                speaker_id=None,
-                display_name=None,
-                score=None,
-                threshold=default_threshold,
-                margin=None,
-                candidates=(),
-                region_matches=region_matches,
-                analysis=report,
-            )
-        top = ranked[0]
-        effective_threshold = (
-            float(threshold)
-            if threshold is not None
-            else float(top["threshold"])
-            if top["threshold"] is not None
-            else self.config.match_threshold
+        decision = self._recording_decision(
+            profiles, internal.embedding, ranked, threshold, corroborate
         )
-        top_margin = (
-            float(top["score"] - ranked[1]["score"]) if len(ranked) >= 2 else None
+        status, reason = decision.status, decision.reason
+        if (
+            check_samples
+            and status is RecognitionStatus.IDENTIFIED
+            and internal.embedding is not None
+            and ranked[0]["threshold"] is None
+            and ranked[0]["gallery_threshold"] is None
+            and not profiles.supports_recording(
+                internal.embedding, ranked[0]["speaker_id"]
+            )
+        ):
+            status, reason = (
+                RecognitionStatus.UNKNOWN,
+                "insufficient_enrollment_support",
+            )
+        region_matches = self._region_matches(
+            internal, profiles, threshold, corroborate
         )
         matched_ids = {
             row.speaker_id for row in region_matches if row.speaker_id is not None
         }
         if len(matched_ids) > 1:
-            return IdentificationResult(
-                status=RecognitionStatus.MULTIPLE_SPEAKERS,
-                reason="different_profiles_matched_in_different_regions",
-                speaker_id=None,
-                display_name=None,
-                score=float(top["score"]),
-                threshold=effective_threshold,
-                margin=top_margin,
-                candidates=tuple(candidates),
-                region_matches=region_matches,
-                analysis=report,
+            status = RecognitionStatus.MULTIPLE_SPEAKERS
+            reason = (
+                "different_profiles_matched_within_region"
+                if len({r.index for r in region_matches}) < len(region_matches)
+                else "different_profiles_matched_in_different_regions"
             )
-        if float(top["score"]) < effective_threshold:
-            return IdentificationResult(
-                status=RecognitionStatus.UNKNOWN,
-                reason="below_threshold",
-                speaker_id=None,
-                display_name=None,
-                score=float(top["score"]),
-                threshold=effective_threshold,
-                margin=top_margin,
-                candidates=tuple(candidates),
-                region_matches=region_matches,
-                analysis=report,
-            )
-        if top_margin is not None and top_margin < self.config.match_margin:
-            return IdentificationResult(
-                status=RecognitionStatus.AMBIGUOUS,
-                reason="candidate_margin_too_small",
-                speaker_id=None,
-                display_name=None,
-                score=float(top["score"]),
-                threshold=effective_threshold,
-                margin=top_margin,
-                candidates=tuple(candidates),
-                region_matches=region_matches,
-                analysis=report,
-            )
+        elif inconsistent or (
+            len(internal.windows) >= 2
+            and internal.consistency < self.config.min_input_consistency
+        ):
+            status = RecognitionStatus.AMBIGUOUS
+            reason = "inconsistent_speaker_windows"
+        identified = status is RecognitionStatus.IDENTIFIED
         return IdentificationResult(
-            status=RecognitionStatus.IDENTIFIED,
-            reason="matched",
-            speaker_id=top["speaker_id"],
-            display_name=top["display_name"],
-            score=float(top["score"]),
-            threshold=effective_threshold,
-            margin=top_margin,
+            status=status,
+            reason=reason,
+            speaker_id=candidates[0].speaker_id if identified else None,
+            display_name=candidates[0].display_name if identified else None,
+            score=candidates[0].score if candidates else None,
+            threshold=decision.threshold,
+            margin=decision.margin,
             candidates=tuple(candidates),
             region_matches=region_matches,
             analysis=report,
@@ -218,30 +265,18 @@ class _EngineMatchingMixin(_EngineState):
         *,
         threshold: float | None = None,
     ) -> VerificationResult:
+        threshold = _validated_threshold(threshold)
         profile = self.gallery.get_profile(speaker_id)
-        effective_threshold = (
-            float(threshold)
-            if threshold is not None
-            else float(profile["threshold"])
-            if profile["threshold"] is not None
-            else self.config.match_threshold
+        effective_threshold = match_cutoff(
+            profile, self.config.match_threshold, threshold
         )
         internal = self._analyze_internal(source)
         report = internal.report
-        if report.status is AnalysisStatus.NO_SPEECH or internal.embedding is None:
+        if report.status is not AnalysisStatus.READY or internal.embedding is None:
             return VerificationResult(
-                status=VerificationStatus.NO_SPEECH,
-                verified=False,
-                reason=report.reason,
-                speaker_id=speaker_id,
-                display_name=profile["display_name"],
-                score=None,
-                threshold=effective_threshold,
-                analysis=report,
-            )
-        if report.status is AnalysisStatus.LOW_QUALITY:
-            return VerificationResult(
-                status=VerificationStatus.LOW_QUALITY,
+                status=VerificationStatus.NO_SPEECH
+                if report.status is AnalysisStatus.NO_SPEECH
+                else VerificationStatus.LOW_QUALITY,
                 verified=False,
                 reason=report.reason,
                 speaker_id=speaker_id,
@@ -254,6 +289,25 @@ class _EngineMatchingMixin(_EngineState):
             np.dot(l2_normalize(internal.embedding), l2_normalize(profile["embedding"]))
         )
         accepted = score >= effective_threshold
+        if accepted and len(internal.windows) >= 2:
+            matched_ids = {
+                row.speaker_id
+                for row in self._region_matches(
+                    internal, self.gallery.search_snapshot(), threshold
+                )
+                if row.speaker_id is not None
+            }
+            if len(matched_ids) > 1:
+                return VerificationResult(
+                    status=VerificationStatus.LOW_QUALITY,
+                    verified=False,
+                    reason="multiple_speakers",
+                    speaker_id=speaker_id,
+                    display_name=profile["display_name"],
+                    score=None,
+                    threshold=effective_threshold,
+                    analysis=report,
+                )
         return VerificationResult(
             status=VerificationStatus.MATCH
             if accepted

@@ -119,6 +119,14 @@ class SherpaDiarizer:
         self._diarizer = sherpa_onnx.OfflineSpeakerDiarization(config)
         self.sample_rate = int(self._diarizer.sample_rate)
 
+    def local_activity(
+        self, signals: list[np.ndarray], offset: int
+    ) -> tuple[np.ndarray, np.ndarray, float] | None:
+        """Read unclustered local activity when the adaptive backend is available."""
+        return (
+            self._adaptive.local_activity(signals, offset) if self._adaptive else None
+        )
+
     def process(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> DiarizationResult:

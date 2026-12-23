@@ -7,13 +7,15 @@ import argparse
 from .. import __version__
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
-from .common import _add_runtime_options
+from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
 from .diarize import _cmd_diarize
 from .evaluate import (
     _cmd_evaluate_diarization,
     _cmd_evaluate_separation,
     _cmd_evaluate_speaker,
+    _cmd_evaluate_stems,
+    _cmd_evaluate_wsj0mix,
 )
 from .gui import _cmd_gui
 from .models import _cmd_analyze, _cmd_models
@@ -50,9 +52,15 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--no-denoiser", action="store_true")
     download.add_argument("--no-semantic", action="store_true")
     download.add_argument(
+        "--titanet", action="store_true", help="同时下载 NVIDIA TitaNet-Large 声纹模型"
+    )
+    download.add_argument(
         "--voiceprint-only",
         action="store_true",
         help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",
+    )
+    download.add_argument(
+        "--cinematic-vocals", action="store_true", help="另行下载影视歌声复核模型"
     )
     download.add_argument("--json", action="store_true")
     download.set_defaults(func=_cmd_models)
@@ -67,11 +75,26 @@ def build_parser() -> argparse.ArgumentParser:
         "decompose", help="把混合音频分解为带标签、时间对齐的多轨工程"
     )
     decompose.add_argument("audio")
+    decompose.add_argument(
+        "--recover-dialogue-gaps",
+        action="store_true",
+        help="实验性复核：从背景中补回已有说话人轨上可验证的有声音节（人数未知时）",
+    )
+    decompose.add_argument(
+        "--cinematic-vocals",
+        action="store_true",
+        help="复核配乐中被对白盖住的歌声（需可选模型）",
+    )
     decompose.add_argument("--out", required=True, help="输出项目目录")
     decompose.add_argument(
         "--gallery", metavar="DB", help="可选声纹库，用于给已注册说话人命名"
     )
     decompose.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
+    decompose.add_argument(
+        "--gallery-guided",
+        action="store_true",
+        help="用声纹库复核并恢复常规路由漏掉的说话人轨道",
+    )
     decompose.add_argument(
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
@@ -120,14 +143,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="保留 SepFormer 完整连续 stem，不做 VAD/串音遮罩（适合混响和噪声）",
     )
+    decompose.add_argument(
+        "--refine-crowded-speech",
+        action="store_true",
+        help="短单声道对白仍混有多人时，额外搜索并核验四至五人；较慢，无需指定人数",
+    )
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")
-    decompose.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，以兼容 v0.3.0 声纹库",
-    )
+    _add_context_options(decompose)
     decompose.add_argument(
         "--no-extraction-consistency",
         action="store_true",
@@ -179,6 +203,23 @@ def build_parser() -> argparse.ArgumentParser:
         "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
     )
     evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
+    stems = evaluate_sub.add_parser("stems", help="用对齐的干声参考检查已有工程的分轨")
+    stems.add_argument("project", help="含 timeline.json 的工程目录")
+    stems.add_argument("--references", required=True, nargs="+", metavar="AUDIO")
+    stems.add_argument("--out", metavar="JSON")
+    stems.set_defaults(func=_cmd_evaluate_stems)
+    wsj = evaluate_sub.add_parser(
+        "wsj0mix", help="用固定人数的 WSJ0-Mix 基准模型导出匿名分轨"
+    )
+    wsj.add_argument("mixture", help="输入混音")
+    wsj.add_argument("output", help="输出工程目录")
+    wsj.add_argument(
+        "--sources", choices=(2, 3), type=int, required=True, help="已知说话人数"
+    )
+    wsj.add_argument(
+        "--checkpoint", metavar="DIR", help="从本地目录加载固定版本的检查点"
+    )
+    wsj.set_defaults(func=_cmd_evaluate_wsj0mix)
     separation = evaluate_sub.add_parser(
         "separation", help="评估带干净参考轨的 Libri2Mix 风格分离清单"
     )
@@ -211,11 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("--models-dir", metavar="DIR")
     speaker_eval.add_argument("--offline", action="store_true")
     speaker_eval.add_argument("--threads", type=int, default=None)
-    speaker_eval.add_argument(
-        "--no-full-context-embedding",
-        action="store_true",
-        help="禁用整段上下文嵌入，仅用逐段固定窗口评测",
-    )
+    _add_context_options(speaker_eval)
     speaker_eval.add_argument(
         "--room-responses",
         metavar="DIR",
@@ -276,6 +313,16 @@ def build_parser() -> argparse.ArgumentParser:
     profile_list.add_argument("--json", action="store_true")
     _add_runtime_options(profile_list)
     profile_list.set_defaults(func=_cmd_profiles)
+    profile_calibrate = profiles_sub.add_parser(
+        "calibrate", help="用留一说话人试验校准整库阈值"
+    )
+    profile_calibrate.add_argument("--target-far", type=float, default=0.05)
+    action = profile_calibrate.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true", help="保存到当前声纹库")
+    action.add_argument("--reset", action="store_true", help="清除整库校准阈值")
+    profile_calibrate.add_argument("--json", action="store_true")
+    _add_runtime_options(profile_calibrate)
+    profile_calibrate.set_defaults(func=_cmd_profiles)
     profile_remove = profiles_sub.add_parser("remove")
     profile_remove.add_argument("speaker")
     profile_remove.add_argument("--json", action="store_true")

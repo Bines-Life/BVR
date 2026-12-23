@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
 
@@ -55,6 +56,11 @@ class DecompositionConfig:
     semantic_speech_threshold: float = 0.35
     fade_ms: float = 15.0
     overwrite: bool = False
+    refine_crowded_speech: bool = False
+    cinematic_vocals: bool = False
+    recover_dialogue_gaps: bool = False
+    legacy_raw_context: bool = False
+    gallery_guided: bool = False
 
     def __post_init__(self) -> None:
         if self.num_threads < 1:
@@ -63,16 +69,9 @@ class DecompositionConfig:
             raise ValueError("max_speakers must be positive")
         if self.num_speakers != -1 and not 1 <= self.num_speakers <= self.max_speakers:
             raise ValueError("num_speakers must be -1 or between 1 and max_speakers")
-        allowed_voiceprint_models = {
-            "campplus",
-            "eres2net_base",
-            "wespeaker_en_r34_lm",
-        }
         allowed_diarization_models = {"campplus", "eres2net_base"}
-        if self.voiceprint_model not in allowed_voiceprint_models:
-            raise ValueError(
-                "voiceprint_model 必须是 campplus、eres2net_base 或 wespeaker_en_r34_lm"
-            )
+        if self.voiceprint_model not in SPEAKER_MODELS:
+            raise ValueError(f"voiceprint_model 必须是 {', '.join(SPEAKER_MODELS)}")
         if self.diarization_embedding not in allowed_diarization_models:
             raise ValueError("diarization_embedding 必须是 campplus 或 eres2net_base")
         if self.speaker_count_mode not in SPEAKER_COUNT_MODES:

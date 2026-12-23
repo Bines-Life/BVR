@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from itertools import permutations
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from ..audio import load_audio
 from .models import (
@@ -96,17 +96,12 @@ def permutation_metrics(
         ests.extend(
             np.zeros(length, dtype=np.float32) for _ in range(target_count - len(ests))
         )
-    assignments = permutations(range(len(ests)), target_count)
-    best = None
-    for assignment in assignments:
-        scores = [
-            si_sdr(ests[source], refs[index]) for index, source in enumerate(assignment)
-        ]
-        mean_score = float(np.mean(scores))
-        if best is None or mean_score > best[0]:
-            best = (mean_score, assignment)
-    assert best is not None
-    system_score, assignment = best
+    # A pair's SI-SDR does not depend on the other assignments. Computing it
+    # once keeps five- and six-person evaluations practical on long recordings.
+    scores = np.array([[si_sdr(est, ref) for est in ests] for ref in refs])
+    rows, slots = linear_sum_assignment(scores, maximize=True)
+    system_score = float(np.mean(scores[rows, slots]))
+    assignment = tuple(map(int, slots))
     baseline = float(np.mean([si_sdr(mix, ref) for ref in refs]))
     pesq_values, stoi_values = [], []
     if compute_audio_metrics:

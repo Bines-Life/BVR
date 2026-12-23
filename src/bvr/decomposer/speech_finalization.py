@@ -60,18 +60,8 @@ class SpeechFinalizationMixin(_DecomposerContext):
             state.warnings.append(
                 f"crosstalk_gate_fallbacks:{state.crosstalk_fallbacks}"
             )
-        self._assign_known_identities(state.candidates)
-        ambiguous_identities = sum(
-            candidate.identity_ambiguous for candidate in state.candidates
-        )
-        if ambiguous_identities:
-            state.warnings.append(
-                f"ambiguous_speaker_identities:{ambiguous_identities}"
-            )
-        candidates = self._deduplicate_known(state.candidates)
-        if state.using_windowed_separation:
-            state.candidates = candidates
-            self._refresh_windowed_residual(state)
+        candidates = state.candidates
+        state.warnings.extend(self._assign_known_identities(candidates))
         candidates.sort(key=lambda item: item.start)
         return candidates, state.residual, state.warnings
 

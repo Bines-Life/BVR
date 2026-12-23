@@ -8,7 +8,8 @@ from typing import cast
 import numpy as np
 
 from ..audio import AudioInput
-from ..embedding import mean_pairwise_cosine, weighted_aggregate
+from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS
+from ..embedding import mean_cosines_to_others, mean_pairwise_cosine, weighted_aggregate
 from ..errors import EnrollmentError
 from ..types import AnalysisStatus, EnrollmentResult
 from .state import _EngineState
@@ -78,13 +79,25 @@ class _EngineEnrollmentMixin(_EngineState):
             raise EnrollmentError(
                 f"注册片段的一致性过低（{consistency:.3f}），可能混入其他说话人或强噪声"
             )
+        # A long recording can dominate the window average. Give each file
+        # an independent check against the other enrollment recordings.
+        sample_embeddings = [row["embedding"] for row in sample_rows]
+        weakest_agreement = float(mean_cosines_to_others(sample_embeddings).min())
+        sample_cutoff = self.config.min_enrollment_sample_similarity
+        if sample_cutoff is None:
+            sample_cutoff = SPEAKER_MODEL_MATCH_THRESHOLDS[self.config.embedding_model]
+        if weakest_agreement < sample_cutoff:
+            raise EnrollmentError(
+                f"注册录音之间的一致性过低（{weakest_agreement:.3f} < {sample_cutoff:.3f}），"
+                "可能混入其他说话人或强噪声"
+            )
+        consistency = min(consistency, weakest_agreement)
         if consistency < self.config.warn_enrollment_consistency:
             warnings.append("low_enrollment_consistency")
         if analyzed == 1 and total_seconds < 6.0:
             warnings.append("enroll_multiple_samples_for_better_robustness")
 
         if self.config.use_full_context_embedding:
-            sample_embeddings = [row["embedding"] for row in sample_rows]
             sample_weights = [
                 max(1e-6, row["duration_seconds"] * row["quality_score"])
                 for row in sample_rows

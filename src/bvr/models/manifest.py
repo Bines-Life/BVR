@@ -68,11 +68,32 @@ WESPEAKER_EN_R34_LM_MODEL = ModelAsset(
     license="Apache-2.0",
 )
 
+TITANET_LARGE_MODEL = ModelAsset(
+    key="titanet_large",
+    filename="nemo_en_titanet_large.onnx",
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speaker-recongition-models/nemo_en_titanet_large.onnx"
+    ),
+    sha256="d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77",
+    size=101_405_493,
+    license="CC-BY-4.0",
+)
+
 SPEAKER_MODEL_IDS = {
     "campplus": "3dspeaker-campplus-zh-cn-16k-common-v1",
     "eres2net_base": "3dspeaker-eres2net-base-200k-zh-cn-16k-v1",
     "wespeaker_en_r34_lm": "wespeaker-en-voxceleb-resnet34-lm-v1",
+    "titanet_large": "nemo-en-titanet-large-v1",
+    "eres2net_wespeaker": "bvr-eres2net-base-wespeaker-r34-lm-3to1-v1",
 }
+
+
+def speaker_model_components(name: str) -> tuple[str, ...]:
+    if name == "eres2net_wespeaker":
+        return ("eres2net_base", "wespeaker_en_r34_lm")
+    return (name,)
+
 
 SILERO_VAD_MODEL = ModelAsset(
     key="silero_vad",
@@ -222,6 +243,30 @@ SEPFORMER_MASKNET = ModelAsset(
     license="Apache-2.0",
 )
 
+CONVTASNET_LIBRI2MIX = ModelAsset(
+    key="convtasnet_libri2mix_16k",
+    filename="convtasnet_libri2mix_16k/pytorch_model.bin",
+    url=(
+        "https://huggingface.co/JorisCos/ConvTasNet_Libri2Mix_sepclean_16k/resolve/"
+        "e1ef95ab7a037950f3a606b9a56760cf94701d3d/pytorch_model.bin"
+    ),
+    sha256="8d97f012f7b2f22bb79cb0d0983a7ba27a52c1796ee3f63cbf25b4d28630adce",
+    size=20_394_640,
+    license="CC BY-SA (model card metadata: 4.0; license notice: 3.0)",
+)
+
+CONVTASNET_LIBRI3MIX = ModelAsset(
+    key="convtasnet_libri3mix_16k",
+    filename="convtasnet_libri3mix_16k/pytorch_model.bin",
+    url=(
+        "https://huggingface.co/JorisCos/ConvTasNet_Libri3Mix_sepclean_16k/resolve/"
+        "4d2ee438cee8cc31708770028ab2332287da4f01/pytorch_model.bin"
+    ),
+    sha256="d6d512bf70fde36d2bcce4fc9873d823f4db278b95fee7107862141d9eaf75a9",
+    size=20_658_832,
+    license="CC-BY-SA-4.0",
+)
+
 _SPLEETER_PREFIX = "sherpa-onnx-spleeter-2stems-int8"
 SPLEETER_VOCALS_MODEL = ModelAsset(
     key="spleeter_vocals",
@@ -256,10 +301,21 @@ SPLEETER_ARCHIVE = ArchiveAsset(
     ),
 )
 
+CINEMATIC_MODEL = ModelAsset(
+    key="bandit-v2-multilingual",
+    filename="bandit_v2/bandit-v2-fp16.bin",
+    url="https://huggingface.co/ph99/bandit-v2-fp16/resolve/3abc5166ca729575cb7804af5c7c28d7588ee66f/bandit-v2-fp16.bin",
+    size=57_244_688,
+    sha256="d7e2e4c71ba09219d7258e384965036001d9f0a8be5ea47b2916c242f1b81063",
+    license="CC-BY-SA-4.0",
+)
+
 MODEL_ASSETS = (
+    CINEMATIC_MODEL,
     CAMPPUS_MODEL,
     ERES2NET_BASE_MODEL,
     WESPEAKER_EN_R34_LM_MODEL,
+    TITANET_LARGE_MODEL,
     SILERO_VAD_MODEL,
     GTCRN_MODEL,
     AUDIO_TAGGER_MODEL,
@@ -271,6 +327,8 @@ MODEL_ASSETS = (
     SEPFORMER_ENCODER,
     SEPFORMER_DECODER,
     SEPFORMER_MASKNET,
+    CONVTASNET_LIBRI2MIX,
+    CONVTASNET_LIBRI3MIX,
     SPLEETER_VOCALS_MODEL,
     SPLEETER_ACCOMPANIMENT_MODEL,
 )
@@ -291,6 +349,10 @@ class ModelPaths:
     eres2net_base: Path | None = None
     wespeaker_en_r34_lm: Path | None = None
     sepformer_libri3mix: Path | None = None
+    convtasnet_libri3mix_16k: Path | None = None
+    convtasnet_libri2mix_16k: Path | None = None
+    cinematic: Path | None = None
+    titanet_large: Path | None = None
 
     @property
     def speaker_model_id(self) -> str:
@@ -320,5 +382,13 @@ class ModelPaths:
                 self.wespeaker_en_r34_lm,
                 SPEAKER_MODEL_IDS[name],
                 WESPEAKER_EN_R34_LM_MODEL.sha256,
+            )
+        if name == "titanet_large":
+            if self.titanet_large is None:
+                raise ModelUnavailableError("TitaNet-Large 模型未启用或未安装")
+            return (
+                self.titanet_large,
+                SPEAKER_MODEL_IDS[name],
+                TITANET_LARGE_MODEL.sha256,
             )
         raise ValueError(f"未知说话人模型：{name}")

@@ -12,7 +12,7 @@ from scipy.signal import find_peaks
 from ..audio import rms_dbfs
 from ..config import EngineConfig
 from ..embedding import (
-    CamPlusEmbedder,
+    SpeakerEmbedder,
     extract_windows,
     l2_normalize,
     weighted_aggregate,
@@ -182,7 +182,7 @@ def _split_music_first_speech_regions(
     regions: Sequence[tuple[_ClassifiedVocalRegion, float, float]],
     vocals: np.ndarray,
     accompaniment: np.ndarray,
-    embedder: CamPlusEmbedder,
+    embedder: SpeakerEmbedder,
     engine_config: EngineConfig,
     sample_rate: int,
     *,
