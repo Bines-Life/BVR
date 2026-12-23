@@ -25,6 +25,7 @@ class AudioData:
     source_sample_rate: int
     source_channels: int = 1
     clipping_ratio: float = 0.0
+    source_duration_seconds: float | None = None
 
     @property
     def duration_seconds(self) -> float:
@@ -122,6 +123,11 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
             source_sample_rate=source.source_sample_rate,
             source_channels=source.source_channels,
             clipping_ratio=source.clipping_ratio,
+            source_duration_seconds=(
+                source.duration_seconds
+                if source.source_duration_seconds is None
+                else source.source_duration_seconds
+            ),
         )
 
     if (
@@ -165,6 +171,7 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
         source_sample_rate=source_rate,
         source_channels=source_channels,
         clipping_ratio=clipping,
+        source_duration_seconds=len(data) / source_rate,
     )
 
 

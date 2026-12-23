@@ -33,9 +33,13 @@ def test_real_decomposition_creates_aligned_multitrack_project(tmp_path) -> None
         pytest.skip("VoxLock reference audio fixtures are unavailable")
 
     output = tmp_path / "project"
+    output.mkdir()
+    previous_transcript = output / "timeline.asr.json"
+    previous_transcript.write_text("{}", encoding="utf-8")
     decomposer = Decomposer(
         DecompositionConfig(
             auto_download=False,
+            overwrite=True,
             num_threads=2,
             num_speakers=2,
             max_speakers=2,
@@ -43,6 +47,7 @@ def test_real_decomposition_creates_aligned_multitrack_project(tmp_path) -> None
         models_dir=models_dir,
     )
     project = decomposer.decompose(combined, output)
+    assert not previous_transcript.exists()
     speech = [track for track in project.tracks if track.kind is TrackKind.SPEECH]
     assert len(speech) == 2
     assert any(track.kind is TrackKind.BACKGROUND for track in project.tracks)

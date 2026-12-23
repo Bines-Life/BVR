@@ -67,6 +67,38 @@ def test_decode_windows_cover_long_region_without_gaps():
     assert 27 * 16000 <= windows[0][1] < 27 * 16000 + 320
 
 
+@pytest.mark.parametrize(("rate", "frames"), [(44100, 176464), (48000, 192070)])
+def test_final_caption_and_token_stay_within_master_duration(
+    backend, tmp_path, rate, frames
+):
+    # Rounding up to the next 16 kHz sample would extend this timeline to 4002 ms.
+    duration_ms = round(frames / rate * 1000)
+    audio = np.full(frames, 0.1, dtype=np.float32)
+    backend.create_stream.return_value.result.timestamps = [frames / rate + 0.01]
+    engine = Transcriber()
+    (caption,) = engine.transcribe((audio, rate), offset_ms=750)
+    assert caption.end_ms == caption.tokens[-1].time_ms == 750 + duration_ms
+
+    sf.write(tmp_path / "speech.wav", audio, rate)
+    track = {
+        "kind": "speech",
+        "track_id": "a",
+        "file": "speech.wav",
+        "clips": [{"start_ms": 0, "end_ms": duration_ms}],
+    }
+    manifest = {
+        "schema_version": "bvr.timeline.v1",
+        "duration_ms": duration_ms,
+        "tracks": [track],
+    }
+    (tmp_path / "timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+    project = engine.transcribe_project(tmp_path)
+    (row,) = project["tracks"][0]["utterances"]
+    assert (
+        row["end_ms"] == row["tokens"][-1]["time_ms"] == project["duration_ms"] == 4001
+    )
+
+
 def test_project_cli_preserves_tracks_overlap_and_last_good_output(
     backend, tmp_path, capsys
 ):

@@ -337,7 +337,7 @@ class Decomposer(
             tracks_path = output / "tracks"
             if tracks_path.is_dir():
                 shutil.rmtree(tracks_path)
-            for name in ("master.wav", "timeline.json"):
+            for name in ("master.wav", "timeline.json", "timeline.asr.json"):
                 (output / name).unlink(missing_ok=True)
         output.mkdir(parents=True, exist_ok=True)
         master = load_master_audio(source)

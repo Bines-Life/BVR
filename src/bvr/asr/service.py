@@ -120,9 +120,19 @@ class Transcriber:
         else:
             regions = [(c.start_ms * 16, c.end_ms * 16) for c in clips]
         utterances = []
+        # The final resampled frame can extend fractionally beyond the master.
+        duration = audio.source_duration_seconds
+        recording_end_ms = offset_ms + round(
+            1000 * (audio.duration_seconds if duration is None else duration)
+        )
         for start, end in _windows(audio.samples, regions):
             caption = self._decode(
-                audio.samples[start:end], start, offset_ms, track_id, speaker_id
+                audio.samples[start:end],
+                start,
+                offset_ms,
+                track_id,
+                speaker_id,
+                recording_end_ms=recording_end_ms,
             )
             if caption is not None:
                 utterances.append(caption)
@@ -135,6 +145,8 @@ class Transcriber:
         offset_ms: int,
         track_id: str,
         speaker_id: str | None,
+        *,
+        recording_end_ms: int | None = None,
     ) -> Utterance | None:
         if len(samples) < RATE // 40 or not np.any(samples):
             return None
@@ -148,6 +160,8 @@ class Transcriber:
             return None
         start_ms = offset_ms + round(start_sample * 1000 / RATE)
         end_ms = offset_ms + round((start_sample + len(samples)) * 1000 / RATE)
+        if recording_end_ms is not None:
+            end_ms = min(end_ms, recording_end_ms)
         if len(result.tokens) != len(result.timestamps):
             raise ModelError("SenseVoice 返回的 token 与时间戳数量不一致")
         tokens = []
