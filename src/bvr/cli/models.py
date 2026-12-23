@@ -6,7 +6,8 @@ import argparse
 import sys
 from dataclasses import asdict
 
-from ..models import ensure_models, model_status
+from ..models import ensure_asr_models, ensure_models, model_status
+from ..models.manifest import ASR_ASSETS
 from ..types import AnalysisStatus
 from .common import _emit, _engine
 
@@ -30,6 +31,14 @@ def _cmd_models(args: argparse.Namespace) -> int:
             _print_models(rows)
         return 0
     print("正在校验并按需下载模型…", file=sys.stderr)
+    if args.asr_only:
+        root = ensure_asr_models(args.models_dir)
+        rows = model_status(root, assets=ASR_ASSETS)
+        if args.json:
+            _emit({"models": rows}, json_mode=True)
+        else:
+            _print_models(rows)
+        return 0
     paths = ensure_models(
         args.models_dir,
         include_denoiser=not args.no_denoiser,

@@ -45,11 +45,15 @@ class SileroSegmenter:
         )
         if not self._vad_config.validate():
             raise ModelError("Silero VAD 配置无效")
-        self._vad = sherpa_onnx.VoiceActivityDetector(
-            self._vad_config,
-            buffer_size_in_seconds=max(30, int(config.max_speech_seconds * 4)),
-        )
+        self._vad = self.new_detector()
         self._lock = threading.RLock()
+
+    def new_detector(self) -> sherpa_onnx.VoiceActivityDetector:
+        """Create independent streaming VAD state with the same model settings."""
+        return sherpa_onnx.VoiceActivityDetector(
+            self._vad_config,
+            buffer_size_in_seconds=max(30, int(self.config.max_speech_seconds * 4)),
+        )
 
     def segments(
         self, samples: np.ndarray, sample_rate: int | None = None

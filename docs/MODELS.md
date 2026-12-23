@@ -19,10 +19,14 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的�
 | `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
 | BandIt v2 双输出权重（可选） | 复核影视配乐中的歌声 | [原始多语言 DnR 模型](https://zenodo.org/records/12701995)、[固定版本的 FP16 转换](https://huggingface.co/ph99/bandit-v2-fp16/tree/3abc5166ca729575cb7804af5c7c28d7588ee66f) | CC BY-SA 4.0 |
 
+ASR 使用 [SenseVoiceSmall 权重](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) 的 [固定 INT8 ONNX 转换](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07)，权重按上游 [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) 发布。运行 `bvr models download --asr-only` 会校验识别模型、配套词表和 Silero VAD。
+
 ## 固定校验值
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
+| `sensevoice/model.int8.onnx` | 239,233,841 | `c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51` |
+| `sensevoice/tokens.txt` | 315,894 | `f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc` |
 | `campplus_zh-cn_16k.onnx` | 28,281,139 | `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25` |
 | `eres2net_base_200k_zh-cn_16k.onnx` | 39,593,766 | `78d4730ad5a6dc1ed86914e2d76c796c6bfc6852f558dd1cbb9b16abd3c3f672` |
 | `wespeaker_en_voxceleb_resnet34_LM.onnx` | 26,530,589 | `ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b` |

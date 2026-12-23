@@ -34,7 +34,7 @@ from .storage import (
     default_models_dir,
     file_sha256,
 )
-from .sync import ensure_models, model_status
+from .sync import ensure_asr_models, ensure_models, model_status
 
 __all__ = [
     "AUDIO_TAGGER_ARCHIVE",
@@ -65,6 +65,7 @@ __all__ = [
     "ModelPaths",
     "default_data_dir",
     "default_models_dir",
+    "ensure_asr_models",
     "ensure_models",
     "file_sha256",
     "model_status",

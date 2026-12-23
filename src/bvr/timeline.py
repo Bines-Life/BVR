@@ -36,6 +36,26 @@ class TimelineClip:
 
 
 @dataclass(frozen=True)
+class TimedToken:
+    text: str
+    time_ms: int
+
+
+@dataclass(frozen=True)
+class Utterance:
+    track_id: str
+    speaker_id: str | None
+    start_ms: int
+    end_ms: int
+    text: str
+    language: str | None
+    tokens: tuple[TimedToken, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return _jsonable(asdict(self))
+
+
+@dataclass(frozen=True)
 class Track:
     track_id: str
     kind: TrackKind
@@ -54,6 +74,7 @@ class Track:
     peak_dbfs: float | None = None
     models: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    utterances: tuple[Utterance, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -72,7 +93,11 @@ class TimelineProject:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return _jsonable(asdict(self))
+        payload = _jsonable(asdict(self))
+        for track in payload["tracks"]:
+            if track["utterances"] is None:
+                del track["utterances"]
+        return payload
 
 
 def _jsonable(value: Any) -> Any:

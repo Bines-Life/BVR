@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 from .. import __version__
+from ..asr.service import LANGUAGES
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .common import _add_context_options, _add_runtime_options
@@ -20,6 +21,7 @@ from .evaluate import (
 from .gui import _cmd_gui
 from .models import _cmd_analyze, _cmd_models
 from .profiles import _cmd_profiles
+from .transcribe import _cmd_transcribe
 from .voiceprint import (
     _cmd_calibrate,
     _cmd_enroll,
@@ -54,7 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument(
         "--titanet", action="store_true", help="同时下载 NVIDIA TitaNet-Large 声纹模型"
     )
-    download.add_argument(
+    selection = download.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--asr-only", action="store_true", help="只下载语音转写所需模型"
+    )
+    selection.add_argument(
         "--voiceprint-only",
         action="store_true",
         help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",
@@ -64,6 +70,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     download.add_argument("--json", action="store_true")
     download.set_defaults(func=_cmd_models)
+
+    transcribe = subparsers.add_parser(
+        "transcribe", help="转写音频或生成逐轨字幕时间线"
+    )
+    transcribe.add_argument("source", help="音频文件、BVR 工程目录或 timeline.json")
+    transcribe.add_argument("--models-dir", metavar="DIR")
+    transcribe.add_argument("--offline", action="store_true", help="禁止自动下载模型")
+    transcribe.add_argument("--language", choices=LANGUAGES, default="auto")
+    transcribe.add_argument("--threads", type=int, default=4, help="CPU 推理线程数")
+    transcribe.add_argument(
+        "--json", action="store_true", help="将完整转写结果打印为 JSON"
+    )
+    transcribe.set_defaults(func=_cmd_transcribe)
 
     analyze = subparsers.add_parser("analyze", help="检查人声、环境音污染和质量")
     analyze.add_argument("audio")

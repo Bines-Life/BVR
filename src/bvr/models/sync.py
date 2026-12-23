@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..errors import ModelChecksumError, ModelUnavailableError
 from .manifest import (
+    ASR_ASSETS,
     AUDIO_TAGGER_ARCHIVE,
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
@@ -41,6 +43,37 @@ from .storage import (
     _matches,
     default_models_dir,
 )
+
+
+def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) -> None:
+    path = root / asset.filename
+    if _matches(path, asset):
+        return
+    if not download:
+        if path.exists():
+            raise ModelChecksumError(
+                f"模型 {asset.key} 校验失败（{path}）；请重新运行 `{command}`"
+            )
+        raise ModelUnavailableError(
+            f"缺少模型 {asset.key}（{path}）；请运行 `{command}`"
+        )
+    _download_asset(asset, root)
+
+
+def ensure_asr_models(
+    models_dir: Path | str | None = None, *, download: bool = True
+) -> Path:
+    """Verify the standalone ASR assets and return their cache root."""
+    root = (
+        Path(models_dir).expanduser()
+        if models_dir is not None
+        else default_models_dir()
+    )
+    lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
+    with lock:
+        for asset in ASR_ASSETS:
+            _ensure_file(asset, root, download, "bvr models download --asr-only")
+    return root
 
 
 def ensure_models(
@@ -90,21 +123,10 @@ def ensure_models(
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
         for asset in required:
-            path = root / asset.filename
-            if _matches(path, asset):
-                continue
-            if not download:
-                command = "bvr models download" + (
-                    " --cinematic-vocals" if asset == CINEMATIC_MODEL else ""
-                )
-                if path.exists():
-                    raise ModelChecksumError(
-                        f"模型 {asset.key} 校验失败（{path}）；请重新运行 `{command}`"
-                    )
-                raise ModelUnavailableError(
-                    f"缺少模型 {asset.key}（{path}）；请运行 `{command}`"
-                )
-            _download_asset(asset, root)
+            command = "bvr models download" + (
+                " --cinematic-vocals" if asset == CINEMATIC_MODEL else ""
+            )
+            _ensure_file(asset, root, download, command)
         if include_semantic:
             _ensure_archive(
                 root,
@@ -194,14 +216,18 @@ def wideband_checkpoint(
         return _download_asset(asset, root)
 
 
-def model_status(models_dir: Path | str | None = None) -> list[dict]:
+def model_status(
+    models_dir: Path | str | None = None,
+    *,
+    assets: tuple[ModelAsset, ...] = MODEL_ASSETS,
+) -> list[dict]:
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None
         else default_models_dir()
     )
     rows = []
-    for asset in MODEL_ASSETS:
+    for asset in assets:
         path = root / asset.filename
         present = path.is_file()
         rows.append(

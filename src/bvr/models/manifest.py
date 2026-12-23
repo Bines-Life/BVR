@@ -310,7 +310,32 @@ CINEMATIC_MODEL = ModelAsset(
     license="CC-BY-SA-4.0",
 )
 
+SENSE_VOICE_REVISION = "2365baeacb507f821a0c8120fcee3d484dba7a07"
+_SENSE_VOICE_URL = (
+    "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+    f"/resolve/{SENSE_VOICE_REVISION}"
+)
+SENSE_VOICE_MODEL = ModelAsset(
+    key="sense_voice_small_int8",
+    filename="sensevoice/model.int8.onnx",
+    url=f"{_SENSE_VOICE_URL}/model.int8.onnx",
+    sha256="c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    size=239_233_841,
+    license="FunASR Model License",
+)
+SENSE_VOICE_TOKENS = ModelAsset(
+    key="sense_voice_tokens",
+    filename="sensevoice/tokens.txt",
+    url=f"{_SENSE_VOICE_URL}/tokens.txt",
+    sha256="f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+    size=315_894,
+    license="FunASR Model License",
+)
+ASR_ASSETS = (SENSE_VOICE_MODEL, SENSE_VOICE_TOKENS, SILERO_VAD_MODEL)
+
 MODEL_ASSETS = (
+    SENSE_VOICE_MODEL,
+    SENSE_VOICE_TOKENS,
     CINEMATIC_MODEL,
     CAMPPUS_MODEL,
     ERES2NET_BASE_MODEL,
