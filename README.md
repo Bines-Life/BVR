@@ -198,13 +198,15 @@ project = decomposer.decompose("input.wav", "project/")
 - [x] 声纹注册
 - [x] 盲声纹归属判断
 - [x] 音声分轨
+- [ ] 流式音声分轨
 - [ ] 相似声纹剥离优化
 - [ ] 重叠人声剥离优化
 - [ ] speech、vocal 分离优化
 - [ ] 分轨正确性优化
-- [ ] 外调接口
 - [x] asr
 - [x] 分轨asr
+- [ ] 流式asr
+- [ ] 外调接口
 
 ## 文档
 
