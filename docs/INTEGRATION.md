@@ -32,11 +32,13 @@ GitHub Actions 的 `ci` workflow 在每次 push 和 PR 时运行 `package` job�
 python -m pip install bvr-0.7.0-py3-none-any.whl
 ```
 
-推送 `v*` tag（例如 `v0.7.0`，需与 `pyproject.toml` 的版本一致）时，`release` job 会把 wheel 和 sdist 附到同名 GitHub Release，可以直接用 URL 安装：
+合并到 `main` 后，测试和打包通过时 `release` job 会读取 `pyproject.toml` 的版本号。如果对应的 `v<version>` tag 还不存在，CI 会自动创建该 tag，并把 wheel 和 sdist 附到同名 GitHub Release，可以直接用 URL 安装：
 
 ```bash
 python -m pip install https://github.com/Bines-Life/BVR/releases/download/v0.7.0/bvr-0.7.0-py3-none-any.whl
 ```
+
+发版只需要更新 `pyproject.toml` 的版本并合入 `main`，不需要手动推 tag。相同版本的后续 main 推送会跳过已存在的 tag 和 Release。手动推送 `v*` tag 仍会触发 `release` job 创建或更新对应 Release。
 
 这条路径不向 PyPI 发布包，发行名保持 `bvr`，安装后同样提供 `bvr` 命令。
 
