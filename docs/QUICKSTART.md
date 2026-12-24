@@ -312,9 +312,13 @@ python -m pip install "bvr @ git+https://github.com/Bines-Life/BVR.git@58e2735"
 # 方式二：打包 wheel 后分发（推荐生产环境）
 uv build --wheel                                   # 生成 dist/bvr-0.7.0-py3-none-any.whl
 python -m pip install dist/bvr-0.7.0-py3-none-any.whl
+
+# 方式三：使用 CI 构建的包（不发布 PyPI）
+# 每次 push/PR 在 Actions 的 bvr-dist artifact 下载
+python -m pip install https://github.com/Bines-Life/BVR/releases/download/v0.7.0/bvr-0.7.0-py3-none-any.whl
 ```
 
-wheel 是纯 Python 包，包含 `bvr` 包与命令行入口；`av`、`sherpa-onnx`、`onnxruntime` 等原生依赖由 pip 按平台安装。模型权重不在 wheel 中，需要单独下载或分发。
+CI 在每次 push 和 PR 时构建 sdist 与 wheel 并上传为 `bvr-dist` artifact；推送 `v*` tag 时把 wheel 和 sdist 附到同名 GitHub Release。wheel 是纯 Python 包，包含 `bvr` 包与命令行入口；`av`、`sherpa-onnx`、`onnxruntime` 等原生依赖由 pip 按平台安装。模型权重不在 wheel 中，需要单独下载或分发。
 
 ### 三种接入方式
 

@@ -24,6 +24,22 @@ python -m pip install "bvr @ git+https://github.com/Bines-Life/BVR.git@58e2735"
 python -m pip install "bvr[gui] @ git+https://github.com/Bines-Life/BVR.git@58e2735"
 ```
 
+### 使用 CI 构建的 wheel（不发布 PyPI）
+
+GitHub Actions 的 `ci` workflow 在每次 push 和 PR 时运行 `package` job，构建 sdist 与 wheel 并上传为 artifact `bvr-dist`（保留 30 天）。在 Actions 页面打开对应 run，下载 `bvr-dist.zip`，解压后安装：
+
+```bash
+python -m pip install bvr-0.7.0-py3-none-any.whl
+```
+
+推送 `v*` tag（例如 `v0.7.0`，需与 `pyproject.toml` 的版本一致）时，`release` job 会把 wheel 和 sdist 附到同名 GitHub Release，可以直接用 URL 安装：
+
+```bash
+python -m pip install https://github.com/Bines-Life/BVR/releases/download/v0.7.0/bvr-0.7.0-py3-none-any.whl
+```
+
+这条路径不向 PyPI 发布包，发行名保持 `bvr`，安装后同样提供 `bvr` 命令。
+
 ### 构建 wheel 分发（推荐生产环境）
 
 在打包机执行：
