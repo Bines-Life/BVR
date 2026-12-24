@@ -1,3 +1,5 @@
+"""说话人评测相关的测试：CLI 参数、拒识覆盖率统计、trial 加载与 EER/min-DCF 喵。"""
+
 from __future__ import annotations
 
 import json
@@ -19,6 +21,7 @@ from bvr.types import AnalysisStatus
 
 
 def test_speaker_evaluation_parser_accepts_room_responses() -> None:
+    """验证 `evaluate speaker` 子命令能解析 `--room-responses` 参数。"""
     from bvr.cli import build_parser
 
     args = build_parser().parse_args(
@@ -36,6 +39,7 @@ def test_speaker_evaluation_parser_accepts_room_responses() -> None:
 def test_speaker_evaluation_reports_coverage_when_rejections_allowed(
     tmp_path, monkeypatch, capsys
 ) -> None:
+    """验证允许拒识时，被拒文件不参与打分，但覆盖率会如实写进报告与输出。"""
     trial_file = tmp_path / "trials.txt"
     trial_file.write_text(
         "a.wav b.wav 1\na.wav c.wav 1\na.wav d.wav 0\nc.wav d.wav 0\n",
@@ -48,11 +52,16 @@ def test_speaker_evaluation_reports_coverage_when_rejections_allowed(
         "d.wav": np.array([0.0, 1.0], dtype=np.float32),
     }
 
+    # 用假引擎替换真模型：b.wav 返回低质量拒识，其余文件直接返回预置向量。
     class FakeEngine:
+        """伪造的 `VoiceprintEngine`，按文件名决定返回拒识还是正常 embedding。"""
+
         def __init__(self, config, *, models_dir=None):
+            """只记录配置，模型目录在测试里用不上。"""
             self.config = config
 
         def _analyze_internal(self, source):
+            """b.wav 模拟低质量拒识，其他文件返回 `READY` 状态和对应向量喵。"""
             name = Path(source).name
             if name == "b.wav":
                 return SimpleNamespace(
@@ -85,6 +94,7 @@ def test_speaker_evaluation_reports_coverage_when_rejections_allowed(
         str(output),
     ]
     parser = cli.build_parser()
+    # 不加 `--allow-rejections` 时遇到不可用 trial 音频要直接抛 `EnrollmentError`。
     with pytest.raises(EnrollmentError, match="trial 音频不可用"):
         cli._cmd_evaluate_speaker(parser.parse_args(base_args))
 
@@ -112,6 +122,7 @@ def test_speaker_evaluation_reports_coverage_when_rejections_allowed(
 
 
 def test_trial_loader_and_eer_min_dcf(tmp_path) -> None:
+    """验证 trial 列表解析正确，且可完全分开的分数表给出 EER 与 min-DCF 为 0。"""
     trial_file = tmp_path / "trials.txt"
     trial_file.write_text(
         "a.wav b.wav 1\na.wav c.wav 0\nb.wav c.wav 0\n", encoding="utf-8-sig"
@@ -130,6 +141,7 @@ def test_trial_loader_and_eer_min_dcf(tmp_path) -> None:
 
 
 def test_trial_loader_accepts_label_first_case_format(tmp_path) -> None:
+    """验证标签写在前面的 trial 格式也能被正确解析。"""
     trial_file = tmp_path / "case.txt"
     trial_file.write_text(
         "1 enroll.wav test.wav\n0 enroll.wav other.wav\n", encoding="utf-8"

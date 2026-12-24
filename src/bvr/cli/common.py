@@ -1,4 +1,4 @@
-"""Shared CLI serialization, configuration, and runtime helpers."""
+"""CLI 共用的小工具：JSON 序列化、配置组装、引擎构造与运行时选项喵。"""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from ..engine import VoiceprintEngine
 
 
 def _json_default(value: Any) -> Any:
+    """给 `json.dumps` 兜底的转换器，把 Enum/dataclass/Path/numpy 转成可序列化类型喵。"""
     if isinstance(value, Enum):
         return value.value
+    # `is_dataclass` 对类本身也返回 True，所以要排除掉 type。
     if is_dataclass(value) and not isinstance(value, type):
         return asdict(value)
     if isinstance(value, Path):
@@ -30,6 +32,7 @@ def _json_default(value: Any) -> Any:
 
 
 def _emit(value: Any, *, json_mode: bool) -> None:
+    """把结果输出到 stdout；`json_mode` 或非字符串时按 JSON 打印喵。"""
     if json_mode:
         print(json.dumps(value, ensure_ascii=False, indent=2, default=_json_default))
     elif isinstance(value, str):
@@ -39,6 +42,7 @@ def _emit(value: Any, *, json_mode: bool) -> None:
 
 
 def _make_config(args: argparse.Namespace) -> EngineConfig:
+    """从 argparse 命名空间拼出 `EngineConfig`，缺省字段回退到默认配置喵。"""
     defaults = EngineConfig()
     threshold = getattr(args, "threshold", None)
     top_k = getattr(args, "top_k", None)
@@ -53,15 +57,18 @@ def _make_config(args: argparse.Namespace) -> EngineConfig:
         "auto_download": not getattr(args, "offline", False),
         "legacy_raw_context": getattr(args, "legacy_raw_context", False),
         "embedding_model": getattr(args, "embedding_model", "eres2net_base"),
+        # 未显式传 `top_k`/`threads` 时沿用默认配置，别把 0 当成有效值。
         "top_k": defaults.top_k if not top_k else int(top_k),
         "num_threads": defaults.num_threads if not threads else int(threads),
     }
+    # 只有命令行真的给了 `--threshold` 才覆盖，否则保留模型默认阈值。
     if threshold is not None:
         options["match_threshold"] = float(threshold)
     return EngineConfig(**options)
 
 
 def _engine(args: argparse.Namespace) -> VoiceprintEngine:
+    """按命令行参数构建声纹引擎，声纹库路径优先取 `--gallery`，其次 `--db` 喵。"""
     gallery = getattr(args, "gallery", None) or getattr(args, "db", None)
     return VoiceprintEngine(
         _make_config(args),
@@ -71,6 +78,7 @@ def _engine(args: argparse.Namespace) -> VoiceprintEngine:
 
 
 def _add_context_options(parser: argparse.ArgumentParser) -> None:
+    """给子命令挂上上下文嵌入相关的两个开关喵。"""
     parser.add_argument(
         "--no-full-context-embedding",
         action="store_true",
@@ -84,6 +92,7 @@ def _add_context_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
+    """给声纹类子命令统一挂上模型、降噪、线程等运行时选项喵。"""
     parser.add_argument("--gallery", metavar="DB", help="声纹库 SQLite 路径")
     parser.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
     parser.add_argument(
@@ -112,8 +121,10 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _write_json(path: str | None, payload: dict) -> None:
+    """把 payload 写成 UTF-8 JSON 文件；`path` 为空时直接跳过喵。"""
     if path:
         target = Path(path).expanduser()
+        # 输出目录不存在就顺手建好，别让主人再去手动 mkdir。
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default)

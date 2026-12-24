@@ -1,4 +1,4 @@
-"""Independent reader groups spanning echo, two to six simultaneous voices, and handoffs."""
+"""互相独立的读者组：覆盖回声、2~6 人同时说话以及中途换人，专门测未知人数喵。"""
 
 import argparse
 import hashlib
@@ -10,8 +10,7 @@ import soundfile as sf
 from scored_dialogue import score_mixtures
 from stereo_sources import fetch_files
 
-# Two disjoint groups of actual readers. The calibration cases in
-# fifth_speaker_trials.py use neither these readers nor these sentences.
+# 两组互不相交的真实读者；fifth_speaker_trials.py 的校准用例既不用这些读者也不用这些句子喵。
 GROUPS = {
     "a": (
         "1089-134686-0000",
@@ -33,6 +32,10 @@ GROUPS = {
 
 
 def cases(root: Path, fetch: bool = False):
+    """校验并读取两组读者素材，生成单回声、2~6 人同时、短插话、换人和长时等用例喵。
+
+    每个用例产出 (用例名, 混音, 参考轨列表) 供打分函数消费喵。
+    """
     specs = {
         key: v
         for f in Path(__file__).parent.glob("librimix*source*.json")
@@ -53,13 +56,16 @@ def cases(root: Path, fetch: bool = False):
                 raise ValueError(
                     f"Expected at least nine seconds of mono 16 kHz speech: {name}"
                 )
+            # 每条素材至少 9 秒、16 kHz 单声道，截前 9 秒并按序递减增益做 RMS 归一化喵。
             audio = audio[: 9 * rate]
             raw.append(audio * ((0.07 - 0.005 * k) / np.sqrt(np.mean(audio**2))))
+        # 下面的场景用 4 秒窗口；brief/switch 是 20 ms 的渐变窗，模拟短插话和中途换人喵。
         short = [v[: 4 * rate] for v in raw]
         t = np.arange(4 * rate) / rate
         brief = np.clip((0.55 - abs(t - 2)) / 0.02, 0, 1).astype("float32")
         switch = np.clip((t - 2) / 0.02, 0, 1).astype("float32")
         delay = round(0.055 * rate)
+        # 回声 = 原声加 55 ms 后延迟的 0.45 倍拷贝喵。
         echo = short[0] + 0.45 * np.pad(short[0], (delay, 0))[: len(t)]
         for label, refs in [
             ("single-echo", [echo]),

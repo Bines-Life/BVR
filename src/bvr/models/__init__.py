@@ -1,4 +1,8 @@
-"""Pinned model manifest, local verification, and safe downloads."""
+"""锁定版本的模型清单、本地校验与安全下载喵。
+
+这里把 manifest、storage、sync 三块的入口统一重导出，外面直接 `from bvr.models import ...` 就行，
+杂鱼别绕过校验自己摆弄缓存目录哦～
+"""
 
 from .manifest import (
     AUDIO_TAGGER_ARCHIVE,

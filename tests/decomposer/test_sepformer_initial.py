@@ -1,3 +1,5 @@
+"""SepFormer 初始分离阶段的回归测试：活动流保留、延迟回声合并、说话人身份与残差喵。"""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ from bvr.decomposer.types import _SpeechCandidate
 
 
 def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
+    """前端只保留真正有活动的盲分离声道，静默声道要丢掉。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(
         max_speakers=8,
@@ -22,6 +25,7 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
     engine._gallery_warning = ""
     engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
 
+    # 两条真实声道分段占据时间轴，第三条是全程高频摆动的假声道，没有语音段
     first = np.zeros(1600, dtype=np.float32)
     first[:400] = 1.0
     first[400:800] = -1.0
@@ -36,6 +40,7 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
     )
 
     def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        """用与两条声道的点积当 embedding，全零时退化成固定向量防止归一化爆炸。"""
         embedding = np.array(
             [np.dot(audio, first), np.dot(audio, second)], dtype=np.float32
         )
@@ -51,6 +56,7 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
 
     engine._analyze_candidate = analyze
 
+    # 两条声道相加正好等于 mixture，残差理论上应为 0
     residual, candidates, _, covered, fallbacks, echo_collapse = (
         engine._separate_initial_speakers(
             mixture,
@@ -70,6 +76,7 @@ def test_sepformer_frontend_keeps_only_active_blind_streams() -> None:
 
 
 def test_sepformer_merges_delayed_echo_masks_when_count_is_unknown() -> None:
+    """人数未知时，带延迟的回声掩码应被合并掉而不是当成第二个说话人。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(
         max_speakers=8,
@@ -81,6 +88,7 @@ def test_sepformer_merges_delayed_echo_masks_when_count_is_unknown() -> None:
     engine._gallery_warning = ""
     engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
 
+    # echo 是 direct 延后 1600 采样、幅度 0.6 倍的副本，用来模拟延迟回声掩码
     direct = np.sin(np.linspace(0.0, 113.0, 16000)).astype(np.float32)
     delay = 1600
     echo = np.zeros_like(direct)
@@ -92,6 +100,7 @@ def test_sepformer_merges_delayed_echo_masks_when_count_is_unknown() -> None:
     )
 
     def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        """两条声道给出同一个 embedding，逼流程靠回声相关性来判断合并。"""
         return _SpeechCandidate(
             audio=np.asarray(audio, dtype=np.float32),
             clips=((0.0, 1.0, 0.9),),
@@ -116,6 +125,7 @@ def test_sepformer_merges_delayed_echo_masks_when_count_is_unknown() -> None:
 
 
 def test_sepformer_keeps_similar_speakers_without_delayed_echo() -> None:
+    """音色相似但没有延迟回声证据的两个说话人不能被误合并。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(
         max_speakers=8,
@@ -126,6 +136,7 @@ def test_sepformer_keeps_similar_speakers_without_delayed_echo() -> None:
     engine._gallery = None
     engine._gallery_warning = ""
     engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
+    # 两个正交方波，能量和相关性都相近，靠互相关无法区分
     first = np.tile(np.array([1.0, 1.0, -1.0, -1.0], dtype=np.float32), 400)
     second = np.tile(np.array([1.0, -1.0, 1.0, -1.0], dtype=np.float32), 400)
     mixture = first + second
@@ -135,6 +146,7 @@ def test_sepformer_keeps_similar_speakers_without_delayed_echo() -> None:
     )
 
     def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        """第二个声道给一个与第一个余弦距离很小的 embedding，模拟相似音色。"""
         embedding = (
             np.array([1.0, 0.0], dtype=np.float32)
             if float(np.dot(audio, first)) >= float(np.dot(audio, second))
@@ -165,6 +177,7 @@ def test_sepformer_keeps_similar_speakers_without_delayed_echo() -> None:
 def test_sepformer_does_not_expand_single_speaker_estimate_without_strong_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """估计只有 1 个说话人时，没有强证据就不许扩成多个。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(
         max_speakers=8,
@@ -175,6 +188,7 @@ def test_sepformer_does_not_expand_single_speaker_estimate_without_strong_eviden
     engine._gallery = None
     engine._gallery_warning = ""
     engine._gate_candidate_regions = lambda candidate, target, rivals: candidate
+    # 固定随机种子生成三条噪声 stem，并把延迟互相关打成 0，断掉扩人依据
     rng = np.random.default_rng(20261217)
     stems = tuple(rng.normal(size=16000).astype(np.float32) for _ in range(3))
     mixture = stems[0] + stems[1] + stems[2]
@@ -189,6 +203,7 @@ def test_sepformer_does_not_expand_single_speaker_estimate_without_strong_eviden
     )
 
     def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        """所有声道都伪装成同一个说话人，验证人数仍受 estimated_target 约束。"""
         return _SpeechCandidate(
             audio=np.asarray(audio, dtype=np.float32),
             clips=((0.0, 1.0, 0.9),),
@@ -213,10 +228,12 @@ def test_sepformer_does_not_expand_single_speaker_estimate_without_strong_eviden
 
 @pytest.mark.parametrize("same_voice,expected_count", [(False, 2), (True, 1)])
 def test_quieter_mask_requires_repeated_distinct_voice(same_voice, expected_count):
+    """更安静的掩码只有在反复确认是不同音色时才保留，同音色直接当回声。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig()
     engine._engine_config = EngineConfig()
     rate = engine.sample_rate = 16000
+    # 220Hz 主音与 0.42 倍幅度的 440Hz 弱音，靠频谱峰值区分
     time = np.arange(3 * rate) / rate
     first = np.sin(2 * np.pi * 220 * time).astype(np.float32)
     second = (0.42 * np.sin(2 * np.pi * 440 * time)).astype(np.float32)
@@ -225,8 +242,9 @@ def test_quieter_mask_requires_repeated_distinct_voice(same_voice, expected_coun
     )
 
     def embed(samples, sample_rate):
+        """按 FFT 峰值频率给 embedding：同音色模式或低频全归到同一说话人。"""
         peak_hz = np.argmax(np.abs(np.fft.rfft(samples))) * sample_rate / len(samples)
-        # Both voices pass the ordinary same-speaker cutoff against one another.
+        # 两个音色默认都能通过普通同说话人阈值，只能靠回调证据区分喵。
         return (
             np.array([1.0, 0.0])
             if same_voice or peak_hz < 300
@@ -248,6 +266,7 @@ def test_quieter_mask_requires_repeated_distinct_voice(same_voice, expected_coun
 
 
 def test_unconfirmed_residual_is_searched_but_kept_in_background():
+    """未被确认的残差可以被搜一遍，但不能进入候选集，只能留在后台。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig()
     engine._engine_config = EngineConfig()
@@ -270,7 +289,7 @@ def test_unconfirmed_residual_is_searched_but_kept_in_background():
     engine._analyze_candidate = lambda *_: candidate
     engine._has_unresolved_speech = lambda _: True
     engine._align_blind_candidate = lambda *_: (candidate, 0, True)
-    # One second of total speech cannot supply two disjoint 0.8 s views.
+    # 1 秒语音总共只有 1 秒，凑不出两段互不重叠的 0.8 秒切分，只能搜索空占位喵。
     searched = []
     engine._segmenter = SimpleNamespace(
         segments=lambda samples, _: searched.append(samples) or []
@@ -282,6 +301,7 @@ def test_unconfirmed_residual_is_searched_but_kept_in_background():
 
 
 def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
+    """开启 continuous_sepformer_stems 后，stem 必须原样保留，不能过 VAD 掩码。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(continuous_sepformer_stems=True)
     engine.sample_rate = 16000
@@ -290,6 +310,7 @@ def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
     engine._embedder = SimpleNamespace(
         embed=lambda samples, rate: np.array([1.0, 0.0], dtype=np.float32)
     )
+    # 只要 segmenter 被调用就抛错，用生成器 throw 把这个保证写死
     engine._segmenter = SimpleNamespace(
         segments=lambda *args: (_ for _ in ()).throw(
             AssertionError("continuous stems must not be VAD masked")
@@ -305,9 +326,11 @@ def test_continuous_sepformer_stem_is_not_vad_masked() -> None:
 
 
 def test_sepformer_residual_pass_keeps_only_novel_speakers() -> None:
+    """SepFormer 残差复跑只保留新说话人，已知说话人不能重复入列。"""
     engine = object.__new__(Decomposer)
     engine.config = DecompositionConfig(max_speakers=4)
     engine.sample_rate = 16000
+    # residual 里已知说话人 180Hz 与新说话人 310Hz 混在一起
     t = np.arange(1600, dtype=np.float32) / 16000.0
     known = np.sin(2 * np.pi * 180.0 * t).astype(np.float32)
     novel = np.sin(2 * np.pi * 310.0 * t).astype(np.float32)
@@ -318,6 +341,7 @@ def test_sepformer_residual_pass_keeps_only_novel_speakers() -> None:
     )
 
     def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        """用与两个参考音的点积当 embedding，全零时兜底成第一个说话人。"""
         embedding = np.array(
             [np.dot(audio, known), np.dot(audio, novel)], dtype=np.float32
         )
@@ -340,6 +364,7 @@ def test_sepformer_residual_pass_keeps_only_novel_speakers() -> None:
         origins=("sepformer:sepformer_3mix",),
         cluster_id=0,
     )
+    # 已有一个 cluster_id=0 的已知候选和对应的原型向量
     candidates = [existing]
     prototypes = {0: existing.embedding}
 

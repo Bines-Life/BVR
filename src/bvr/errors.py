@@ -1,45 +1,48 @@
-"""Public exception hierarchy for BVR."""
+"""BVR 的公开异常层级，全部继承自 ``Exception``喵。
+
+调用方可以按基类捕获一大类错误，也可以细到某个具体子类；别在本模块外
+乱加新的异常类型啦，统一挂在这棵树上不好吗。"""
 
 
 class BvrError(Exception):
-    """Base class for expected BVR failures."""
+    """BVR 所有预期内失败的基类，用来和真正的程序 bug 区分开喵。"""
 
 
 class AudioLoadError(BvrError):
-    """The input could not be decoded as audio."""
+    """输入无法被解码成音频时抛出喵。"""
 
 
 class ModelError(BvrError):
-    """A required local model is missing, invalid, or unusable."""
+    """本地模型缺失、损坏或不可用时抛出喵。"""
 
 
 class ModelChecksumError(ModelError):
-    """A downloaded model does not match the pinned SHA-256."""
+    """下载的模型 SHA-256 与锁定的摘要不一致时抛出喵。"""
 
 
 class ModelUnavailableError(ModelError):
-    """A model is absent and automatic download is disabled."""
+    """模型不存在且自动下载被关闭时抛出喵。"""
 
 
 class GalleryError(BvrError):
-    """Base class for voiceprint gallery failures."""
+    """声纹库相关失败的基类喵。"""
 
 
 class ModelMismatchError(GalleryError):
-    """The gallery and current embedding model are incompatible."""
+    """声纹库与当前 embedding 模型不兼容时抛出喵。"""
 
 
 class ProfileExistsError(GalleryError):
-    """A profile already exists and replacement was not requested."""
+    """档案已存在且未要求替换时抛出喵。"""
 
 
 class ProfileNotFoundError(GalleryError):
-    """The requested speaker profile does not exist."""
+    """请求的说话人档案不存在时抛出喵。"""
 
 
 class CalibrationError(BvrError):
-    """Calibration input is malformed or cannot produce a threshold."""
+    """校准输入格式不对，或算不出可用阈值时抛出喵。"""
 
 
 class EnrollmentError(BvrError):
-    """Enrollment audio is insufficient, inconsistent, or otherwise unusable."""
+    """注册音频不足、前后不一致或无法使用时抛出喵。"""

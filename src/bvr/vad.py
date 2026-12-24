@@ -1,4 +1,4 @@
-"""Silero ONNX speech activity detection with deterministic segmentation."""
+"""基于 Silero ONNX 的语音活动检测，输出确定性的分段结果喵。"""
 
 from __future__ import annotations
 
@@ -15,15 +15,21 @@ from .errors import ModelError
 
 @dataclass(frozen=True)
 class SpeechSegment:
+    """一段语音在采样点上的起止位置喵。"""
+
     start_sample: int
     end_sample: int
 
     def seconds(self, sample_rate: int) -> tuple[float, float]:
+        """换算成 ``(起始秒, 结束秒)``喵。"""
         return self.start_sample / sample_rate, self.end_sample / sample_rate
 
 
 class SileroSegmenter:
+    """封装 Silero VAD 检测器，把音频切成语音段喵。"""
+
     def __init__(self, model_path: Path | str, config: EngineConfig):
+        """加载 VAD 模型并按配置校验，持有一把可重入锁保护检测器状态喵。"""
         self.model_path = Path(model_path)
         if not self.model_path.is_file():
             raise ModelError(f"Silero VAD 模型不存在：{self.model_path}")
@@ -34,6 +40,7 @@ class SileroSegmenter:
             min_silence_duration=config.min_silence_ms / 1000.0,
             min_speech_duration=config.min_speech_ms / 1000.0,
             max_speech_duration=config.max_speech_seconds,
+            # Silero 固定按 512 采样点一帧喂入（16 kHz 下约 32 ms），别改喵。
             window_size=512,
         )
         self._vad_config = sherpa_onnx.VadModelConfig(
@@ -49,7 +56,11 @@ class SileroSegmenter:
         self._lock = threading.RLock()
 
     def new_detector(self) -> sherpa_onnx.VoiceActivityDetector:
-        """Create independent streaming VAD state with the same model settings."""
+        """用同一套模型设置新建独立的流式 VAD 状态机喵。
+
+        ``buffer_size_in_seconds`` 至少给 30 秒，同时要容得下约 4 倍最大语音段，
+        不然长段语音还没输出就被挤掉了。
+        """
         return sherpa_onnx.VoiceActivityDetector(
             self._vad_config,
             buffer_size_in_seconds=max(30, int(self.config.max_speech_seconds * 4)),
@@ -58,6 +69,11 @@ class SileroSegmenter:
     def segments(
         self, samples: np.ndarray, sample_rate: int | None = None
     ) -> list[SpeechSegment]:
+        """对一维单声道音频跑 VAD，返回按出现顺序排列的语音段喵。
+
+        采样率不符或输入不是一维时抛 ``ValueError``；空音频返回空列表。
+        每次调用前会 ``reset`` 检测器，所以多次调用之间互不影响。
+        """
         rate = sample_rate or self.config.sample_rate
         if rate != self.config.sample_rate:
             raise ValueError(f"VAD 需要 {self.config.sample_rate} Hz，收到 {rate} Hz")
@@ -66,6 +82,7 @@ class SileroSegmenter:
             raise ValueError("VAD 输入必须是一维单声道数组")
         if len(audio) == 0:
             return []
+        # 与模型配置里的 512 点窗长保持一致，尾部不足一帧要补零。
         window = 512
         with self._lock:
             self._vad.reset()
@@ -74,11 +91,13 @@ class SileroSegmenter:
                 if len(chunk) < window:
                     chunk = np.pad(chunk, (0, window - len(chunk)))
                 self._vad.accept_waveform(chunk.tolist())
+            # flush 把缓冲里剩余的语音判定结果冲出来，别漏掉末尾。
             self._vad.flush()
             result: list[SpeechSegment] = []
             while not self._vad.empty():
                 segment = self._vad.front
                 start = int(segment.start)
+                # segment.end 可能包含补零部分，用样本数重算并夹回真实音频长度。
                 end = start + len(segment.samples)
                 end = min(end, len(audio))
                 if end > start:

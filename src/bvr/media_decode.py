@@ -1,4 +1,4 @@
-"""Cross-platform media-container decoding through PyAV's bundled FFmpeg."""
+"""借助 PyAV 自带 FFmpeg 做跨平台媒体容器解码喵。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,11 @@ from .errors import AudioLoadError
 
 
 def _append_audio_frames(frames: list[Any], chunks: list[np.ndarray]) -> None:
+    """把 PyAV 输出帧转成 ``(samples, channels)`` 的 float32 数组追加进列表喵。
+
+    PyAV 的 ``to_ndarray`` 给的是 ``(channels, samples)``，所以要转置；空帧或
+    形状异常的帧直接跳过。
+    """
     for frame in frames:
         array = frame.to_ndarray()
         if array.ndim == 1:
@@ -22,21 +27,21 @@ def _append_audio_frames(frames: list[Any], chunks: list[np.ndarray]) -> None:
 
 
 def _is_default_stream(stream: Any, av_module: Any) -> bool:
-    # Disposition is an IntFlag; the named member is always visible on instances.
+    """判断音频流是否带 FFmpeg 的 default disposition 标记喵。"""
+    # Disposition 是 IntFlag，具名成员在任何实例上都可见，所以直接按位与判断。
     return bool(int(stream.disposition) & int(av_module.stream.Disposition.default))
 
 
 def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
-    """Decode the default audio stream to contiguous float32 PCM.
+    """把默认音频流解码成连续的 float32 PCM。
 
-    The returned array has shape ``(samples, channels)`` and keeps the source
-    sample rate and channel layout. Video streams are ignored. PyAV bundles
-    FFmpeg libraries for every supported operating system, so the same media
-    formats decode on macOS, Linux, and Windows without external executables.
+    返回数组形状为 ``(samples, channels)``，保留源采样率与声道布局，视频流
+    直接忽略。PyAV 为各支持的操作系统都打包了 FFmpeg 库，所以 macOS、Linux、
+    Windows 上不用外部可执行文件就能解同样的格式喵。
     """
     try:
         import av
-    except (ImportError, OSError) as exc:  # pragma: no cover - package dependency
+    except (ImportError, OSError) as exc:  # pragma: no cover - 包依赖，正常安装不会触发
         raise AudioLoadError("缺少媒体解码依赖 PyAV，请重新安装 BVR") from exc
 
     opened: str | BytesIO
@@ -52,6 +57,7 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
             audio_streams = list(container.streams.audio)
             if not audio_streams:
                 raise AudioLoadError("媒体不包含音频流")
+            # 优先选带 default 标记的音轨，没有就退回第一条。
             stream = next(
                 (item for item in audio_streams if _is_default_stream(item, av)),
                 audio_streams[0],
@@ -64,12 +70,14 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
                 if frame.samples <= 0:
                     continue
                 if target_layout is None:
+                    # 以第一帧的采样率和声道布局为准，后续统一重采样到这个格式。
                     target_rate = int(frame.sample_rate or 0)
                     if target_rate <= 0:
                         raise AudioLoadError("音轨缺少有效采样率")
                     target_layout = frame.layout
                     if int(target_layout.nb_channels) <= 0:
                         raise AudioLoadError("音轨缺少有效声道布局")
+                # 帧格式/布局/采样率中途变了就得重建 resampler，先把旧缓冲冲干净。
                 signature = (
                     str(frame.format.name),
                     str(frame.layout.name),
@@ -85,6 +93,7 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
                     )
                     input_signature = signature
                 _append_audio_frames(resampler.resample(frame), chunks)
+            # 传入 None 表示 flush，把重采样器里残余的样本吐出来。
             if resampler is not None:
                 _append_audio_frames(resampler.resample(None), chunks)
     except AudioLoadError:

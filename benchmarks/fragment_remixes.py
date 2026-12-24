@@ -1,4 +1,4 @@
-"""Distinguish one fragmented reader from another reader joining or taking over a turn."""
+"""区分“同一个人说话断断续续”和“换了个人插话或抢话”，这俩可别混为一谈喵。"""
 
 from __future__ import annotations
 
@@ -11,11 +11,13 @@ from scored_dialogue import score_mixtures
 
 
 def cases(sources: Path, fetch: bool = False):
+    """以 2mix-57 为底，造出更轻、延后、断句返回、第三人接管/插话、三四人同时在等场景喵。"""
     rows = {name: refs for name, _, refs in recipes(sources, fetch, batch="56-60")}
     a, b = rows["2mix-57"]  # 5142, 1995
 
-    # Two different readers (4992, 8555), neither in the original mix.
+    # 两个全新的读者（4992、8555），都不在原混音里；截齐长度并按 a 的能量归一化喵。
     def match(y):
+        """把 y 截到 a 的长度、尾部补零，再按 a 的能量做整体缩放喵。"""
         n = min(len(a), len(y))
         out = np.zeros_like(a)
         out[:n] = y[:n]
@@ -24,8 +26,9 @@ def cases(sources: Path, fetch: bool = False):
     c, d = map(match, rows["2mix-59"])
     rate = 16000
     t = np.arange(len(a)) / rate
-    # Fade only the cut edges, keeping clean source references for scoring.
+    # 只在切点边缘加 20 ms 淡入，参考轨保持干净原样给打分用喵。
     gate = np.clip((t - t[-1] / 2) / 0.02, 0, 1).astype("float32")
+    # brief 是 1.1~2.0 秒之间的短插话窗，两侧各 20 ms 渐变喵。
     brief = (np.clip((t - 1.1) / 0.02, 0, 1) * np.clip((2.0 - t) / 0.02, 0, 1)).astype(
         "float32"
     )
@@ -46,14 +49,16 @@ def cases(sources: Path, fetch: bool = False):
 
 
 def triplet_cases(sources: Path, fetch: bool = False):
+    """三人碎片对话为底，再加第四人的完整、短句、接管和轻声版本喵。"""
     rows = {name: refs for name, _, refs in recipes(sources, fetch, batch="36-45")}
     a, b, c = rows["3mix-41"]  # 6930, 7729, 7127
-    raw = rows["3mix-42"][0]  # 4992, not one of the above.
+    raw = rows["3mix-42"][0]  # 4992，不在这三人之中
     extra = np.zeros_like(a)
     n = min(len(extra), len(raw))
     extra[:n] = raw[:n]
     extra *= np.linalg.norm(a) / np.linalg.norm(extra)
     t = np.arange(len(a)) / 16000
+    # change 在后半段从 0 升到 1，用来模拟第四人接管；word 是 1.2~2.2 秒的短词喵。
     change = np.clip((t - t[-1] / 2) / 0.02, 0, 1).astype("float32")
     word = (np.clip((t - 1.2) / 0.02, 0, 1) * np.clip((2.2 - t) / 0.02, 0, 1)).astype(
         "float32"

@@ -1,4 +1,4 @@
-"""Music-first decomposition, turn grouping, overlap detection, and fallback."""
+"""Music-first 分解路线：先把人声和伴奏分开，再做 turn 分组与 overlap 检测喵。"""
 
 from __future__ import annotations
 
@@ -51,22 +51,22 @@ from .types import (
 
 
 class MusicFirstMixin(_DecomposerContext):
-    """Music-first decomposition, turn grouping, overlap detection, and fallback."""
+    """Music-first 分解路线的 mixin，负责把整段 mixture 拆成 speech candidate 和残差喵。"""
 
     def _extract_music_first_speech_tracks(
         self, mixture_scaled: np.ndarray
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]] | None:
-        """Separate vocals from accompaniment before speech diarization.
+        """在 speech diarization 之前先把 vocals 从伴奏里分出来喵。
 
-        Spleeter is used only when the full mixture contains sustained music
-        evidence and the two fitted stems reconstruct that mixture accurately.
-        Speech-only recordings therefore stay on the established SepFormer /
-        VoxLock route.
+        只有当整段 mixture 里存在持续的 music 证据、并且拟合出的两条 stem
+        能准确重建原 mixture 时才会用 Spleeter。纯语音录音就老老实实走原来的
+        SepFormer 与 VoxLock 路线，才不是本喵偷懒呢。
         """
         cfg = self.config
         music = getattr(self, "_music", None)
         semantic = getattr(self, "_semantic", None)
         embedder = getattr(self, "_embedder", None)
+        # 缺少分离模型、没开相关开关或者输入为空，直接放弃这条路喵。
         if (
             music is None
             or semantic is None
@@ -87,18 +87,21 @@ class MusicFirstMixin(_DecomposerContext):
         mixture_frames = tuple(analyzer.frames(mixture_scaled, sample_rate))
         strong_music_seconds = 0.0
         strong_music_scores: list[float] = []
+        # 逐帧取 music 和 singing 里较大的那个，达到 0.50 才算强音乐帧喵。
         for frame in mixture_frames:
             scores = dict(frame.scores)
             evidence = max(scores.get("music", 0.0), scores.get("singing", 0.0))
             if evidence >= 0.50:
                 strong_music_seconds += frame.end - frame.start
                 strong_music_scores.append(evidence)
+        # 强音乐时长的门槛取绝对值与整段时长占比里较大的那个，哼。
         required_music_seconds = max(
             _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_SECONDS,
             duration * _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_RATIO,
         )
         if strong_music_seconds < required_music_seconds:
             return None
+        # 分离失败或者模型报错就当没事发生，乖乖回退到常规路线，别在这里炸掉。
         try:
             raw_vocals, raw_accompaniment = music.separate(mixture_scaled, sample_rate)
         except (ModelError, OSError, RuntimeError, ValueError):
@@ -107,8 +110,10 @@ class MusicFirstMixin(_DecomposerContext):
         if fitted is None:
             return None
         vocals_scaled, accompaniment_scaled, reconstruction_error = fitted
+        # 重建误差超标说明两条 stem 解释不了原 mixture，宁可不用喵。
         if reconstruction_error > _MUSIC_FIRST_MAX_RECONSTRUCTION_ERROR:
             return None
+        # 先粗检人声活动，再补回孤立轻声短句，最后看总时长够不够继续。
         activity = _detect_vocal_activity(
             vocals_scaled, accompaniment_scaled, sample_rate
         )
@@ -124,6 +129,7 @@ class MusicFirstMixin(_DecomposerContext):
             cfg.min_speaker_track_seconds,
         ):
             return None
+        # 按语义分数把活动段分成 speech、vocal_music、other 三类；阈值故意抬高一点防误判喵。
         classified = _classify_vocal_regions(
             activity,
             mixture_frames,
@@ -136,14 +142,14 @@ class MusicFirstMixin(_DecomposerContext):
             padding=cfg.diarization_boundary_padding_seconds,
             duration=duration,
         )
-        # Activity detection already includes conservative frame guards. Do
-        # not re-introduce the full silence/music guard as speech clip time;
-        # that made short turns start in the accompaniment before the voice.
+        # 活动检测本身已经带了保守的帧级保护，这里别再把整段静音/音乐保护算进 speech clip；
+        # 不然短 turn 会从伴奏里就开始，人声还没出来呢，杂鱼。
         speech_regions = [
             (region, region.start, region.end)
             for region in merged_regions
             if region.kind == "speech"
         ]
+        # 长 speech 区间里可能藏着换人，交给相似度切分试着把两个说话人拆开喵。
         if speech_regions:
             speech_regions = _split_music_first_speech_regions(
                 speech_regions,
@@ -167,12 +173,14 @@ class MusicFirstMixin(_DecomposerContext):
         vocal_music_intervals = tuple(
             (start, end) for _, start, end in vocal_music_regions
         )
+        # vocal_music 段直接从 vocals stem 里 fade 出来，不走 diarizer 喵。
         vocal_music_audio = _fade_regions(
             vocals_scaled,
             sample_rate,
             vocal_music_intervals,
             fade_ms=cfg.fade_ms,
         )
+        # 音乐区间从 mixture 各帧重新收集：music 或 singing 达到阈值才算，合并间隔放宽到 1 秒以上。
         music_intervals = tuple(
             merge_intervals(
                 [
@@ -188,8 +196,10 @@ class MusicFirstMixin(_DecomposerContext):
                 min_duration_seconds=cfg.min_event_track_seconds,
             )
         )
+        # 一个音乐区间都没凑出来时，就拿 vocal_music 区间兜底，总比空着强。
         if not music_intervals:
             music_intervals = vocal_music_intervals
+        # 按片段时长加权算 vocal_music 的平均置信度，没有片段就记 0。
         vocal_music_confidence = (
             sum(
                 region.confidence * (end - start)
@@ -205,6 +215,7 @@ class MusicFirstMixin(_DecomposerContext):
         unclassified_intervals = tuple(
             (start, end) for _, start, end in unclassified_regions
         )
+        # 未分类的人声活动只记一条 warning，让下游知道有东西没归位，但不抛错喵。
         warnings: list[str] = []
         unclassified_seconds = sum(end - start for start, end in unclassified_intervals)
         if unclassified_seconds > 0.0:
@@ -212,6 +223,7 @@ class MusicFirstMixin(_DecomposerContext):
                 f"unclassified_vocal_activity_seconds={unclassified_seconds:.3f}"
             )
 
+        # 只把人声 stem 里属于 speech 的区间 fade 出来，后面送给 diarizer 或分组器。
         speech_vocal_scaled = _fade_regions(
             vocals_scaled,
             sample_rate,
@@ -223,8 +235,10 @@ class MusicFirstMixin(_DecomposerContext):
         overlap_residual_ratio: float | None = None
         unresolved_overlap = False
         conservative_embedding_fallbacks = 0
+        # diarizer 是可选的，没有它就只能靠后面的 turn 分组，别硬来。
         diarizer = getattr(self, "_diarizer", None)
         overlap_detected = False
+        # 有 diarizer 也有 speech 区间时才跑重叠检测，process 抛异常就当作没检测到喵。
         if diarizer is not None and speech_regions:
             try:
                 overlap_result = diarizer.process(
@@ -235,6 +249,7 @@ class MusicFirstMixin(_DecomposerContext):
                     ),
                     sample_rate,
                 )
+                # 优先看 raw_segments，缺了再退回 segments。
                 raw_segments = (
                     overlap_result.raw_segments
                     if overlap_result.raw_segments
@@ -246,6 +261,7 @@ class MusicFirstMixin(_DecomposerContext):
                 )
             except (BvrError, OSError, RuntimeError, ValueError):
                 overlap_detected = False
+        # 检测到两个说话人重叠：先走常规 overlap separation，成功就给 candidate 补上来源标记喵。
         if overlap_detected:
             conventional = self._extract_conventional_speech_tracks(speech_vocal_scaled)
             conventional_candidates, _, conventional_warnings = conventional
@@ -263,12 +279,14 @@ class MusicFirstMixin(_DecomposerContext):
                 ]
                 warnings.extend(conventional_warnings)
                 route = "overlap_separation"
+                # 把所有 candidate 的音频加起来，和 speech_vocal_scaled 比残差比例。
                 extracted_speech = np.zeros_like(speech_vocal_scaled)
                 for candidate in candidates:
                     extracted_speech += candidate.audio
                 overlap_residual_ratio = _signal_residual_ratio(
                     speech_vocal_scaled, extracted_speech
                 )
+                # 残差太大说明还有语音漏在背景里，标记未解决并记 warning。
                 if overlap_residual_ratio > _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO:
                     unresolved_overlap = True
                     warnings.append("possible_unresolved_speech_in_background")
@@ -276,6 +294,7 @@ class MusicFirstMixin(_DecomposerContext):
                 unresolved_overlap = True
                 warnings.append("possible_unresolved_overlap")
 
+        # overlap 没走通或者压根没检测到重叠，就回到 turn 分组这条路喵。
         if not candidates:
             candidates, turn_warnings, conservative_embedding_fallbacks = (
                 _group_music_first_turns(
@@ -292,6 +311,7 @@ class MusicFirstMixin(_DecomposerContext):
             if getattr(self, "_gallery", None) is not None:
                 warnings.extend(self._assign_known_identities(candidates))
             candidates.sort(key=lambda item: item.start)
+        # 开了 gallery 引导且盲分离器可用时，试着用 gallery 配对恢复短轨；出异常只记 warning。
         if (
             cfg.gallery_guided
             and candidates
@@ -317,6 +337,7 @@ class MusicFirstMixin(_DecomposerContext):
             ) as exc:
                 pair = None
                 warnings.append(f"gallery_guidance_unavailable:{exc}")
+            # gallery 配对成功：补来源、换 route、重算残差，并把前面 route 留下的旧 warning 清掉喵。
             if pair is not None:
                 candidates, _ = pair
                 for track in candidates:
@@ -328,6 +349,7 @@ class MusicFirstMixin(_DecomposerContext):
                 unresolved_overlap = (
                     overlap_residual_ratio > _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
                 )
+                # 只保留未分类时长和各模型的失败提示，其它旧提示已经不适用了。
                 warnings = [
                     w
                     for w in warnings
@@ -340,10 +362,12 @@ class MusicFirstMixin(_DecomposerContext):
                 if ambiguous:
                     warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
                 conservative_embedding_fallbacks = 0
+        # 残差 = 原 mixture 减掉全部 speech candidate，再减掉 vocal_music 段喵。
         residual = mixture_scaled.copy()
         for candidate in candidates:
             residual = residual - candidate.audio
         residual = np.ascontiguousarray(residual - vocal_music_audio, dtype=np.float32)
+        # 把这一轮的结果打包成 state，留给后面的 overlap 重试和 stereo 路线用。
         self._music_first_state = _MusicFirstState(
             vocals_scaled=vocals_scaled,
             accompaniment_scaled=accompaniment_scaled,
@@ -357,6 +381,7 @@ class MusicFirstMixin(_DecomposerContext):
             route=route,
             speech_turns=len(speech_regions),
             speech_intervals=tuple((s, e) for _, s, e in speech_regions),
+            # 按实际用到的来源去重记录 background_models，voxlock 与 sepformer 只在出现时才算喵。
             background_models=tuple(
                 dict.fromkeys(
                     (

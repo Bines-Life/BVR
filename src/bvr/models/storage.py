@@ -1,4 +1,8 @@
-"""Model path conventions, checksums, downloads, and archive extraction."""
+"""模型路径约定、校验和、下载与压缩包解包喵。
+
+下载一律先写临时 `.part` 文件、过大小和 SHA-256 双重校验后再 `os.replace` 原子落盘，
+杂鱼别想拿半截文件糊弄本喵。
+"""
 
 from __future__ import annotations
 
@@ -15,6 +19,11 @@ from .manifest import ArchiveAsset, ModelAsset
 
 
 def default_models_dir() -> Path:
+    """返回模型缓存根目录喵。
+
+    优先读环境变量 `BVR_MODELS_DIR`；Windows 用 `%LOCALAPPDATA%\\bvr\\models`，
+    其它平台用 `$XDG_CACHE_HOME/bvr/models`。
+    """
     if configured := os.environ.get("BVR_MODELS_DIR", "").strip():
         return Path(configured).expanduser()
     if os.name == "nt":
@@ -25,6 +34,11 @@ def default_models_dir() -> Path:
 
 
 def default_data_dir() -> Path:
+    """返回用户数据目录喵。
+
+    优先读 `BVR_DATA_DIR`；Windows 落在 `%LOCALAPPDATA%\\bvr\\data`，
+    其它平台按 XDG 规范落在 `$XDG_DATA_HOME/bvr`。
+    """
     if configured := os.environ.get("BVR_DATA_DIR", "").strip():
         return Path(configured).expanduser()
     if os.name == "nt":
@@ -35,6 +49,7 @@ def default_data_dir() -> Path:
 
 
 def file_sha256(path: Path) -> str:
+    """按 1 MiB 分块计算文件 SHA-256，返回十六进制小写串喵；大模型也不会一口吃爆内存。"""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -43,6 +58,7 @@ def file_sha256(path: Path) -> str:
 
 
 def _matches(path: Path, asset: ModelAsset) -> bool:
+    """判断本地文件是否与清单一致：先比大小省一次哈希，再比 SHA-256 喵。"""
     return (
         path.is_file()
         and path.stat().st_size == asset.size
@@ -51,18 +67,21 @@ def _matches(path: Path, asset: ModelAsset) -> bool:
 
 
 class _DownloadLock:
-    """Cross-process advisory lock; the lock file is reused across releases."""
+    """跨进程的建议性文件锁；锁文件在各版本间复用，不随下载删除喵。"""
 
     def __init__(self, path: Path):
+        """记下锁文件路径，句柄等进入上下文时再打开。"""
         self.path = path
         self.handle = None
 
     def __enter__(self):
+        """获取独占锁并返回自身；Windows 下最多等 300 秒，超时抛 `ModelError` 喵。"""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = self.path.open("a+b")
         if os.name == "nt":
             import msvcrt
 
+            # Windows 的 `msvcrt.locking` 按字节加锁，空文件必须先写一个字节占位。
             self.handle.seek(0)
             if self.handle.tell() == 0 and self.path.stat().st_size == 0:
                 self.handle.write(b"\0")
@@ -84,6 +103,7 @@ class _DownloadLock:
         return self
 
     def __exit__(self, *_):
+        """释放锁并关闭句柄；解锁失败也别把 close 漏掉喵。"""
         if self.handle is None:
             return
         try:
@@ -91,6 +111,7 @@ class _DownloadLock:
                 import msvcrt
 
                 self.handle.seek(0)
+                # 解锁失败无所谓，进程退出时系统也会收走文件锁。
                 try:
                     msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
                 except OSError:
@@ -105,12 +126,19 @@ class _DownloadLock:
 
 
 def _download_asset(asset: ModelAsset, models_dir: Path) -> Path:
+    """下载单个模型资产并返回落盘路径喵。
+
+    已存在且校验通过直接复用；否则先下到带 PID 的临时文件，校验大小与 SHA-256 后原子替换。
+    任何异常都会在 `finally` 里清掉临时文件，并转成 `ModelError`/`ModelChecksumError`。
+    """
     destination = models_dir / asset.filename
     if _matches(destination, asset):
         return destination
+    # 旧文件校验不过就先删掉，免得残留坏文件误导后续判断。
     if destination.exists():
         destination.unlink()
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # 临时名带 PID，避免并发进程互相覆盖对方下到一半的文件。
     temporary = destination.with_name(f".{destination.name}.{os.getpid()}.part")
     request = Request(asset.url, headers={"User-Agent": "bvr/0.1"})
     try:
@@ -136,6 +164,7 @@ def _download_asset(asset: ModelAsset, models_dir: Path) -> Path:
 
 
 def _archive_model_asset(archive: ArchiveAsset) -> ModelAsset:
+    """把 `ArchiveAsset` 投影成同样字段的 `ModelAsset`，好复用单文件下载逻辑喵。"""
     return ModelAsset(
         key=archive.key,
         filename=archive.filename,
@@ -147,12 +176,17 @@ def _archive_model_asset(archive: ArchiveAsset) -> ModelAsset:
 
 
 def _extract_archive(models_dir: Path, spec: ArchiveAsset) -> None:
+    """下载并解包压缩包，只挑 `spec.members` 里列出的成员，逐个校验后原子落盘喵。
+
+    缺少任一成员会抛 `ModelError`；全部完成后删掉压缩包并尝试清理 `.downloads` 空目录。
+    """
     archive_path = models_dir / spec.filename
     _download_asset(_archive_model_asset(spec), models_dir)
     wanted = dict(spec.members)
     extracted: set[str] = set()
     with tarfile.open(archive_path, "r:bz2") as archive:
         for member in archive.getmembers():
+            # 只解压清单点名的普通文件，其它成员一律跳过，防止路径穿越或夹带私货。
             asset = wanted.get(member.name)
             if asset is None or not member.isfile():
                 continue
@@ -172,9 +206,11 @@ def _extract_archive(models_dir: Path, spec: ArchiveAsset) -> None:
             finally:
                 temporary.unlink(missing_ok=True)
     missing = set(wanted) - extracted
+    # 清单里有、解包后却没有的成员，说明压缩包本身不对，直接报错不商量。
     if missing:
         raise ModelError(f"{spec.key} 压缩包缺少文件：{', '.join(sorted(missing))}")
     archive_path.unlink(missing_ok=True)
+    # `.downloads` 里可能还有别的压缩包，删不掉空目录就算了。
     try:
         archive_path.parent.rmdir()
     except OSError:
@@ -188,9 +224,15 @@ def _ensure_archive(
     download: bool,
     display_name: str,
 ) -> None:
+    """确保压缩包里的成员都已正确安装喵。
+
+    全部校验通过就直接返回；`download=False` 时按文件是否存在区分“校验失败”和“缺失”，
+    分别抛 `ModelChecksumError` / `ModelUnavailableError`，否则静默解包。
+    """
     if all(_matches(root / asset.filename, asset) for _, asset in spec.members):
         return
     if not download:
+        # 只有残留文件却校验不过，才提示“校验失败”，免得让用户以为文件下全了。
         existing = [
             root / asset.filename
             for _, asset in spec.members

@@ -1,4 +1,4 @@
-"""Fetch music evaluation examples containing original recorded vocal stems."""
+"""下载带原始录音声轨的音乐评测素材，所有文件都按哈希钉死喵。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from urllib.request import urlopen
 
 FALCON = "Falcon.stem.mp4"
 BASE = "https://download.pytorch.org/torchaudio/tutorial-assets/"
+# 每个素材的 (下载地址, 期望 SHA-256)；非下载模式下哈希不匹配会直接报错喵。
 SOURCE = {
     FALCON: (
         "https://raw.githubusercontent.com/faroit/stempeg/master/stempeg/data/The%20Easton%20Ellises%20-%20Falcon%2069.stem.mp4",
@@ -26,6 +27,7 @@ for stem, sha in {
 
 
 def prepare(folder, *, download=False):
+    """检查或下载全部素材到 folder；已存在且哈希正确的文件跳过，不然就在 download 时补齐喵。"""
     if download:
         folder.mkdir(parents=True, exist_ok=True)
     for name, (url, sha) in SOURCE.items():
@@ -38,6 +40,7 @@ def prepare(folder, *, download=False):
             data = response.read()
         if hashlib.sha256(data).hexdigest() != sha:
             raise ValueError(f"unexpected content for {name}")
+        # 校验通过后才落盘，避免把坏文件当成缓存喵。
         p.write_bytes(data)
 
 

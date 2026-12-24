@@ -1,4 +1,4 @@
-"""Multi-sample speaker enrollment and prototype persistence."""
+"""多样本声纹注册与原型持久化，负责把音频样本聚合成一个说话人原型喵。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from .types import _clip_unit, _WindowInternal
 
 
 class _EngineEnrollmentMixin(_EngineState):
+    """声纹注册相关的入口合集，把多条录音合成一个说话人档案喵。"""
+
     def enroll(
         self,
         speaker_id: str,
@@ -27,6 +29,8 @@ class _EngineEnrollmentMixin(_EngineState):
         threshold: float | None = None,
         metadata: dict | None = None,
     ) -> EnrollmentResult:
+        """用一段或多段音频给 `speaker_id` 注册/替换声纹，返回注册结果喵。"""
+        # `(ndarray, sample_rate)` 这种二元组是单段带采样率的音频，不是多段列表。
         is_rate_tuple = (
             isinstance(sources, tuple)
             and len(sources) == 2
@@ -49,6 +53,7 @@ class _EngineEnrollmentMixin(_EngineState):
         analyzed = 0
         for index, source in enumerate(samples):
             internal = self._analyze_internal(source)
+            # 单个样本不可用不立刻失败，记一条告警跳过，后面再用总时长兜底。
             if (
                 internal.report.status is not AnalysisStatus.READY
                 or internal.embedding is None
@@ -79,11 +84,11 @@ class _EngineEnrollmentMixin(_EngineState):
             raise EnrollmentError(
                 f"注册片段的一致性过低（{consistency:.3f}），可能混入其他说话人或强噪声"
             )
-        # A long recording can dominate the window average. Give each file
-        # an independent check against the other enrollment recordings.
+        # 长录音会在按窗口平均时占主导，所以每个文件都要单独和其他录音比对。
         sample_embeddings = [row["embedding"] for row in sample_rows]
         weakest_agreement = float(mean_cosines_to_others(sample_embeddings).min())
         sample_cutoff = self.config.min_enrollment_sample_similarity
+        # 没配就退回当前嵌入模型的默认匹配阈值。
         if sample_cutoff is None:
             sample_cutoff = SPEAKER_MODEL_MATCH_THRESHOLDS[self.config.embedding_model]
         if weakest_agreement < sample_cutoff:
@@ -94,9 +99,11 @@ class _EngineEnrollmentMixin(_EngineState):
         consistency = min(consistency, weakest_agreement)
         if consistency < self.config.warn_enrollment_consistency:
             warnings.append("low_enrollment_consistency")
+        # 只有一段且不足 6 秒时提醒多给几段，样本太少容易不稳。
         if analyzed == 1 and total_seconds < 6.0:
             warnings.append("enroll_multiple_samples_for_better_robustness")
 
+        # 全上下文模式下按“时长 × 质量”聚合每段样本的整段嵌入；否则退回窗口聚合。
         if self.config.use_full_context_embedding:
             sample_weights = [
                 max(1e-6, row["duration_seconds"] * row["quality_score"])
@@ -107,6 +114,7 @@ class _EngineEnrollmentMixin(_EngineState):
             weights = [window.weight for window in all_windows]
             prototype = weighted_aggregate(embeddings, weights)
         quality_score = weighted_quality / total_seconds if total_seconds > 0 else 0.0
+        # 元数据里记下一致性、窗口长度和聚合配方版本，方便以后排查配方不兼容。
         profile_metadata = {
             **(metadata or {}),
             "consistency": round(consistency, 6),
@@ -135,5 +143,6 @@ class _EngineEnrollmentMixin(_EngineState):
             quality_score=_clip_unit(quality_score),
             consistency=consistency,
             replaced=replaced,
+            # 相同告警只保留第一次出现，保持输出干净。
             warnings=tuple(dict.fromkeys(warnings)),
         )

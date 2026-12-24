@@ -1,4 +1,4 @@
-"""Measure a speaker against one globally assigned export, including sound outside their turn."""
+"""拿一条全局指派后的导出来衡量某位说话人，顺带检查他话轮外的声音喵。"""
 
 import argparse
 import json
@@ -12,10 +12,12 @@ from bvr.evaluation.separation import si_sdr
 
 
 def score(case: Path, project: Path):
+    """按 SI-SDR 把参考说话人和导出语音轨做最优一一匹配，返回每条参考轨的分数和越界能量占比喵。"""
     meta = json.loads((project / "timeline.json").read_text(encoding="utf-8"))
     mix, rate = sf.read(case / "mix.wav", dtype="float32")
 
     def read(path):
+        """读一条和混音严格对齐的单声道音频，长度不符就报错喵。"""
         x, sr = sf.read(path, dtype="float32")
         if sr != rate or x.shape != (len(mix),):
             raise ValueError(f"Expected time-aligned mono audio: {path}")
@@ -31,8 +33,8 @@ def score(case: Path, project: Path):
     order = dict(zip(ids, slots, strict=True))
     rows = []
     for i, ref in enumerate(refs):
-        # Include natural pauses between the first and last active reference frames.
-        # The reference is used only after export; the assignment cannot switch by frame.
+        # 统计范围包含参考说话人首尾活跃帧之间的自然停顿。
+        # 参考只在导出之后使用，整段只有一次全局指派，不会逐帧换轨喵。
         width = max(1, round(0.01 * rate))
         power = np.mean(
             np.pad(ref, (0, -len(ref) % width)).reshape(-1, width) ** 2, axis=1
@@ -46,6 +48,7 @@ def score(case: Path, project: Path):
         k = order[i]
         lo, hi = active[0] * width, min(len(ref), (active[-1] + 1) * width)
         z = waves[k].astype(float)
+        # 活跃区间之前和之后的声音，就是这条轨“越界”的能量，分别算成占比喵。
         before, after = z[:lo], z[hi:]
         energy = float(z @ z)
         rows.append(

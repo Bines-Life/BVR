@@ -1,4 +1,4 @@
-"""Windowed SepFormer separation and multi-scale result selection."""
+"""分窗运行 SepFormer 分离并做多尺度结果筛选喵。长音频会被切成重叠窗口逐段分离，再靠 embedding 聚类拼回全局轨道。"""
 
 from __future__ import annotations
 
@@ -56,6 +56,7 @@ def _interval_mask(
     sample_rate: int,
     intervals: Sequence[tuple[float, float]],
 ) -> np.ndarray:
+    """把时间区间列表转成布尔采样掩码，返回长度等于 `sample_count` 的数组。越界部分会被夹到合法范围内喵。"""
     mask = np.zeros(sample_count, dtype=bool)
     for start, end in intervals:
         first = max(0, min(sample_count, round(start * sample_rate)))
@@ -66,7 +67,7 @@ def _interval_mask(
 
 
 class SepFormerWindowMixin(_DecomposerContext):
-    """Windowed SepFormer separation and multi-scale result selection."""
+    """分窗跑 SepFormer、再把各窗口的局部 stem 拼成全局说话人轨道的 mixin 喵。"""
 
     def _separate_speakers_in_windows(
         self,
@@ -75,7 +76,11 @@ class SepFormerWindowMixin(_DecomposerContext):
         window_seconds: float = _WINDOWED_SEPARATION_WINDOW_SECONDS,
         hop_seconds: float = _WINDOWED_SEPARATION_HOP_SECONDS,
     ) -> tuple[list[_SpeechCandidate], float]:
-        """Separate long recordings window by window and stitch global tracks."""
+        """把长录音按窗口逐个分离，再把局部轨道拼成全局轨道。
+
+        返回 `(候选列表, 剪枝后的 silhouette)`；没有盲分离器、窗口参数非法，或音频短到
+        不足两个窗口时直接返回空结果喵。
+        """
         if self._blind_separator is None or window_seconds <= 0.0 or hop_seconds <= 0.0:
             return [], 0.0
         sample_rate = self.sample_rate
@@ -85,6 +90,7 @@ class SepFormerWindowMixin(_DecomposerContext):
         if total_samples <= window_samples:
             return [], 0.0
 
+        # 逐个 hop 推进窗口；最后一个窗口若越界就回退对齐到音频末尾。
         starts: list[int] = []
         for raw_start in range(0, total_samples, hop_samples):
             start = (
@@ -101,17 +107,17 @@ class SepFormerWindowMixin(_DecomposerContext):
                 and len(starts) >= 4
                 and start - starts[-1] < minimum_tail_advance
             ):
-                # A shifted final window that starts very close to the previous
-                # window mostly repeats the same audio. Keep the aligned tail
-                # window, but replace its redundant predecessor so near-identical
-                # local stems do not become extra global speakers. Require four
-                # earlier windows so short recordings keep every bridging view.
+                # 回退对齐的尾窗口如果离上一个窗口太近，内容基本是重复的。
+                # 保留对齐后的尾窗口，但替换掉冗余的前一个窗口，免得几乎相同的
+                # 局部 stem 被聚成额外的全局说话人；要求前面已有四个窗口，
+                # 这样短录音仍能保留每一个桥接视角喵。
                 starts[-1] = start
             elif start not in starts:
                 starts.append(start)
         if len(starts) < 2:
             return [], 0.0
 
+        # origin 标签会写进候选的来源记录里，方便回溯是哪条路径产出的。
         origin = "sepformer:windowed_3mix"
         rows: list[_WindowedSpeakerStem] = []
         for chunk_id, start in enumerate(starts):
@@ -120,8 +126,10 @@ class SepFormerWindowMixin(_DecomposerContext):
             raw_stems = self._blind_separator.separate(segment)
             mixture64 = remove_dc(segment).astype(np.float64)
             mixture_norm = float(np.linalg.norm(mixture64))
+            # 整段近似静音时跳过，后面做归一化会除以零呢。
             if mixture_norm <= 1e-12:
                 continue
+            # 每个 stem 先做长度对齐、去直流，再找出活跃采样点并算它与混合信号的相关性。
             prepared: list[
                 tuple[
                     np.ndarray,
@@ -192,15 +200,14 @@ class SepFormerWindowMixin(_DecomposerContext):
                 active_intervals,
                 active_mask,
             ) in prepared:
+                # 相关性取绝对值判断强弱，但符号要留到后面用来对齐极性。
                 correlation = abs(signed_correlation)
                 if correlation < _WINDOWED_MIN_STEM_CORRELATION:
                     continue
                 window_score = correlation * active_rms
-                # SepFormer output channels can carry either waveform sign.
-                # Align every local stem to the mixture before embedding and
-                # stitching; otherwise non-overlapping windows of the same
-                # speaker can cancel when the final least-squares gain is
-                # computed.
+                # SepFormer 的输出通道可能带着相反的波形符号。
+                # 所以在算 embedding 和拼接之前，先把每个局部 stem 对齐到混合信号；
+                # 不然同一说话人在互不重叠窗口里的片段，最后算最小二乘增益时会互相抵消喵。
                 if signed_correlation < 0.0:
                     array = -array
                 active_audio = np.zeros_like(array, dtype=np.float32)
@@ -220,6 +227,7 @@ class SepFormerWindowMixin(_DecomposerContext):
                         candidate,
                     )
                 )
+            # 窗口里的相对阈值以本窗口最强 stem 为基准，太弱的当作分离残渣丢掉。
             max_active_rms = max(
                 (item[1] for item in accepted),
                 default=0.0,
@@ -259,6 +267,7 @@ class SepFormerWindowMixin(_DecomposerContext):
 
         if len(rows) < 2:
             return [], 0.0
+        # 用 chunk_id 作为 must-link 分组约束，同一窗口里的 stem 不拆开；权重取窗口长度。
         clustered = cluster_constrained_speaker_embeddings(
             np.stack([row.embedding for row in rows]),
             groups=[row.chunk_id for row in rows],
@@ -269,6 +278,7 @@ class SepFormerWindowMixin(_DecomposerContext):
             max_speakers=self.config.max_speakers,
         )
         point_silhouettes = clustered.point_silhouettes
+        # 轮廓长度对不上时用 -2.0 兜底，表示这一行没有可信的 silhouette 证据喵。
         if len(point_silhouettes) != len(rows):
             point_silhouettes = tuple(-2.0 for _ in rows)
         cluster_rows: dict[int, list[int]] = {
@@ -277,6 +287,7 @@ class SepFormerWindowMixin(_DecomposerContext):
         for index, label in enumerate(clustered.labels):
             cluster_rows[int(label)].append(index)
 
+        # 先把各簇的活跃区间映射到全局时间并合并，总时长短于阈值的簇直接丢掉。
         kept_labels: list[int] = []
         short_clusters_dropped = 0
         for label, indices in cluster_rows.items():
@@ -306,6 +317,8 @@ class SepFormerWindowMixin(_DecomposerContext):
                 (rows[index] for index in indices),
                 key=lambda row: row.start_sample,
             )
+            # 按窗口起点排序后做加权拼接：Tukey 窗在边缘渐隐，权重还带分数幂，
+            # 让证据强的窗口占更大比重。
             max_score = max(max(row.score, 1e-4) for row in group)
             stitched = np.zeros(total_samples, dtype=np.float64)
             weight_sum = np.zeros(total_samples, dtype=np.float64)
@@ -314,6 +327,7 @@ class SepFormerWindowMixin(_DecomposerContext):
                 span = slice(row.start_sample, row.end_sample)
                 existing_weight = weight_sum[span]
                 mask = existing_weight > 0.0
+                # 与已有轨道重叠超过半秒时检查极性，反相就先翻回来再叠加喵。
                 if int(np.count_nonzero(mask)) > round(0.5 * sample_rate):
                     existing_track = np.zeros_like(audio)
                     existing_track[mask] = stitched[span][mask] / existing_weight[mask]
@@ -335,10 +349,12 @@ class SepFormerWindowMixin(_DecomposerContext):
             energy = float(np.dot(track, track))
             if energy <= 1e-12:
                 continue
+            # 用最小二乘系数把拼接轨道缩放到混合信号的幅度，系数近似为零说明这条轨没东西。
             coefficient = float(np.dot(track, mixture64) / energy)
             if abs(coefficient) <= 1e-8:
                 continue
             scaled = (track * coefficient).astype(np.float32)
+            # 缩放之后再测活跃区间，绝对下限比配置阈值再放宽一点，避免边界被切掉。
             intervals = _frame_activity_intervals(
                 scaled,
                 sample_rate,
@@ -366,6 +382,7 @@ class SepFormerWindowMixin(_DecomposerContext):
                 intervals,
                 fade_ms=self.config.fade_ms,
             )
+            # 置信度、窗口证据和 silhouette 都按各行的活跃时长加权平均喵。
             total_row_active = sum(row.active_seconds for row in group)
             weighted_evidence = sum(
                 row.relative_score * row.active_seconds for row in group
@@ -399,6 +416,7 @@ class SepFormerWindowMixin(_DecomposerContext):
             candidates,
             mixture=mixture,
         )
+        # 剪枝后只保留幸存的簇，再在剩余样本上重算 silhouette 作为这条路径的评分。
         retained_source_labels = {
             int(candidate.cluster_id)
             for candidate in kept
@@ -431,6 +449,7 @@ class SepFormerWindowMixin(_DecomposerContext):
                 row_weights,
             )
             post_prune_silhouette = float(silhouette)
+        # 把各类丢弃/合并计数汇总成诊断标签，挂在幸存候选上方便排查喵。
         diagnostics: list[str] = []
         for name, count in (
             ("windowed_short_clusters_dropped", short_clusters_dropped),
@@ -464,8 +483,13 @@ class SepFormerWindowMixin(_DecomposerContext):
         residual_ratio: float,
         windowed_silhouette: float,
     ) -> bool:
+        """判断分窗分离的结果是否比全量分离更值得采用。
+
+        说话人很少或残差比例已经很低时不折腾；分窗数更多时要用 silhouette 超过替换下限来兜底喵。
+        """
         if full_count <= 2 and diarization_count <= 2:
             return False
+        # 残差占比不超过 0.12 说明全量分离已经解释得差不多了，没必要换。
         if residual_ratio <= 0.12:
             return False
         if windowed_count > full_count:
@@ -478,6 +502,7 @@ class SepFormerWindowMixin(_DecomposerContext):
         *,
         max_speakers: int,
     ) -> tuple[list[_SpeechCandidate], float]:
+        """从多组 `(候选列表, silhouette)` 里挑出得分最高的一组返回，输入为空时返回空结果喵。"""
         if not results:
             return [], 0.0
         denominator = max(1, max_speakers)
@@ -485,6 +510,7 @@ class SepFormerWindowMixin(_DecomposerContext):
         def rank(
             item: tuple[list[_SpeechCandidate], float],
         ) -> tuple[float, float, int]:
+            """打分键：silhouette 加上按说话人上限缩放的召回奖励，并列时再比数量和原始 silhouette。"""
             count = len(item[0])
             silhouette = item[1]
             recall_evidence = min(
@@ -509,12 +535,14 @@ class SepFormerWindowMixin(_DecomposerContext):
         silhouette: float,
         max_speakers: int,
     ) -> bool:
+        """silhouette 偏低且候选数还没接近上限时返回真，表示值得换更短的窗口再试一轮喵。"""
         return silhouette < 0.5 and candidate_count < min(max_speakers, 7)
 
     @staticmethod
     def _should_try_dense_overlap_window(
         candidate_counts: Sequence[int],
     ) -> bool:
+        """每一轮候选数都很少时返回真，提示再用密集重叠窗口碰一次运气喵；传入空序列则为假。"""
         return bool(candidate_counts) and max(candidate_counts) <= (
             _WINDOWED_DENSE_MAX_CANDIDATES
         )

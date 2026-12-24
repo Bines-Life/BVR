@@ -1,4 +1,4 @@
-"""Require overlapping, distinct speech on the exported images and their pairs."""
+"""要求导出的各条人声及其两两组合上都存在重叠且彼此不同的语音活动喵。"""
 
 from __future__ import annotations
 
@@ -13,15 +13,18 @@ from .types import _SpeechCandidate
 
 
 def explains(audio: np.ndarray, signals: np.ndarray, rate: int) -> bool:
+    """检查 signals 相加后能否逐块解释 audio，返回残差是否足够小喵。"""
     count = max(1, round(len(audio) / (0.32 * rate)))
 
-    # Equal-sized tiles keep the final synthesis fade within a normal-sized
-    # observation, even if the file ends just after a tile boundary.
+    # 等长切块，这样合成时的淡出只会落在正常大小的观测窗内，
+    # 哪怕文件正好在块边界后一点点结束。
     def energy(x: np.ndarray) -> np.ndarray:
+        """把信号均匀切成 count 块，返回每块的能量。"""
         return np.asarray([v @ v for v in np.array_split(x, count)])
 
     power = energy(audio)
     remainder = energy(audio - signals.sum(0))
+    # 总残差 < 2% 且每块残差 < 9% 的对应能量，才算解释得动。
     return bool(
         remainder.sum() < 0.02 * power.sum()
         and np.all(remainder < 0.09 * np.maximum(power, 0.01 * power.max()))
@@ -31,8 +34,10 @@ def explains(audio: np.ndarray, signals: np.ndarray, rate: int) -> bool:
 def _pairs_supported(
     y: np.ndarray, labels: np.ndarray, centers: np.ndarray, hop: float, rate: int
 ) -> bool:
+    """核对 VAD 标签里单人轨和每个两人组合轨的活动是否符合预期喵。"""
     count = len(y)
     pairs = list(combinations(range(count), 2))
+    # 标签布局必须是：混音 1 条 + 单轨 count 条 + 两两组合 len(pairs) 条。
     if (
         labels.ndim != 3
         or labels.shape[:2] != (1 + count + len(pairs), len(centers))
@@ -42,10 +47,11 @@ def _pairs_supported(
         return False
     singles = labels[1 : 1 + count]
     durations = np.sort(singles.sum(axis=1) * hop, axis=1)
+    # 每条单轨都要有一段 >= 0.6 秒的主活动，且次长活动 <= 0.10 秒。
     if np.any(durations[:, -1] < 0.6) or np.any(durations[:, -2] > 0.10):
         return False
-    # VAD hangs over between syllables. Check simultaneous speech where
-    # both exported speakers have audible energy, in every pair.
+    # VAD 会在音节之间拖尾，所以要在两个导出说话人都确实有能量的时刻
+    # 检查是否同时出现语音，每一对都要满足。
     positions = np.clip(
         centers[:, None] + np.arange(-rate // 40, rate // 40 + 1, 4),
         0,
@@ -55,6 +61,7 @@ def _pairs_supported(
     audible = (power > 0.01 * power.max(axis=1, keepdims=True)) & (singles.sum(-1) == 1)
     for k, (i, j) in enumerate(pairs):
         both = audible[i] & audible[j]
+        # 混音和该 pair 的标签都要同时给出 >= 2 个声源，才算真重叠。
         evidence = (
             both & (labels[0].sum(-1) >= 2) & (labels[1 + count + k].sum(-1) >= 2)
         )
@@ -70,13 +77,16 @@ def supports_activity(
     *,
     check_embedding: bool = True,
 ) -> bool:
+    """用 diarizer 的本地活动检测验证候选们的重叠语音，并可选核对声纹喵。"""
     diarizer = engine._diarizer
     if diarizer is None:
         return False
     y = np.stack([c.audio for c in candidates])
     pairs = combinations(range(len(y)), 2)
+    # 一次送入混音、所有单轨以及所有两人组合，各做归一化。
     clips = [normalize_level(v) for v in (mix, *y, *(y[i] + y[j] for i, j in pairs))]
     rate = engine.sample_rate
+    # 0 和 0.8 秒两个 offset 都要通过，避免偏移带来的偶然结果。
     for offset in (0, round(0.8 * rate)):
         data = diarizer.local_activity(clips, offset)
         if data is None:
@@ -84,6 +94,7 @@ def supports_activity(
         labels, centers, hop = data
         if not _pairs_supported(y, labels, centers, hop, rate):
             return False
+        # 声纹身份只在第一个 offset 上核对一次，省点时间。
         if (
             check_embedding
             and offset == 0

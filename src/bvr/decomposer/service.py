@@ -1,4 +1,4 @@
-"""Public decomposer orchestration and lifecycle entry point."""
+"""decomposer 的公共编排与生命周期入口喵。负责装载模型、调用各条分离恢复流程，最后落盘成多轨工程。"""
 
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ class Decomposer(
     WindowCandidatePruningMixin,
     _DecomposerContext,
 ):
-    """Convert one mixed audio input into an aligned, labeled multitrack project."""
+    """把一段混合音频拆成对齐且带标签的多轨工程喵。"""
 
     sample_rate = 16000
 
@@ -118,11 +118,16 @@ class Decomposer(
         models_dir: Path | str | None = None,
         gallery_path: Path | str | None = None,
     ):
+        """按配置加载所需模型并初始化各个可选分离器。
+
+        `config` 为空时用默认 `DecompositionConfig`；开启了声纹引导却未给 `gallery_path` 会抛 `ValueError`喵。
+        """
         self.config = config or DecompositionConfig()
         if self.config.gallery_guided and gallery_path is None:
             raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         cfg = self.config
         self._models_dir = Path(models_dir).expanduser() if models_dir else None
+        # 只有装了 torch 和 speechbrain 才真正启用盲分离，否则悄悄降级喵。
         use_blind_separation = (
             cfg.enable_blind_speaker_separation
             and find_spec("torch") is not None
@@ -210,6 +215,7 @@ class Decomposer(
             and self.models.voxlock_chunk is not None
             else None
         )
+        # 盲分离器构建失败不致命，记下告警字符串到最后写进工程 warnings 里。
         self._blind_separator: SepFormerSeparator | None = None
         self._blind_separation_warning = ""
         if cfg.enable_blind_speaker_separation:
@@ -263,6 +269,7 @@ class Decomposer(
         self._identity_config = self._engine_config
         self._identity_embedder = self._embedder
         self._gallery_warning = ""
+        # 声纹库缺失或损坏时也只是记录告警，分轨照常跑，只是不映射姓名喵。
         if gallery_path is not None:
             path = Path(gallery_path).expanduser()
             if path.is_file():
@@ -280,8 +287,13 @@ class Decomposer(
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
 
     def _open_identity_gallery(self, path: Path) -> None:
+        """打开声纹库，并让 identity embedder 与库里记录的模型配方保持一致。
+
+        模型一致就复用现有 embedder；不一致时按需下载对应模型再加载，未知模型会抛 `ModelMismatchError`喵。
+        """
         recipe = Gallery.stored_model_id(path)
         base = recipe.partition(":")[0] if recipe else self._speaker_model_id
+        # 三种情况：与主说话人模型相同、与上次打开的 identity 模型相同、需要另加载新模型。
         if base == self._speaker_model_id:
             config, embedder = self._engine_config, self._embedder
             fingerprint = self._speaker_model_sha256
@@ -329,11 +341,16 @@ class Decomposer(
         *,
         source_name: str | None = None,
     ) -> TimelineProject:
+        """完整跑一遍拆分流程，把音频和 `timeline.json` 写到 `output_dir` 并返回工程对象。
+
+        `overwrite` 关闭时非空输出目录会抛 `BvrError`；开启时只清理本工具生成的 tracks 目录和结果文件喵。
+        """
         started = time.monotonic()
         output = Path(output_dir).expanduser()
         if output.exists() and any(output.iterdir()) and not self.config.overwrite:
             raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
         if output.exists() and self.config.overwrite:
+            # 只删自己产出的东西，不碰用户放在目录里的其他文件。
             tracks_path = output / "tracks"
             if tracks_path.is_dir():
                 shutil.rmtree(tracks_path)
@@ -346,6 +363,7 @@ class Decomposer(
         mixture_scaled, gain = _normalized_with_gain(mixture)
         duration = master.duration_seconds
 
+        # 主流程：抽取语音候选后，依次尝试音乐重叠、节目对白、立体声、回声、单人/轮流等恢复手段喵。
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
@@ -362,12 +380,14 @@ class Decomposer(
         )
         if recovered is not None:
             candidates = recovered
+            # 立体声恢复固定给出左右两条候选，残差直接从混合里减掉这两条。
             residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
         echo = recover_echo(
             self, master, mixture_scaled, gain, candidates, residual_scaled
         )
         if echo is not None:
             candidates, residual_scaled = echo
+        # 没走回声恢复时，单声道或左右完全一致的立体声按单声道流程再挖一遍喵。
         elif master.channels == 1 or (
             master.channels == 2
             and np.array_equal(master.samples[:, 0], master.samples[:, 1])
@@ -412,8 +432,8 @@ class Decomposer(
                 and music_first.overlap_residual_ratio is not None
             )
         ):
-            # The music-first RMS flag was recomputed on the final candidates;
-            # background classification can independently raise the same warning.
+            # music-first 的 RMS 标记已经用最终候选重算过；
+            # 背景分类也可能独立地报出同一条告警，所以先剔除再去重追加，免得重复喵。
             speech_warnings = [
                 w
                 for w in speech_warnings
@@ -426,6 +446,7 @@ class Decomposer(
             warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
             warnings.append(self._gallery_warning)
+        # 只要有任何一条候选来自“已复核”类来源，就传重建直流分量给背景轨估计。
         checked = (
             echo is not None
             or vocal is not None
@@ -457,6 +478,7 @@ class Decomposer(
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
 
+        # master.wav 原样写出解码结果；所有派生轨都按 master 采样率重采样并夹到 [-1, 1] 喵。
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
         tracks_dir = output / "tracks"
@@ -510,6 +532,7 @@ class Decomposer(
                     notes=item.notes,
                 )
             )
+        # dict.fromkeys 保序去重：告警和模型列表都只在原顺序里保留第一次出现。
         used_models = tuple(
             dict.fromkeys(model for track in tracks for model in track.models)
         )

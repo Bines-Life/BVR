@@ -1,3 +1,5 @@
+"""音频加载、重采样、电平归一化和媒体容器解码的测试喵。"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,8 +21,10 @@ from bvr.media_decode import decode_media
 
 
 def test_stereo_is_downmixed_and_resampled() -> None:
+    """验证 48 kHz 双声道会先混成单声道再重采样到 16 kHz float32。"""
     sample_rate = 48000
     time = np.arange(sample_rate, dtype=np.float32) / sample_rate
+    # 左右声道同频不同幅，混成单声道后振幅应落在两者之间喵。
     left = 0.4 * np.sin(2 * np.pi * 220 * time)
     right = 0.2 * np.sin(2 * np.pi * 220 * time)
     audio = load_audio((np.column_stack([left, right]), sample_rate))
@@ -33,11 +37,13 @@ def test_stereo_is_downmixed_and_resampled() -> None:
 
 
 def test_direct_array_without_rate_is_rejected() -> None:
+    """验证只传裸数组不带采样率会被拒绝，报错里要提到采样率。"""
     with pytest.raises(AudioLoadError, match="采样率"):
         load_audio(np.zeros(16000, dtype=np.float32))
 
 
 def test_audio_data_is_reused_at_target_rate() -> None:
+    """验证已经是 16 kHz 的 `AudioData` 会被原样返回，不做多余拷贝。"""
     source = AudioData(
         samples=np.linspace(-0.2, 0.2, 16000, dtype=np.float32),
         sample_rate=16000,
@@ -47,6 +53,7 @@ def test_audio_data_is_reused_at_target_rate() -> None:
 
 
 def test_wav_file_preserves_master_layout(tmp_path) -> None:
+    """验证 WAV 走 master 加载时保留原采样率和声道布局，分析路径才重采样。"""
     sample_rate = 44100
     time = np.arange(4410, dtype=np.float32) / sample_rate
     stereo = np.column_stack(
@@ -65,26 +72,31 @@ def test_wav_file_preserves_master_layout(tmp_path) -> None:
     assert master.channels == 2
     assert master.frame_count == len(stereo)
     assert np.allclose(master.samples, stereo)
+    # 分析路径则统一成 16 kHz 单声道，4410 点缩成 1600 点。
     assert analysis.source_sample_rate == sample_rate
     assert analysis.source_channels == 2
     assert len(analysis.samples) == 1600
 
 
 def test_normalize_level_sets_rms_without_exceeding_peak_ceiling() -> None:
+    """验证电平归一化能命中目标 RMS，同时峰值不越过上限。"""
     samples = np.linspace(-0.02, 0.02, 16000, dtype=np.float32)
     normalized = normalize_level(samples, target_rms_dbfs=-20.0, peak_ceiling_dbfs=-1.0)
     measured = rms_dbfs(normalized)
     assert measured is not None
     assert measured == pytest.approx(-20.0, abs=0.2)
+    # 峰值上限 -1 dBFS 换算成线性约 0.891，留 1e-6 的浮点误差余量。
     assert float(np.max(np.abs(normalized))) <= 10 ** (-1.0 / 20.0) + 1e-6
 
 
 def test_silence_stays_silent() -> None:
+    """验证全零输入归一化后还是全零，不能除以零变成 nan。"""
     normalized = normalize_level(np.zeros(1000, dtype=np.float32))
     assert np.array_equal(normalized, np.zeros(1000, dtype=np.float32))
 
 
 def _write_media_fixture(path: Path, *, include_audio: bool = True) -> None:
+    """写一个极小的 MP4 夹具：5 fps 的 16x16 视频，外加默认/非默认两条 AAC 音轨喵。"""
     with av.open(str(path), "w") as output:
         video = output.add_stream("mpeg4", rate=5)
         video.width = 16
@@ -94,12 +106,14 @@ def _write_media_fixture(path: Path, *, include_audio: bool = True) -> None:
         first_audio = None
         default_audio = None
         if include_audio:
+            # 第一条是 16 kHz 单声道但非默认轨，第二条 24 kHz 立体声才是默认轨。
             first_audio = output.add_stream("aac", rate=16000)
             first_audio.layout = "mono"
             default_audio = output.add_stream("aac", rate=24000)
             default_audio.layout = "stereo"
             default_audio.disposition = av.stream.Disposition.default
 
+        # 只塞 2 帧视频，亮度一帧 0、一帧 80，足够占个视频流就行。
         for index in range(2):
             image = np.full((16, 16, 3), index * 80, dtype=np.uint8)
             video_frame = av.VideoFrame.from_ndarray(image, format="rgb24")
@@ -115,6 +129,7 @@ def _write_media_fixture(path: Path, *, include_audio: bool = True) -> None:
         assert default_audio is not None
 
         def audio_frame(rate: int, channels: int) -> av.AudioFrame:
+            """造一帧 0.2 秒的 440 Hz 正弦，按声道数决定单声道还是双声道平面。"""
             time = np.arange(round(rate * 0.2), dtype=np.float32) / rate
             mono = 0.3 * np.sin(2 * np.pi * 440 * time)
             array = mono[None, :] if channels == 1 else np.stack([mono, 0.5 * mono])
@@ -139,6 +154,7 @@ def _write_media_fixture(path: Path, *, include_audio: bool = True) -> None:
 
 
 def test_media_container_preserves_master_and_ignores_video(tmp_path) -> None:
+    """验证容器里的默认音轨被选作 master，且 24 kHz 立体声不会被视频流干扰。"""
     media = tmp_path / "clip.mp4"
     _write_media_fixture(media)
 
@@ -147,6 +163,7 @@ def test_media_container_preserves_master_and_ignores_video(tmp_path) -> None:
 
     assert master.sample_rate == 24000
     assert master.channels == 2
+    # 0.2 秒 × 24 kHz = 4800 帧，容器计时抖动最多放宽到 0.3 秒。
     assert 4800 <= master.frame_count <= 7200
     assert np.isfinite(master.samples).all()
     assert float(np.max(np.abs(master.samples))) > 0.1
@@ -158,6 +175,7 @@ def test_media_container_preserves_master_and_ignores_video(tmp_path) -> None:
 
 
 def test_media_container_decodes_default_stream_from_bytes(tmp_path) -> None:
+    """验证直接传媒体字节也能解码出默认音轨，结果和按路径加载一致。"""
     media = tmp_path / "clip.mp4"
     _write_media_fixture(media)
     payload = media.read_bytes()
@@ -176,6 +194,7 @@ def test_media_container_decodes_default_stream_from_bytes(tmp_path) -> None:
 
 
 def test_video_without_audio_reports_load_error(tmp_path) -> None:
+    """验证只有视频没有音轨的文件会报「媒体不包含音频流」。"""
     media = tmp_path / "video-only.mp4"
     _write_media_fixture(media, include_audio=False)
 
@@ -184,9 +203,11 @@ def test_video_without_audio_reports_load_error(tmp_path) -> None:
 
 
 def test_corrupt_media_preserves_audio_load_error(tmp_path) -> None:
+    """验证损坏的媒体文件或字节流都会报 `AudioLoadError`，并带上对应来源说明。"""
     media = tmp_path / "broken.bin"
     media.write_bytes(b"not audio")
 
+    # 按路径加载时错误信息里要带出文件名 broken.bin 喵。
     with pytest.raises(AudioLoadError, match="无法解码音频文件 broken.bin"):
         load_audio(media)
     with pytest.raises(AudioLoadError, match="无法解码音频字节"):

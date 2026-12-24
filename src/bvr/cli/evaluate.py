@@ -1,4 +1,4 @@
-"""CLI commands for separation, speaker-trial, and diarization evaluation."""
+"""评测类子命令：分离、声纹 trial 与说话人日志（DER/JER）的可复现评测喵。"""
 
 from __future__ import annotations
 
@@ -37,12 +37,14 @@ from .common import _emit, _write_json
 
 
 def _cmd_evaluate_wsj0mix(args: argparse.Namespace) -> int:
+    """执行 `evaluate wsj0mix`，用固定人数的 WSJ0-Mix 基准导出匿名分轨喵。"""
     try:
         import torch
     except ImportError as exc:
         raise ModelUnavailableError("WSJ0-Mix 需要安装 bvr[sepformer]") from exc
     previous_threads = torch.get_num_threads()
     try:
+        # 基准导出期间强制单线程，保证不同机器上结果可复现。
         torch.set_num_threads(1)
         project = export_wsj0mix(
             Path(args.mixture),
@@ -51,6 +53,7 @@ def _cmd_evaluate_wsj0mix(args: argparse.Namespace) -> int:
             checkpoint=Path(args.checkpoint) if args.checkpoint else None,
         )
     finally:
+        # 无论成功失败都把线程数恢复，别影响同进程里的后续任务。
         torch.set_num_threads(previous_threads)
     print(
         f"已导出 {args.sources} 路匿名人声，模型 {project.models[0]}，工程目录 {args.output}"
@@ -59,6 +62,7 @@ def _cmd_evaluate_wsj0mix(args: argparse.Namespace) -> int:
 
 
 def _cmd_evaluate_stems(args: argparse.Namespace) -> int:
+    """执行 `evaluate stems`，拿对齐干声参考检查已有工程的分轨喵。"""
     report = evaluate_project_stems(
         Path(args.project), list(map(Path, args.references))
     )
@@ -68,6 +72,7 @@ def _cmd_evaluate_stems(args: argparse.Namespace) -> int:
 
 
 def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
+    """执行 `evaluate separation`，在 Libri2Mix 风格清单上跑分解并统计 SI-SDR/PESQ 等指标喵。"""
     if args.manifest:
         cases = load_separation_manifest(args.manifest, limit=args.limit)
     else:
@@ -79,6 +84,7 @@ def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
         )
     reference_counts = {len(case.references) for case in cases}
     max_references = max(reference_counts)
+    # 所有 case 的参考路数一致时直接告诉分解器确切人数，否则传 -1 自动估计。
     config = DecompositionConfig(
         num_threads=args.threads or 2,
         auto_download=not args.offline,
@@ -95,6 +101,7 @@ def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
         root = Path(directory)
 
         def extract(case):
+            """对单个 case 跑分解，读回所有 SPEECH 轨并混成单声道供指标计算喵。"""
             output = root / case.case_id
             project = decomposer.decompose(case.mixture, output)
             return [
@@ -137,6 +144,7 @@ def _cmd_evaluate_speaker(
     *,
     engine_cls: type[VoiceprintEngine] | None = None,
 ) -> int:
+    """执行 `evaluate speaker`：在 trial 列表上算 EER/minDCF，可选施加 RIR 与覆盖率统计喵。"""
     trials = load_trial_list(
         args.trials,
         dataset_root=args.root,
@@ -147,6 +155,7 @@ def _cmd_evaluate_speaker(
 
         engine_cls = cli_package.VoiceprintEngine
     engine = engine_cls(
+        # 评测线程数缺省用 2，线程太多反而让指标波动。
         EngineConfig(
             auto_download=not args.offline,
             num_threads=args.threads or 2,
@@ -170,6 +179,7 @@ def _cmd_evaluate_speaker(
     )
     response_index: dict[Path, int] = {}
     if room_responses:
+        # 把所有 trial 涉及的唯一文件排序后轮流分配 RIR，保证可复现。
         unique_files = sorted(
             {
                 path.expanduser().resolve()
@@ -185,10 +195,12 @@ def _cmd_evaluate_speaker(
     allow_rejections = bool(getattr(args, "allow_rejections", False))
 
     def cached_embedding(path: Path) -> np.ndarray | None:
+        """按文件缓存 embedding；启用 RIR 时先过完整 BVR 增强链路再取嵌入喵。"""
         resolved = path.expanduser().resolve()
         if resolved not in embedding_cache:
             source: Any = resolved
             if room_responses:
+                # 干声先叠对应的 RIR 并重做电平归一化，再交给引擎内部链路。
                 dry = load_audio(
                     resolved, target_rate=engine.config.sample_rate
                 ).samples
@@ -202,6 +214,7 @@ def _cmd_evaluate_speaker(
                     engine.config.sample_rate,
                 )
             internal = engine._analyze_internal(source)
+            # 门控未通过时：允许拒绝就记进 `unavailable` 返回 None，否则整轮报错。
             if (
                 internal.report.status is not AnalysisStatus.READY
                 or internal.embedding is None
@@ -224,15 +237,17 @@ def _cmd_evaluate_speaker(
             for trial in trials
             for path in (trial.left, trial.right)
         )
-        # Paths can repeat across trials; the cache keeps each file single-pass.
+        # 同一路径会在多条 trial 里重复出现，缓存保证每个文件只分析一次。
         for path in dict.fromkeys(unique_files):
             cached_embedding(path)
+        # 只要左右任一侧被门控拒绝，这条 trial 就不参与打分。
         usable_trials = [
             trial
             for trial in trials
             if embedding_cache[trial.left.expanduser().resolve()] is not None
             and embedding_cache[trial.right.expanduser().resolve()] is not None
         ]
+        # 覆盖率报告：记录文件/trial 口径的通过数与每条被拒原因。
         coverage = {
             "files_total": len(embedding_cache),
             "files_scored": sum(
@@ -252,6 +267,7 @@ def _cmd_evaluate_speaker(
 
     report = evaluate_speaker_trials(
         usable_trials,
+        # 相似度用单位化向量的点积；缓存里存的就是归一化后的 embedding。
         lambda left, right: float(
             np.dot(
                 cast(np.ndarray, cached_embedding(left)),
@@ -295,10 +311,12 @@ def _cmd_evaluate_speaker(
 
 
 def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
+    """执行 `evaluate diarization`，用参考 RTTM 对比系统 RTTM 或 timeline.json 算 DER/JER 喵。"""
     reference = parse_rttm(args.reference)
     if args.hypothesis:
         hypothesis = parse_rttm(args.hypothesis)
     else:
+        # 没有提供系统 RTTM 时，从 `bvr decompose` 的 timeline.json 还原话轮。
         timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8-sig"))
         hypothesis = timeline_to_turns(timeline)
     metrics = diarization_metrics(

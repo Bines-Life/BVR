@@ -1,4 +1,8 @@
-"""Crosstalk gating and stem-level candidate analysis."""
+"""串音门控（crosstalk gating）和 stem 级候选分析喵。
+
+用 embedding 窗口筛掉候选里属于别人的那部分，只保留像目标本人的片段，
+再按保留时长、RMS、语义语音概率等门槛重建候选。
+"""
 
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ from .types import (
 
 
 class GatingMixin(_DecomposerContext):
-    """Crosstalk gating and stem-level candidate analysis."""
+    """串音门控和 stem 级候选分析的 mixin，给分解器主类混入这几个方法喵。"""
 
     def _gate_candidate_regions(
         self,
@@ -42,6 +46,11 @@ class GatingMixin(_DecomposerContext):
         window_seconds: float | None = None,
         hop_seconds: float | None = None,
     ) -> _SpeechCandidate | None:
+        """按 embedding 窗口过滤 candidate，只留像 target、不像 rivals 的片段。
+
+        保留片段合并后时长、RMS、embedding 任一环节不过关就返回 None；
+        没开串音门控或候选为空时原样返回 candidate。
+        """
         cfg = self.config
         if (
             not cfg.enforce_extraction_consistency
@@ -61,6 +70,7 @@ class GatingMixin(_DecomposerContext):
             if margin_threshold is None
             else float(margin_threshold)
         )
+        # 临时覆盖窗口和步长做门控；hop 没指定时退化为 window 长度（不重叠）
         gating_config = replace(
             self._engine_config,
             embedding_window_seconds=(
@@ -90,6 +100,7 @@ class GatingMixin(_DecomposerContext):
                 continue
             for window in windows:
                 similarity = float(np.dot(window.embedding, normalized_target))
+                # 没有 rivals 时不做 margin 判定，只看绝对相似度
                 competitor = (
                     max(
                         float(np.dot(window.embedding, rival))
@@ -103,6 +114,7 @@ class GatingMixin(_DecomposerContext):
                     margin is not None and margin < minimum_margin
                 ):
                     continue
+                # 窗口时间要夹回该 clip 的范围内，防止越界
                 window_start = max(
                     start, (first + window.start_sample) / self.sample_rate
                 )
@@ -113,6 +125,7 @@ class GatingMixin(_DecomposerContext):
                     )
         if not accepted:
             return None
+        # 间隔不超过 50 ms 的通过区间合并成一段，避免碎片化
         intervals = merge_intervals(
             [(start, end) for start, end, _ in accepted],
             max_gap_seconds=0.05,
@@ -147,6 +160,7 @@ class GatingMixin(_DecomposerContext):
             embedding = self._embedder.embed(combined, self.sample_rate)
         except (BvrError, ValueError):
             return None
+        # 置信度按各段时长加权平均，长片段话语权更大
         confidence = sum(
             speech_conf * (end - start) for start, end, speech_conf in accepted
         ) / max(1e-9, sum(end - start for start, end, _ in accepted))
@@ -172,11 +186,10 @@ class GatingMixin(_DecomposerContext):
         candidate: _SpeechCandidate,
         prototypes: dict[int, np.ndarray],
     ) -> tuple[_SpeechCandidate, int | None, bool | None]:
-        """Match and gate a blind candidate against anonymous prototypes.
+        """拿盲分离候选去和匿名原型比对，并顺手做一次串音门控喵。
 
-        Returns the possibly gated candidate, its matched cluster, and whether
-        a confident match was gated successfully (``None`` means no confident
-        cluster match, ``False`` means gating fell back conservatively).
+        返回 (门控后的候选, 匹配到的 cluster, 是否成功门控)。`None` 表示没有
+        足够自信的 cluster 匹配，`False` 表示门控结果太短、保守地退回原候选。
         """
         if not prototypes:
             return candidate, None, None
@@ -187,6 +200,7 @@ class GatingMixin(_DecomposerContext):
         candidate.cluster_id = cluster_id
         candidate.cluster_similarity = match.similarity
         candidate.competitor_similarity = match.competitor_similarity
+        # 整条 track 级的相似度不够高，就别挂 cluster 信息，也别门控
         if not self._whole_track_matches(match.similarity):
             candidate.cluster_id = None
             candidate.cluster_similarity = None
@@ -196,6 +210,7 @@ class GatingMixin(_DecomposerContext):
             vector for item_id, vector in prototypes.items() if item_id != cluster_id
         ]
         gated = self._gate_candidate_regions(candidate, prototypes[cluster_id], rivals)
+        # 门控至少得保住原时长的 55%，并且不短于最短 track 时长
         minimum_kept = max(
             self.config.min_speaker_track_seconds,
             0.55 * candidate.duration,
@@ -209,12 +224,11 @@ class GatingMixin(_DecomposerContext):
         audio: np.ndarray,
         origin: str,
     ) -> _SpeechCandidate | None:
-        """Analyze an already separated continuous stem without masking it.
+        """分析已经分离好的连续 stem，不对它做 VAD 或区域门控喵。
 
-        Applying VAD/region gating to a blind-separation output removes its
-        reverberation tails and short low-confidence intervals. SepFormer
-        stems therefore stay continuous. Record the full-span clip so the
-        gallery can find voiced intervals independently when naming it.
+        对盲分离输出再做 VAD/区域门控会削掉混响尾巴和低置信度的短区间，
+        所以 SepFormer 的 stem 保持连续。这里只记一条覆盖全段的 clip，
+        命名时让 gallery 自己去里面找有声区间。
         """
         array = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1)
         if len(array) == 0:

@@ -1,4 +1,4 @@
-"""Candidate analysis, deduplication, crosstalk gating, and selection."""
+"""候选语音的分析、去重、串扰门控与最终挑选喵。"""
 
 from __future__ import annotations
 
@@ -28,11 +28,12 @@ from .types import (
 
 
 class CandidateMixin(_DecomposerContext):
-    """Candidate analysis, deduplication, crosstalk gating, and selection."""
+    """负责候选语音的分析、去重、串扰门控与最终挑选的混入类喵。"""
 
     def _analyze_candidate(
         self, audio: np.ndarray, origin: str
     ) -> _SpeechCandidate | None:
+        """把一段波形归一化、分段、评估语音概率并生成候选；不合格就返回 None 喵。"""
         if len(audio) == 0:
             return None
         normalized = normalize_level(
@@ -48,10 +49,12 @@ class CandidateMixin(_DecomposerContext):
             )
             for segment in segments
         ]
+        # 间隙不超过 0.10 秒的语音段并在一起，算整段有效时长
         merged = merge_intervals(intervals, max_gap_seconds=0.10)
         total_duration = sum(end - start for start, end in merged)
         if total_duration < self.config.min_speaker_track_seconds:
             return None
+        # 最多挑 5 秒有效片段拼起来做语音概率判断，省算力
         excerpts = []
         remaining = int(5.0 * self.sample_rate)
         for start, end in merged:
@@ -69,6 +72,7 @@ class CandidateMixin(_DecomposerContext):
         masked = _fade_regions(
             audio, self.sample_rate, merged, fade_ms=self.config.fade_ms
         )
+        # 只取被遮罩保留的活跃部分算电平，避免静音拉低整体 RMS
         active = []
         for start, end in merged:
             first = round(start * self.sample_rate)
@@ -91,6 +95,7 @@ class CandidateMixin(_DecomposerContext):
     def _merge_candidates(
         self, first: _SpeechCandidate, second: _SpeechCandidate
     ) -> _SpeechCandidate:
+        """按 50ms 小块逐段取能量更大的那一边，把两个重复候选合并成一个喵。"""
         block = int(0.05 * self.sample_rate)
         merged = np.zeros(max(len(first.audio), len(second.audio)), dtype=np.float32)
         for start in range(0, len(merged), block):
@@ -107,12 +112,14 @@ class CandidateMixin(_DecomposerContext):
             )
             left_energy = float(np.sum(np.square(left, dtype=np.float64)))
             right_energy = float(np.sum(np.square(right, dtype=np.float64)))
+            # 能量相等时保留 left，保证结果确定可复现
             chosen = right if right_energy > left_energy else left
             merged[start : start + len(chosen)] = chosen
         intervals = [(start, end) for start, end, _ in (*first.clips, *second.clips)]
         intervals = merge_intervals(intervals, max_gap_seconds=0.10)
         confidence = max(first.confidence, second.confidence)
         embeddings = [first.embedding, second.embedding]
+        # 以各自时长作权重做加权聚合，0.01 秒下限防止除零
         weights = [max(first.duration, 0.01), max(second.duration, 0.01)]
         identity_scores = [
             value
@@ -160,6 +167,7 @@ class CandidateMixin(_DecomposerContext):
     def _duplicate_index(
         self, candidate: _SpeechCandidate, existing: list[_SpeechCandidate]
     ) -> int | None:
+        """在已有候选里找最像的重复项下标；没有达标重复项就返回 None 喵。"""
         best_index = None
         best_score = self.config.duplicate_similarity
         for index, item in enumerate(existing):
@@ -169,6 +177,7 @@ class CandidateMixin(_DecomposerContext):
             item_is_diarization = any(
                 origin.startswith("diarization:") for origin in item.origins
             )
+            # 两项都来自 diarization 且聚类不同时，只比 embedding，不算重复
             if (
                 candidate_is_diarization
                 and item_is_diarization
@@ -186,6 +195,7 @@ class CandidateMixin(_DecomposerContext):
                     best_score = score
                     best_index = index
                 continue
+            # 先看波形余弦：几乎一模一样就直接判重，省得再比 embedding
             left = candidate.audio[: min(len(candidate.audio), len(item.audio))]
             right = item.audio[: len(left)]
             wave_norm = float(np.linalg.norm(left) * np.linalg.norm(right))
@@ -206,13 +216,14 @@ class CandidateMixin(_DecomposerContext):
         candidate: _SpeechCandidate,
         prototypes: dict[int, np.ndarray],
     ) -> int | None:
-        """Attach prototype similarity without applying crosstalk region gating."""
+        """只按原型相似度挂上聚类 id，不做串扰区域门控喵。"""
         if not prototypes:
             return None
         matched = self._match_prototypes(candidate.embedding, prototypes)
         if matched is None:
             return None
         cluster_id, match, _ = matched
+        # 整轨相似度不达标的就不硬塞进已有聚类
         if not self._whole_track_matches(match.similarity):
             return None
         candidate.cluster_id = cluster_id
@@ -228,9 +239,10 @@ class CandidateMixin(_DecomposerContext):
         diarization_cluster_ids: set[int],
         next_cluster_id: int,
     ) -> int:
-        """Merge or append a peeled candidate and update anonymous prototypes."""
+        """把剥离出的盲候选合并或追加进列表，并维护匿名原型，返回更新后的下一个 id 喵。"""
         duplicate = self._duplicate_index(candidate, candidates)
         if duplicate is None:
+            # 新候选没有聚类归属就分配一个新 id 并登记原型
             if candidate.cluster_id is None:
                 candidate.cluster_id = next_cluster_id
                 prototypes[next_cluster_id] = candidate.embedding
@@ -241,6 +253,7 @@ class CandidateMixin(_DecomposerContext):
         if candidate.cluster_id is None:
             candidate.cluster_id = existing.cluster_id
         merged = self._merge_candidates(existing, candidate)
+        # 只刷新匿名聚类的原型，diarization 的聚类原型不动
         if (
             existing.cluster_id is not None
             and existing.cluster_id not in diarization_cluster_ids
@@ -255,6 +268,7 @@ class CandidateMixin(_DecomposerContext):
         normalized_residual: np.ndarray,
         segment: SpeechSegment,
     ) -> float:
+        """给残差语音段打锚点分：RMS 乘以封顶 3 秒的时长，返回分数喵。"""
         start_sample = segment.start_sample
         end_sample = segment.end_sample
         excerpt = normalized_residual[start_sample:end_sample]
@@ -270,6 +284,7 @@ class CandidateMixin(_DecomposerContext):
         *,
         similarity_threshold: float = 0.55,
     ) -> bool:
+        """检查该 embedding 是否与所有种子候选都不够像，像不够就是新声音喵。"""
         vector = l2_normalize(embedding)
         for candidate in seed_candidates:
             similarity = float(np.dot(vector, l2_normalize(candidate.embedding)))
@@ -282,6 +297,7 @@ class CandidateMixin(_DecomposerContext):
         candidates: Sequence[_SpeechCandidate],
         estimated_target: int,
     ) -> list[_SpeechCandidate]:
+        """按时长和置信度排序后选出最终说话人候选，返回排序后的子集喵。"""
         ranked = sorted(
             candidates,
             key=lambda item: (item.duration, item.confidence),
@@ -295,6 +311,7 @@ class CandidateMixin(_DecomposerContext):
         expected = min(max(estimated_target, 1), limit)
         selected = list(ranked[:expected])
         strongest = ranked[0]
+        # 额外候选至少要有主轨时长的 30%，且不低于单轨最短时长，才允许加进来
         minimum_extra = max(
             self.config.min_speaker_track_seconds,
             0.30 * strongest.duration,

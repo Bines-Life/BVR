@@ -1,4 +1,4 @@
-"""SQLite-backed voiceprint profiles with model compatibility checks."""
+"""基于 SQLite 的声纹档案库，带模型兼容性校验喵。"""
 
 from __future__ import annotations
 
@@ -26,11 +26,14 @@ from .errors import (
 )
 from .types import ProfileSummary, RecognitionStatus
 
+# speaker_id 合法性规则：1–64 位字母数字及 ``_.-``，且必须以字母或数字开头。
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 @dataclass(frozen=True)
 class GalleryDecision:
+    """一次匹配判定的结果：状态、原因码、所用阈值与候选差距喵。"""
+
     status: RecognitionStatus
     reason: str
     threshold: float
@@ -38,6 +41,7 @@ class GalleryDecision:
 
 
 def match_cutoff(profile: dict, default: float, override: float | None = None) -> float:
+    """按优先级取判定阈值：显式覆盖 > 档案阈值 > 库校准阈值 > 默认值喵。"""
     if override is not None:
         return override
     if profile.get("threshold") is not None:
@@ -50,12 +54,17 @@ def match_cutoff(profile: dict, default: float, override: float | None = None) -
 def decide_match(
     ranked: list[dict], config: EngineConfig, threshold: float | None = None
 ) -> GalleryDecision:
-    """Apply the same open-set decision to recordings, regions and tracks."""
+    """对录整段、区域和轨道统一套用同一套开放集判定规则喵。
+
+    排序后的候选为空判 ``UNKNOWN``；最高分低于阈值判 ``UNKNOWN``；与第二名
+    的差距小于 ``match_margin`` 判 ``AMBIGUOUS``；否则才是 ``IDENTIFIED``。
+    """
     cutoff = config.match_threshold if threshold is None else threshold
     if not ranked:
         return GalleryDecision(RecognitionStatus.UNKNOWN, "gallery_empty", cutoff, None)
     top = ranked[0]
     cutoff = match_cutoff(top, config.match_threshold, threshold)
+    # 只有一名候选时没有「第二名」可比较，margin 记为 None，不做差距判罚。
     margin = float(top["score"] - ranked[1]["score"]) if len(ranked) > 1 else None
     if top["score"] < cutoff:
         return GalleryDecision(
@@ -69,10 +78,12 @@ def decide_match(
 
 
 def _utc_now() -> str:
+    """返回精确到秒的 UTC ISO 时间串，统一各时间戳格式喵。"""
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _embedding_to_blob(embedding: np.ndarray, dim: int) -> bytes:
+    """校验维度与有限性后，把 embedding 归一化成小端 float32 字节存库喵。"""
     vector = np.asarray(embedding, dtype="<f4").reshape(-1)
     if vector.shape != (dim,):
         raise ValueError(f"嵌入维度应为 {dim}，实际为 {vector.shape}")
@@ -82,6 +93,7 @@ def _embedding_to_blob(embedding: np.ndarray, dim: int) -> bytes:
 
 
 def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
+    """把库里的二进制向量还原成 float32 数组，并校验维度喵。"""
     vector = np.frombuffer(blob, dtype="<f4").astype(np.float32, copy=True)
     if vector.shape != (dim,):
         raise GalleryError(f"声纹库中的向量维度异常：期望 {dim}，实际 {vector.shape}")
@@ -90,17 +102,21 @@ def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
 
 @dataclass(frozen=True)
 class GallerySearchSnapshot:
-    """Prototypes and decision thresholds from one SQLite read."""
+    """同一次 SQLite 读事务里拿到的原型与判定阈值快照喵。"""
 
     embedding_dim: int
     profiles: tuple[tuple[sqlite3.Row, np.ndarray], ...]
     enrollments: tuple[tuple[str, np.ndarray], ...] = ()
 
     def __len__(self) -> int:
+        """快照里的档案（原型）数量喵。"""
         return len(self.profiles)
 
     def enrollment_margin(self, embedding: np.ndarray, owner: str) -> float | None:
-        """Compare the best individual registration of the owner and any rival."""
+        """比较该主人单条注册样本的最佳得分与其他人的最佳得分喵。
+
+        主人样本不足 2 条或没有其他人时返回 ``None``，表示无法比较。
+        """
         query = l2_normalize(embedding)
         own = [
             float(sample @ query) for name, sample in self.enrollments if name == owner
@@ -113,29 +129,35 @@ class GallerySearchSnapshot:
         return max(own) - max(others)
 
     def supports_recording(self, embedding: np.ndarray, owner: str) -> bool:
-        """Check each registration against same-speaker and background means."""
+        """逐条注册样本检查：是否更贴近同人模板而非背景身份喵。
+
+        条件不满足（档案不足 3 个或主人样本不足 2 条且去重后仍不足 2 条）时
+        直接放行返回 ``True``；同人样本自身平均余弦不高于背景时同样放行。
+        """
         if len(self) < 3:
             return True
         samples = [v for name, v in self.enrollments if name == owner]
         if len(samples) < 2:
             return True
-        # Repeating the same registration adds no same-speaker observation.
+        # 重复的同一注册样本不会带来新的同人观测，先去重。
         templates = np.unique(np.stack(samples), axis=0)
         if len(templates) < 2:
             return True
         genuine = mean_cosines_to_others(list(templates))
         rivals = [v for row, v in self.profiles if row["id"] != owner]
-        # Each other identity contributes once, independent of its sample count.
+        # 每个其他身份只算一次，与该身份的样本条数无关。
         background = templates @ np.mean(rivals, axis=0, dtype=np.float64)
         if np.any(genuine <= background):
             return True
         scores = templates @ l2_normalize(embedding)
+        # 至少要有一条样本的得分越过同人与背景得分的中点才算支持。
         return bool(np.any(scores >= (genuine + background) / 2))
 
     @cached_property
     def _centered_space(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
+        """惰性计算去均值并重新归一化的原型空间，供中心化复核复用喵。"""
         prototypes = np.stack([vector for _, vector in self.profiles])
         mean = prototypes.mean(axis=0)
         centered = prototypes - mean
@@ -144,19 +166,24 @@ class GallerySearchSnapshot:
         return prototypes, mean, centered, indices
 
     def center_embeddings(self, unit_vectors: np.ndarray) -> np.ndarray:
-        """Center unit query vectors in this gallery and restore their unit length."""
+        """把单位查询向量减去库均值后再恢复单位长度喵。"""
         delta = unit_vectors - self._centered_space[1]
         return delta / np.maximum(np.linalg.norm(delta, axis=-1, keepdims=True), 1e-12)
 
     def supports_centered(
         self, embedding: np.ndarray, owner: str, threshold: float, margin: float
     ) -> bool:
-        """Cross-check an accepted raw winner after removing the gallery mean."""
+        """在原空间与去均值空间的平均分数上，复核已通过原始判定的胜者喵。
+
+        档案不超过 2 个时直接放行；否则要求复核分数过阈值，且与其余最高分
+        的差距不小于 ``margin``。
+        """
         if len(self) <= 2:
             return True
         prototypes, mean, centered, indices = self._centered_space
         query = l2_normalize(embedding)
         delta = query - mean
+        # 一半原始余弦、一半去均值余弦，折中两种空间的偏差。
         fused = (
             prototypes @ query
             + centered @ delta / max(float(np.linalg.norm(delta)), 1e-12)
@@ -167,6 +194,11 @@ class GallerySearchSnapshot:
         )
 
     def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
+        """把查询 embedding 与全部原型做余弦相似度并降序返回候选字典喵。
+
+        同分时按 ``speaker_id`` 字典序排，保证结果稳定；``top_k`` 为 ``None``
+        时不截断。
+        """
         query = np.asarray(embedding, dtype=np.float32).reshape(-1)
         if query.shape != (self.embedding_dim,):
             raise ValueError(f"查询嵌入维度应为 {self.embedding_dim}")
@@ -192,13 +224,17 @@ class GallerySearchSnapshot:
 
 
 class Gallery:
-    """Persistent speaker gallery bound to one embedding model fingerprint."""
+    """绑定到单个 embedding 模型指纹的持久化说话人声纹库喵。"""
 
+    # metadata 表里的 schema 版本号，格式变更时递增，别乱动呢。
     SCHEMA_VERSION = "1"
 
     @staticmethod
     def stored_model_id(path: Path) -> str | None:
-        """Read the recipe before choosing a naming model; an empty DB has none."""
+        """在选择命名模型之前先读出库里的配方标识，空库返回 ``None``喵。
+
+        用只读 URI 打开数据库，所以不会顺手创建或改动文件。
+        """
         try:
             uri = path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -223,6 +259,7 @@ class Gallery:
         model_sha256: str,
         embedding_dim: int,
     ):
+        """打开或初始化声纹库，并校验其模型指纹与当前配置一致喵。"""
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.model_id = model_id
@@ -235,6 +272,11 @@ class Gallery:
 
     @contextmanager
     def _connection(self, *, write: bool = False):
+        """提供一个自动收尾的 SQLite 连接；``write=True`` 时包一层立即事务喵。
+
+        写事务用 ``BEGIN IMMEDIATE`` 提前拿写锁，避免并发下升级锁失败；异常时
+        回滚（回滚失败也吞掉，保留原始异常），最后一定关闭连接。
+        """
         connection = sqlite3.connect(
             self.path,
             timeout=30.0,
@@ -261,6 +303,7 @@ class Gallery:
             connection.close()
 
     def _initialize(self) -> None:
+        """建表、开启 WAL，并校验 metadata 里的 schema 与模型指纹喵。"""
         with self._schema_lock:
             try:
                 with sqlite3.connect(self.path, timeout=30.0) as setup:
@@ -304,6 +347,7 @@ class Gallery:
                     )
                     for statement in statements:
                         connection.execute(statement)
+                    # metadata 记录当前库应有的 schema 版本、模型标识、权重摘要和维度。
                     expected = {
                         "schema_version": self.SCHEMA_VERSION,
                         "model_id": self.model_id,
@@ -314,6 +358,7 @@ class Gallery:
                         row["key"]: row["value"]
                         for row in connection.execute("SELECT key, value FROM metadata")
                     }
+                    # 全新库（metadata 为空）直接把期望值写进去。
                     if not existing:
                         connection.executemany(
                             "INSERT INTO metadata(key, value) VALUES(?, ?)",
@@ -323,6 +368,7 @@ class Gallery:
                         for key, value in expected.items():
                             actual = existing.get(key)
                             if actual != value:
+                                # 特判旧版整段原声配方的库，给一句可操作的迁移提示。
                                 if (
                                     key == "model_id"
                                     and value == f"{actual}:gated-enhancement"
@@ -340,6 +386,7 @@ class Gallery:
 
     @staticmethod
     def _validate_id(speaker_id: str) -> str:
+        """校验 ``speaker_id`` 是否符合命名规则，通过后原样返回喵。"""
         if not isinstance(speaker_id, str) or not _ID_RE.fullmatch(speaker_id):
             raise ValueError(
                 "speaker_id 须为 1–64 位字母、数字、点、下划线或连字符，且以字母或数字开头"
@@ -357,6 +404,11 @@ class Gallery:
         enrollments: list[dict] | None = None,
         replace: bool = False,
     ) -> bool:
+        """插入或替换一条说话人档案，并写入可选的注册样本列表喵。
+
+        返回是否覆盖了已存在的档案；``replace=False`` 且档案已存在时抛
+        :class:`ProfileExistsError`。替换时会先清掉旧的 enrollments。
+        """
         speaker_id = self._validate_id(speaker_id)
         if threshold is not None:
             threshold = float(threshold)
@@ -378,6 +430,7 @@ class Gallery:
                     f"说话人 {speaker_id} 已存在；如需覆盖请显式使用 replace"
                 )
             replaced = previous is not None
+            # 替换时保留最初的 created_at，只刷新 updated_at，方便追溯。
             created_at = previous["created_at"] if previous is not None else now
             if replaced:
                 connection.execute(
@@ -423,6 +476,7 @@ class Gallery:
                         encoded_metadata,
                     ),
                 )
+            # 注册样本逐条落库，任何一条向量不合法都会让整笔事务回滚。
             for item in enrollments or []:
                 item_blob = _embedding_to_blob(item["embedding"], self.embedding_dim)
                 connection.execute(
@@ -442,6 +496,10 @@ class Gallery:
         return replaced
 
     def get_profile(self, speaker_id: str) -> dict:
+        """按 id 取一条完整档案字典，不存在时抛 :class:`ProfileNotFoundError`喵。
+
+        ``gallery_threshold`` 是从 metadata 表里带出来的库级校准阈值，可能为 None。
+        """
         speaker_id = self._validate_id(speaker_id)
         with self._connection() as connection:
             row = connection.execute(
@@ -463,6 +521,7 @@ class Gallery:
         }
 
     def list_profiles(self) -> list[ProfileSummary]:
+        """列出全部档案摘要（含注册样本条数），按创建时间和 id 排序喵。"""
         with self._connection() as connection:
             rows = connection.execute(
                 """
@@ -489,6 +548,7 @@ class Gallery:
         ]
 
     def delete_profile(self, speaker_id: str) -> None:
+        """删除指定档案；外键级联会一并清掉它的注册样本，不存在则报错喵。"""
         speaker_id = self._validate_id(speaker_id)
         with self._connection(write=True) as connection:
             cursor = connection.execute(
@@ -498,6 +558,7 @@ class Gallery:
                 raise ProfileNotFoundError(f"说话人 {speaker_id} 不存在")
 
     def rename_profile(self, speaker_id: str, display_name: str) -> None:
+        """修改档案显示名，空名称会拒绝，档案不存在则报错喵。"""
         speaker_id = self._validate_id(speaker_id)
         name = display_name.strip()
         if not name:
@@ -511,6 +572,7 @@ class Gallery:
                 raise ProfileNotFoundError(f"说话人 {speaker_id} 不存在")
 
     def set_threshold(self, speaker_id: str, threshold: float | None) -> None:
+        """设置或清除单个档案的专属阈值，传 ``None`` 表示回退到库级阈值喵。"""
         speaker_id = self._validate_id(speaker_id)
         if threshold is not None:
             threshold = float(threshold)
@@ -527,16 +589,17 @@ class Gallery:
     def calibrate_threshold(
         self, *, minimum: float, target_far: float = 0.05, apply: bool = False
     ) -> dict:
-        """Estimate an open-set cutoff by holding each enrolled identity out.
+        """用留一法估计开放集判定阈值：每次把某个身份当成冒名者试探喵。
 
-        Each person counts once at their hardest trial against any other
-        profile, regardless of how many enrollment recordings they supplied.
+        每个说话人只算一次最难的试探（与其他任意档案的最高相似度），不管他
+        注册了多少条录音。``apply=True`` 时把结果写入 metadata 表的
+        ``match_threshold``，否则只计算不改库。
         """
         if not 0 <= minimum <= 1 or not 0 <= target_far <= 1:
             raise ValueError("minimum 与 target_far 必须在 0 到 1 之间")
         with self._connection(write=apply) as db:
             if not apply:
-                # Keep prototypes and recordings in the same snapshot.
+                # 只读场景下开一个只读事务，保证原型和注册样本来自同一快照。
                 db.execute("BEGIN")
             profiles = {}
             for row in db.execute("SELECT id, embedding FROM profiles"):
@@ -544,12 +607,13 @@ class Gallery:
                 try:
                     profiles[row["id"]] = l2_normalize(vector)
                 except ValueError:
-                    continue  # Old galleries can contain zero prototypes, as in search().
+                    continue  # 旧库里可能存着零向量原型，和 search() 一样跳过。
             if len(profiles) < 2:
                 raise GalleryError("开放集校准需要至少两位不同的说话人提供有效声纹")
 
             def best_impostor(speaker: str, probe: np.ndarray) -> float:
-                # Match the precision and inclusive cutoff used by search().
+                """返回试探向量与其他说话人原型的最高相似度（冒名得分）喵。"""
+                # 精度与闭区间截断方式与 search() 保持一致，阈值才对得上。
                 return min(
                     1.0,
                     max(
@@ -569,16 +633,18 @@ class Gallery:
                     probe = l2_normalize(vector)
                 except ValueError:
                     continue
+                # 对每个说话人保留最像别人的那一条注册样本作为最难试探。
                 hardest[speaker] = max(
                     hardest.get(speaker, -1.0), best_impostor(speaker, probe)
                 )
+            # 没有注册样本的档案就用它的原型自己当试探向量。
             for speaker in profiles.keys() - hardest.keys():
                 hardest[speaker] = best_impostor(speaker, profiles[speaker])
             scores = sorted(hardest.values(), reverse=True)
             allowed = math.floor(target_far * len(scores))
             threshold = minimum
             if allowed < len(scores):
-                # >= accepts ties, so exclude the first score outside the budget.
+                # 判定用 >=，等于阈值的分数也会被接受，所以阈值要略高于预算外第一名。
                 threshold = max(minimum, math.nextafter(scores[allowed], math.inf))
             if threshold > 1:
                 raise GalleryError("其他档案中有相同声纹，当前目标误接受率无法达到")
@@ -596,14 +662,21 @@ class Gallery:
         }
 
     def clear_calibrated_threshold(self) -> None:
+        """删掉 metadata 里的库级校准阈值，让判定回退到配置默认值喵。"""
         with self._connection(write=True) as db:
             db.execute("DELETE FROM metadata WHERE key='match_threshold'")
 
     def search_snapshot(
         self, *, include_enrollments: bool = False
     ) -> GallerySearchSnapshot:
+        """把当前全部原型与可选注册样本读成一份内存快照喵。
+
+        用快照而不是逐次查库，是为了让一次识别里的多次比较基于同一份数据。
+        旧库里未归一化或零向量原型会被跳过。
+        """
         with self._connection() as connection:
             if include_enrollments:
+                # 需要同时读两张表时开事务，保证两边数据来自同一时刻。
                 connection.execute("BEGIN")
             rows = connection.execute(
                 """SELECT id, display_name, embedding, threshold, metadata,
@@ -620,7 +693,7 @@ class Gallery:
         profiles = []
         for row in rows:
             vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
-            # Older galleries also accepted unnormalized and zero prototypes.
+            # 旧版本声纹库允许存在未归一化或零向量原型，这里逐条容错跳过。
             try:
                 unit = l2_normalize(vector)
             except ValueError:
@@ -631,6 +704,7 @@ class Gallery:
         names = {row["id"] for row, _ in profiles}
         enrollments = []
         for name, blob in examples:
+            # 只保留仍然存在且向量合法的注册样本，孤儿记录直接忽略。
             if name in names:
                 vector = _blob_to_embedding(blob, self.embedding_dim)
                 try:
@@ -642,11 +716,15 @@ class Gallery:
         )
 
     def search(self, embedding: np.ndarray, *, top_k: int | None = None) -> list[dict]:
+        """直接对当前库做一次相似度搜索，返回排序后的候选字典列表喵。"""
         return self.search_snapshot().search(embedding, top_k=top_k)
 
 
 def profile_db_is_locked(path: Path | str, timeout: float = 0.0) -> bool:
-    """Return whether another writer currently holds the gallery transaction lock."""
+    """检查是否有别的写入方正占着声纹库的写事务锁喵。
+
+    会最多轮询 ``timeout`` 秒；能拿到并立刻回滚 ``BEGIN IMMEDIATE`` 就说明没锁。
+    """
     end = time.monotonic() + max(0.0, timeout)
     while True:
         try:
@@ -655,6 +733,7 @@ def profile_db_is_locked(path: Path | str, timeout: float = 0.0) -> bool:
                 connection.execute("ROLLBACK")
             return False
         except sqlite3.OperationalError:
+            # 拿不到写锁就等 50 ms 再试，直到超过截止时间才算被占用。
             if time.monotonic() >= end:
                 return True
             time.sleep(0.05)

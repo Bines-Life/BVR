@@ -1,1 +1,1 @@
-"""Speaker-clustering regression tests."""
+"""说话人聚类的回归测试包，专门盯着聚类结果别乱分人喵。"""

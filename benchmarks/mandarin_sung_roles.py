@@ -1,4 +1,4 @@
-"""Matched Chinese mixtures: the same performer either sings or speaks the lyrics."""
+"""对齐的普通话混音：同一位表演者要么唱要么念同一句歌词，看模型分不分得清喵。"""
 
 import argparse
 import hashlib
@@ -10,8 +10,8 @@ import numpy as np
 from mandarin_fragments import check_sources
 from mandarin_soundtracks import MIR, RATE, _read, _utterance, active
 
-# Two new reader / singer pairs selected before any BVR run. Each tuple fixes
-# a stereo karaoke recording (backing left, singer right) and a spoken reading.
+# 两组全新的朗读者/歌手，在任何 BVR 运行之前就选定了；
+# 每个元组固定一份立体声 KTV 录音（左伴奏右歌手）和一段朗读录音喵。
 READERS = (
     (
         1200,
@@ -49,6 +49,7 @@ SINGERS = (
 
 
 def media(root, name, folder, digest, fetch):
+    """读取素材文件，不存在时按需下载，并且哈希必须匹配清单，不然就报错喵。"""
     path = root / (name + ".wav")
     if not path.exists() and fetch:
         url = MIR.rsplit("Wavfile/", 1)[0] + folder + "/" + path.name
@@ -63,11 +64,12 @@ def media(root, name, folder, digest, fetch):
 
 
 def _level(z, mask, target):
+    """按 mask 选中的样点把 z 的 RMS 归一到 target 喵。"""
     return z * target / max(1e-8, np.sqrt(np.mean(z[mask] ** 2)))
 
 
 def _dense(z, length, first=0):
-    """Choose voiced material from the clean recording before mixing."""
+    """从干净的原始录音里挑一段最“密”的 voiced 片段，用它来拼混音喵。"""
     return max(
         range(first, len(z) - length + 1, RATE // 10),
         key=lambda at: active(z[at : at + length]).sum(),
@@ -75,16 +77,19 @@ def _dense(z, length, first=0):
 
 
 def cases(root, fetch=False):
+    """为两位歌手各造唱和念的四种角色组合，产出 (名字, 参考数组, 起点, 重合掩码) 喵。"""
     check_sources(root, fetch, READERS)
     for i, (singer, sung_hash, read_hash) in enumerate(SINGERS):
         song = media(root, singer + "_1_01", "Wavfile", sung_hash, fetch)
         text = media(root, singer + "_1_lyrics", "LyricsWav", read_hash, fetch)
         s, b = song[:, 1], song[:, 0]
+        # d 是要考的那位朗读者，cue 是之前的提示句；把对白、歌声、念白都对齐到同一长度 n 喵。
         d = _utterance(root / (READERS[2 * i][1] + ".wav"))
         cue = _utterance(root / (READERS[2 * i + 1][1] + ".wav"))
         n = min(len(d), round(3.8 * RATE))
         n = n // 160 * 160
 
+        # k 挑歌声最密片段起点，sp 挑念白最密片段起点，两者都只基于干净录音喵。
         k = _dense(s, n, round(2.4 * RATE))
         sp = _dense(text, n)
         query = s[k : k + n]
@@ -95,12 +100,13 @@ def cases(root, fetch=False):
         lead = len(cue) + round(0.5 * RATE)
         start = lead + k
         g = 0.055
+        # 三路信号统一按重合段的 RMS 归一到 ~0.055（伴奏 0.040），响度上不偏袒任何一方喵。
         sung = _level(s, slice(k, k + n), g)
         sung *= g / np.sqrt(np.mean(sung[k : k + n][mask] ** 2))
         spoken = _level(talk, mask, g)
         bed = _level(b[k : k + n], mask, 0.040)
         for role in ("song", "reading", "switch", "reader-only"):
-            # Separate reference channels: narrator, singing, spoken lyrics, accompaniment.
+            # 分开的参考声道：朗读人 0、歌声 1、念白 2、伴奏 3 喵。
             ref = np.zeros((4, lead + len(s) + RATE // 2), "float32")
             ref[0, : len(cue)] = _level(cue, slice(None), g)
             ref[0, start : start + n] = _level(d, mask, g)
@@ -108,11 +114,13 @@ def cases(root, fetch=False):
             ref[3, lead : lead + len(b)] = b * (
                 np.linalg.norm(bed) / np.linalg.norm(b[k : k + n])
             )
+            # switch 在中点由歌转念，song 全段唱，reader-only 只有朗读没有念白切换喵。
             sw = n // 2 if role == "switch" else (n if role == "song" else 0)
             if sw < n:
                 ref[1, start + sw : start + n] = 0
                 if role != "reader-only":
                     ref[2, start + sw : start + n] = spoken[sw:]
+                # 交接处各加 8 ms 淡出/淡入，避免硬边造成宽带脉冲干扰判断喵。
                 fade = round(0.008 * RATE)
                 ref[1, start + sw - fade : start + sw] *= np.linspace(1, 0, fade)
                 ref[2, start + sw : start + sw + fade] *= np.linspace(0, 1, fade)
@@ -120,10 +128,12 @@ def cases(root, fetch=False):
 
 
 def measure(project, refs, start, mask):
+    """把每条输出轨分别整段/前半/后半对参考轨做最小二乘，看串扰来自哪一段喵。"""
     from mandarin_soundtracks import _read
 
     tl = json.loads((project / "timeline.json").read_text())
     ix = np.flatnonzero(mask)
+    # 分整段、前半、后半三组统计增益，方便确认翻车是在切换点前还是后喵。
     groups = {
         "whole": ix,
         "first_half": ix[ix < len(mask) // 2],
@@ -148,6 +158,7 @@ def measure(project, refs, start, mask):
 
 
 def main():
+    """跑完所有演唱/朗读角色组合，把逐轨增益报告写到 scores.json 喵。"""
     from bvr import Decomposer, DecompositionConfig
 
     p = argparse.ArgumentParser(description=__doc__)

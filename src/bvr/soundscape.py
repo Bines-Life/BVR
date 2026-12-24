@@ -1,4 +1,4 @@
-"""Windowed sound-event families used to label background tracks."""
+"""按窗口切分的音效大类（family）及背景轨标签喵。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,13 @@ from .semantic import SemanticAssessor
 
 @dataclass(frozen=True)
 class SoundscapeFrame:
+    """单个时间窗的音效分类结果喵。
+
+    ``family`` 是主打大类（可能为 ``"unknown"``），``confidence`` 是它对应的
+    最高分；``speech_probability`` 单独保存语音分数，``events`` 与 ``scores``
+    分别是原始标签 top5 和各 family 分数。
+    """
+
     start: float
     end: float
     family: str
@@ -24,6 +31,8 @@ class SoundscapeFrame:
 
 @dataclass(frozen=True)
 class EventRegion:
+    """把连续同类的帧合并后得到的事件区间喵。"""
+
     start: float
     end: float
     family: str
@@ -32,11 +41,12 @@ class EventRegion:
 
     @property
     def duration(self) -> float:
+        """区间时长（秒）。"""
         return self.end - self.start
 
 
 class SoundscapeAnalyzer:
-    """Classify background audio into time-indexed music/animal/environment frames."""
+    """把背景音频切成带时间索引的音乐/动物/环境帧并分类喵。"""
 
     def __init__(
         self,
@@ -46,25 +56,30 @@ class SoundscapeAnalyzer:
         hop_seconds: float = 1.0,
         confidence_threshold: float = 0.30,
     ):
+        """保存分析器参数；窗口和步长必须为正，否则直接抛 ``ValueError``喵。"""
         if window_seconds <= 0 or hop_seconds <= 0:
             raise ValueError("soundscape window and hop must be positive")
         self.assessor = assessor
         self.window_seconds = float(window_seconds)
         self.hop_seconds = float(hop_seconds)
+        # 最高 family 分数低于该阈值时统一判成 "unknown"。
         self.confidence_threshold = float(confidence_threshold)
 
     def frames(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> list[SoundscapeFrame]:
+        """按步长输出每个时间格子的 ``SoundscapeFrame``，音频为空返回空列表喵。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         duration = len(audio) / float(sample_rate)
         if duration <= 0:
             return []
+        # 至少产出 1 帧：极短音频向上取整后也有一帧可看。
         frame_count = max(1, math.ceil(duration / self.hop_seconds))
         result: list[SoundscapeFrame] = []
         for index in range(frame_count):
             start = index * self.hop_seconds
             end = min(duration, start + self.hop_seconds)
+            # 以当前格子中心为中心取一个完整窗，再把窗夹回 [0, duration] 内。
             center = (start + end) / 2.0
             window_start = max(0.0, center - self.window_seconds / 2.0)
             window_end = min(duration, window_start + self.window_seconds)
@@ -74,9 +89,11 @@ class SoundscapeAnalyzer:
             window = audio[first:last]
             target = round(self.window_seconds * sample_rate)
             if len(window) < target:
+                # 首尾窗口不足整窗时补零，模型输入长度必须固定。
                 window = np.pad(window, (0, target - len(window)))
             probabilities = self.assessor.probabilities(window, sample_rate)
             scores = family_scores(probabilities)
+            # speech 单独拎出来汇报，不参与后面「非语音 family」的竞争。
             speech = scores.pop("speech")
             family, confidence = max(scores.items(), key=lambda item: item[1])
             if confidence < self.confidence_threshold:
@@ -101,16 +118,23 @@ class SoundscapeAnalyzer:
 
 
 def smooth_and_merge_frames(frames: list[SoundscapeFrame]) -> list[EventRegion]:
+    """先抹掉孤立单帧的类别抖动，再把连续同类帧合成 ``EventRegion``喵。
+
+    平滑规则：若某帧前后邻居同类、且和它自己不同，就把该帧改成邻居的类别。
+    合并后的区间置信度取帧均值，``events`` 取区间内各标签的最大概率 top5。
+    """
     if not frames:
         return []
     labels = [frame.family for frame in frames]
     smoothed = list(labels)
+    # 只处理内部帧，首尾帧没有两侧邻居可对照，保持原样。
     for index in range(1, len(labels) - 1):
         if labels[index - 1] == labels[index + 1] != labels[index]:
             smoothed[index] = labels[index - 1]
     regions: list[EventRegion] = []
     start_index = 0
     for index in range(1, len(frames) + 1):
+        # 超出末尾也要收口，所以循环会走到 len(frames) 这个哨兵下标。
         boundary = index == len(frames) or smoothed[index] != smoothed[start_index]
         if not boundary:
             continue

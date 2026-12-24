@@ -1,4 +1,4 @@
-"""Add transcripts to a v1 project while retaining all existing timeline fields."""
+"""给 v1 工程补上转写结果，同时保留原有时间轴的全部字段喵。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 def _read_clips(track: dict) -> list[TimelineClip] | None:
+    """读取语音轨里的 clips 区间列表；没有该字段返回 `None`，结构非法时抛 `BvrError`。"""
     if "clips" not in track:
         return None
     if not isinstance(track["clips"], list):
@@ -26,6 +27,7 @@ def _read_clips(track: dict) -> list[TimelineClip] | None:
         if not isinstance(clip, dict):
             raise BvrError("无效的语音片段")
         start, end = clip.get("start_ms"), clip.get("end_ms")
+        # 用 type 而不是 isinstance，bool 混进来当整数可不行喵。
         if type(start) is not int or type(end) is not int or not 0 <= start <= end:
             raise BvrError(f"无效的语音片段区间：{start}, {end}")
         result.append(TimelineClip(start, end))
@@ -33,9 +35,11 @@ def _read_clips(track: dict) -> list[TimelineClip] | None:
 
 
 def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, Any]:
+    """对工程里所有语音轨跑转写，返回补全后的时间轴字典并原子写出 `timeline.asr.json`。"""
     manifest = path / "timeline.json" if path.is_dir() else path
     root = manifest.parent.resolve()
     timeline = json.loads(manifest.read_text(encoding="utf-8"))
+    # 只认 bvr.timeline.v1，版本不对就别硬写坏文件。
     if (
         not isinstance(timeline, dict)
         or timeline.get("schema_version") != "bvr.timeline.v1"
@@ -46,6 +50,7 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
     for track in timeline["tracks"]:
         if not isinstance(track, dict) or "kind" not in track:
             raise BvrError("工程轨道信息无效")
+        # 非语音轨（音乐、伴奏之类）原样保留，不碰。
         if track["kind"] != "speech":
             continue
         track_id, file = track.get("track_id"), track.get("file")
@@ -57,6 +62,7 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
         ):
             raise BvrError("语音轨缺少 track_id 或 file")
         audio = (root / file).resolve()
+        # 防止 track 的 file 写成 ../ 之类的路径把工程外的文件读进来。
         if not audio.is_relative_to(root):
             raise BvrError(f"语音轨文件位于工程目录之外：{file}")
         utterances = transcriber.transcribe(
@@ -78,6 +84,7 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
     output = root / "timeline.asr.json"
     temporary: Path | None = None
     try:
+        # 先写同目录临时文件再 os.replace，写一半崩了也不会留下残破的 json。
         with NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=root, suffix=".tmp", delete=False
         ) as temp:
@@ -86,6 +93,7 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
             temp.write("\n")
         os.replace(temporary, output)
     finally:
+        # 成功替换后临时文件已不存在，missing_ok 让清理不报错。
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return timeline

@@ -1,4 +1,4 @@
-"""CLI command for multitrack decomposition."""
+"""多轨分解子命令，把混合音频拆成带标签、时间对齐的工程喵。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from .common import _emit
 
 
 def _cmd_decompose(args: argparse.Namespace) -> int:
+    """执行 `bvr decompose`，把命令行选项映射成 `DecompositionConfig` 并输出工程摘要喵。"""
+    # `--threads` 不给时默认 2 线程，够稳也不至于把机器吃满。
     config = DecompositionConfig(
         num_threads=args.threads or 2,
         auto_download=not args.offline,
@@ -49,6 +51,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
     if args.json:
         _emit(project.to_dict(), json_mode=True)
         return 0
+    # 文本模式只统计两类轨道的数量：语音轨单独算，其余归为背景/事件。
     speech_tracks = [
         track for track in project.tracks if track.kind is TrackKind.SPEECH
     ]

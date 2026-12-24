@@ -1,3 +1,5 @@
+"""模型清单与离线校验：校验和、文件大小、缺失与损坏的区分都要对喵。"""
+
 from __future__ import annotations
 
 import pytest
@@ -16,6 +18,7 @@ from bvr.models import (
 
 
 def test_manifest_pins_checksums_and_sizes() -> None:
+    """清单里要包含这几个核心模型，每个条目都得钉死 sha256、大小和 https 地址。"""
     assert {
         CAMPPUS_MODEL,
         SILERO_VAD_MODEL,
@@ -30,6 +33,7 @@ def test_manifest_pins_checksums_and_sizes() -> None:
 
 
 def test_status_reports_missing_models_without_network(tmp_path) -> None:
+    """空目录下查状态：不联网，每个资产都报一条，且全部标成不存在、无效。"""
     rows = model_status(tmp_path)
     assert len(rows) == len(MODEL_ASSETS)
     assert {r["key"] for r in rows} == {a.key for a in MODEL_ASSETS}
@@ -38,10 +42,12 @@ def test_status_reports_missing_models_without_network(tmp_path) -> None:
 
 
 def test_offline_mode_distinguishes_missing_and_corrupt_models(tmp_path) -> None:
+    """离线模式下：文件缺失抛 ModelUnavailableError，文件在但内容坏掉抛 ModelChecksumError。"""
     with pytest.raises(ModelUnavailableError):
         ensure_models(
             tmp_path, include_denoiser=False, include_semantic=False, download=False
         )
+    # 写一份假内容顶替 CAMPPUS 权重，校验和必然对不上。
     (tmp_path / CAMPPUS_MODEL.filename).write_bytes(b"corrupt")
     with pytest.raises(ModelChecksumError):
         ensure_models(

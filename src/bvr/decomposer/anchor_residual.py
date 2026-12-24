@@ -1,4 +1,4 @@
-"""Verify a three-way solution by holding out a known waveform and checking the other two."""
+"""留出一个已知波形做锚点，再核对其余两个，用这种方式验证三路分解方案喵。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .stereo_validation import _distinct_voices, _speech_excerpts
 from .sung_evidence import correlation
 from .types import _SpeechCandidate
 
+# 锚点核验后附加到来源链上的标记
 ANCHOR_CHECK = "residual_checked_against_three_way_mixture"
 
 
@@ -24,7 +25,9 @@ def anchored_three(
     old: list[_SpeechCandidate],
     views: list[np.ndarray],
 ) -> list[_SpeechCandidate] | None:
+    """已有一路结果时尝试扩展成三路并交叉验证，不成功就返回 None 喵。"""
     r = engine.sample_rate
+    # 只接受「原有恰好一路、允许三说话人、音频在 2～8 秒之间」的情形
     if len(old) != 1 or engine.config.max_speakers < 3 or not 2 * r <= len(x) <= 8 * r:
         return None
     g = old[0]
@@ -35,12 +38,14 @@ def anchored_three(
     aff = np.array([correlation(g.audio, z) for z in signals])
     j = int(np.argmax(aff))
     others = [v for k, v in enumerate(signals) if k != j]
+    # 锚点必须与其中一路高度吻合、与另外两路几乎无关，且波形本身也够接近
     if (
         aff[j] < 0.95
         or any(abs(correlation(g.audio, v)) > 0.13 for v in others)
         or np.linalg.norm(signals[j] - g.audio) > 0.28 * np.linalg.norm(signals[j])
     ):
         return None
+    # 把锚点减掉，在残差上单独再拆出剩下的两路
     rem = x - g.audio
     remaining_views = separation_views(engine, rem)
     pair = independent_window(engine, rem, views=remaining_views)
@@ -48,7 +53,7 @@ def anchored_three(
         pair = prompted_dialogue(engine, rem, [], views=remaining_views)
     if not pair or len(pair) != 2:
         return None
-    # The second pass must reproduce both of the other ORIGINAL mixture images.
+    # 第二遍拆出的两路必须复现原来混音里另外两个图像，顺序可以互换
     if not any(
         all(correlation(c.audio, z) > 0.93 for c, z in zip(pair, order, strict=True))
         for order in (others, others[::-1])
@@ -56,6 +61,7 @@ def anchored_three(
         return None
     v = _speech_excerpts(engine, g)
     for i, c in enumerate(pair):
+        # 子说话人的身份不能和锚点撞车
         if g.speaker_id and c.speaker_id == g.speaker_id:
             return None
         w = _speech_excerpts(engine, c)
@@ -70,8 +76,8 @@ def anchored_three(
             )
         ):
             continue
-        # Check the anchor against each child too; the children being distinct
-        # from one another does not prove they are different from the anchor.
+        # 还要把锚点分别和每个子说话人核对；两个子说话人彼此不同，
+        # 并不能证明它们都和锚点不同
         observed = x - pair[1 - i].audio
         zs = [g.audio, c.audio]
         if not (

@@ -1,4 +1,4 @@
-"""Discover an unexported song from two processing orders and repeated sung phrases."""
+"""用两种处理顺序和重复出现的唱句，找出还没被导出的那首歌喵。"""
 
 from dataclasses import replace
 
@@ -11,11 +11,13 @@ from .music_first_activity import _fit_music_stems
 from .soundtrack_gaps import overlap
 from .sung_evidence import correlation, scores
 
+# 影视配乐歌手恢复路线的来源标记
 ORIGIN = "soundtrack:cinematic_singer"
 
 
 def _estimates(model, audio, rate):
-    # Recurrent time context is bounded independently of program length.
+    """按 4 秒分块、左右各带 2 秒上下文跑模型，返回两路输出喵。"""
+    # 循环时间上下文与节目总长无关地限制在固定窗口内
     result = np.empty((2, len(audio)), np.float32)
     for start in range(0, len(audio), 4 * rate):
         end = min(len(audio), start + 4 * rate)
@@ -25,6 +27,7 @@ def _estimates(model, audio, rate):
 
 
 def _proposals(engine, model, mix, vocal, background, tracks):
+    """生成候选唱歌片段，逐个产出 `(偏移, 各部分, 伴奏, singing 分数)` 元组喵。"""
     r = engine.sample_rate
     dialogue, music = _estimates(model, mix, r)
     result = _fit_music_stems(music, *engine._music.separate(music, r))
@@ -32,6 +35,7 @@ def _proposals(engine, model, mix, vocal, background, tracks):
         return
     singer, bed, _ = result
     refs = []
+    # 以 1.5 秒步长、3 秒窗滑过混音，挑出像唱歌且没被对话/伴奏污染的参考片段
     for lo in range(0, len(mix) - 3 * r + 1, 3 * r // 2):
         sl = slice(lo, lo + 3 * r)
         s = singer[sl]
@@ -42,8 +46,8 @@ def _proposals(engine, model, mix, vocal, background, tracks):
         ):
             continue
         refs.append((lo, engine._embedder.embed(normalize_level(s), r)))
-    # Changing the order exposes bleed from different sources: Spleeter(film music)
-    # and film music(Spleeter vocals). Require a second, nonoverlapping sung phrase.
+    # 换处理顺序能暴露出不同来源的串音：Spleeter(影视音乐) 与 影视音乐(Spleeter 人声)。
+    # 因此要求存在第二句不重叠、但 embedding 相近的唱句才算数
     repeated = [
         lo
         for lo, v in refs
@@ -59,6 +63,7 @@ def _proposals(engine, model, mix, vocal, background, tracks):
     for lo in repeated:
         sl = slice(lo, lo + 3 * r)
         s, v, d = singer[sl], reverse[sl], dialogue[sl]
+        # 两种顺序得到的同段人声必须足够一致，否则说明是幻觉
         if correlation(s, v) < 0.45:
             continue
         parts = {}
@@ -78,29 +83,32 @@ def _proposals(engine, model, mix, vocal, background, tracks):
         total = sum(parts.values(), start=bg)
         if not sings(engine, total):
             continue
-        # Do not extend singing across a change of delivery in the same voice.
+        # 同一把声音中途换唱法时，不要把唱歌区间一路延过去
         if all(sings(engine, half) for half in np.array_split(total, 2)):
             yield lo, parts, bg, scores(engine, total)["singing"]
 
 
 def recover_cinematic_singer(engine, state, mix, tracks, background, song):
+    """在音乐重叠段里尝试恢复被藏起来的歌，返回更新后的轨道、背景、歌轨、编辑区间与置信度喵。"""
     r = engine.sample_rate
     out = list(tracks)
     edited = []
     confidence = state.vocal_music_confidence
+    # 只处理至少两轨、有音乐区间且路线为 overlap_separation 的情况
     if not (
         len(tracks) >= 2
         and state.music_intervals
         and state.route == "overlap_separation"
     ):
         return out, background, song, edited, confidence
-    # The caller only opts in for projects with no exported singing. Do not run
-    # the model over dialogue-only stretches in a mixed program.
+    # 调用方只在没有导出唱歌的项目里启用；混合节目里的纯对话段别白跑模型
     for start in range(0, len(mix), 48 * r):
         end = min(len(mix), start + 48 * r)
+        # 这 48 秒窗口内与音乐区间重叠不足 3 秒就跳过
         if sum(overlap(start / r, end / r, a, b) for a, b in state.music_intervals) < 3:
             continue
         lo, hi = max(0, start - 12 * r), min(len(mix), end + 12 * r)
+        # 上下文窗口不足 6 秒，或背景能量占比太小，也跳过
         if hi - lo < 6 * r or np.linalg.norm(background[lo:hi]) < 0.12 * np.linalg.norm(
             mix[lo:hi]
         ):
@@ -117,6 +125,7 @@ def recover_cinematic_singer(engine, state, mix, tracks, background, song):
             background[lo:hi],
             [t.audio[lo:hi] for t in tracks],
         )
+        # 分数高的提案优先，并检查片段落在当前窗口内且不与已编辑区间重叠
         for offset, parts, bg, score in sorted(proposals, key=lambda p: -p[3]):
             a = lo + offset
             b = a + len(bg)
@@ -128,11 +137,13 @@ def recover_cinematic_singer(engine, state, mix, tracks, background, song):
             fade = np.ones(len(bg), np.float32)
             ramp = np.linspace(0, 1, max(2, round(0.025 * r)), dtype=np.float32)
             fade[: len(ramp)], fade[-len(ramp) :] = ramp, ramp[::-1]
+            # 第一次编辑时才拷贝数组，避免没提案时空拷贝整轨
             if not edited:
                 background, song = background.copy(), song.copy()
             background[sl] -= bg * fade
             song[sl] += bg * fade
             for i, part in parts.items():
+                # 首次改某条轨道时先深拷贝音频，再打上来源标记
                 if out[i] is tracks[i]:
                     out[i] = replace(
                         tracks[i],

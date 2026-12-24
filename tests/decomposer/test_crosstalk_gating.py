@@ -1,3 +1,5 @@
+"""串扰门控测试：低一致性区间该裁掉、整条都不匹配就拒收、最终 track 也要过闸喵。"""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from .helpers import (
 
 
 def test_crosstalk_gate_removes_low_consistency_region() -> None:
+    """验证与目标 speaker 一致性低的区间被裁掉，保留部分重新给出 embedding。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(
         extraction_consistency_threshold=0.35,
@@ -30,6 +33,7 @@ def test_crosstalk_gate_removes_low_consistency_region() -> None:
         use_full_context_embedding=False,
     )
     decomposer._embedder = _FrequencyEmbedder()
+    # 前 2 秒是 220 Hz 目标声，后 2 秒是 440 Hz 串扰
     audio = np.concatenate([_tone(220, 0.12, 2.0), _tone(440, 0.12, 2.0)])
     candidate = _SpeechCandidate(
         audio=audio,
@@ -60,6 +64,7 @@ def test_crosstalk_gate_removes_low_consistency_region() -> None:
 
 
 def test_crosstalk_gate_rejects_track_when_no_region_matches_target() -> None:
+    """验证整条 track 都与目标不符时门控返回 None，直接拒收。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig()
     decomposer.sample_rate = 16000
@@ -88,6 +93,7 @@ def test_crosstalk_gate_rejects_track_when_no_region_matches_target() -> None:
 
 
 def test_extraction_consistency_gates_crosstalk_in_final_track() -> None:
+    """验证开启一致性强制检查时，最终 track 里混入的对手声被裁掉，residual 干净。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(
         num_speakers=1,
@@ -110,11 +116,13 @@ def test_extraction_consistency_gates_crosstalk_in_final_track() -> None:
     decomposer._gallery = None
     decomposer._gallery_warning = ""
     target = _tone(220, 0.12, 3.0)
+    # 0.2 秒静音把目标声和 1 秒的 440 Hz 对手隔开
     silence = np.zeros(3200, dtype=np.float32)
     rival = _tone(440, 0.03, 1.0)
     mixture = np.concatenate([target, silence, rival])
 
     def vad(audio: np.ndarray, sample_rate: int):
+        """VAD 替身：给出目标段和对手段两个区间。"""
         return [
             SimpleNamespace(start_sample=0, end_sample=48000),
             SimpleNamespace(start_sample=51200, end_sample=67200),

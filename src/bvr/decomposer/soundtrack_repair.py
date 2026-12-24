@@ -1,4 +1,4 @@
-"""Resolve local disagreements between spoken turns, sung vocals and music residual."""
+"""解决口语 turn、歌唱人声与音乐残差之间的局部冲突喵。"""
 
 from dataclasses import replace
 
@@ -32,6 +32,8 @@ def repair_soundtrack(
     tracks: list[_SpeechCandidate],
     residual: np.ndarray,
 ) -> tuple[list[_SpeechCandidate], np.ndarray]:
+    """音乐优先路线下修正 speech/singing 归属，返回新的 tracks 与背景残差。"""
+    # 只有音乐优先状态存在、且没走强制指定说话人或连续 SepFormer 路线时才处理。
     state = engine._music_first_state
     cfg = engine.config
     rate = engine.sample_rate
@@ -48,8 +50,7 @@ def repair_soundtrack(
     ):
         return tracks, residual
     try:
-        # A short quiet response is not necessarily spurious. Check both its
-        # semantics and VAD before returning an isolated non-speech turn to background.
+        # 短而轻的应答不一定是误检，把孤立的非语音 turn 退回背景前要先查语义和 VAD。
         kept = [
             c
             for c in tracks
@@ -61,8 +62,10 @@ def repair_soundtrack(
         ]
         if not kept:
             return tracks, residual
+        # `retained` 保留过滤前的列表，后面靠它算出退回背景的音频差值。
         retained = kept.copy()
         dropped = len(tracks) - len(kept)
+        # 上一轮渲染好的歌唱 stem；还没渲染过就用 vocal 区间加淡入淡出现做一份。
         old_song = (
             state.singing_rendered
             if state.singing_rendered is not None
@@ -85,6 +88,7 @@ def repair_soundtrack(
         proj: list[tuple[float, float]] = []
         holes: list[tuple[float, float]] = []
         partial: list[tuple[float, float]] = []
+        # 已知有歌唱区间时先纠正角色归属，再把孤立的歌声尾巴还给 song。
         if state.vocal_music_intervals:
             kept, song, edits, sung = correct_roles(engine, state, mix, kept, song)
             keep, tails = return_sung_tails(engine, state, kept, song)
@@ -94,6 +98,7 @@ def repair_soundtrack(
                 dropped += len(tails)
                 edits.extend(tails)
                 sung.extend(tails)
+        # overlap 路线还没标歌唱区间，先尝试找出漏掉的歌，并剔除“只有歌手”的假 turn。
         elif state.route == "overlap_separation":
             kept, song, edits, sung, song_confidence = find_missed_song(
                 engine, state, mix, kept, song
@@ -106,6 +111,7 @@ def repair_soundtrack(
             dropped += len(kept) - len(keep)
             retained = [retained[i] for i in keep]
             kept = [kept[i] for i in keep]
+        # 有未解决的重叠时才做背景 turn 恢复；新找到的 sung 区间并进 revised 供后续使用。
         if state.route == "overlap_separation" and state.unresolved_overlap:
             revised = (
                 replace(
@@ -118,8 +124,7 @@ def repair_soundtrack(
                 else state
             )
             kept, holes, diar = recover_background_turns(engine, revised, kept, mix)
-            # A large residual can be music or sound effects. Recalibrate
-            # existing speakers only after verifying actual missing dialogue.
+            # 大段残差可能是音乐或音效，只有确认了确实缺对话才重标定已有说话人。
             if holes:
                 kept, proj = calibrated(engine, revised, mix, kept)
                 try:
@@ -127,7 +132,7 @@ def repair_soundtrack(
                         engine, revised, mix, kept, diar, song
                     )
                 except (BvrError, RuntimeError, ValueError, OSError):
-                    pass  # The verified whole turns are still valid.
+                    pass  # 已经验证过的完整 turn 仍然是可信的，别因为局部失败把整轮丢掉。
             try:
                 kept, faint = restore_faint_turns(
                     engine, revised, mix, kept, diar, song
@@ -136,11 +141,12 @@ def repair_soundtrack(
                 pass
     except (BvrError, RuntimeError, ValueError, OSError):
         return tracks, residual
-    # Final moves are equal and opposite between speaker and song. Compute any
-    # earlier change to the background first, so it remains bit-identical.
+    # 说话人与歌曲之间的搬运等量反向，先把背景的早期变化算出来，才能保持背景逐位一致。
     changed = bool(dropped or edits or proj or holes or faint)
+    # 只有确实发生改动才重算背景，否则直接返回原残差对象。
     if changed:
         diff = old_song - song
+        # 被剔除的 turn 音频整段回到背景。
         retained_ids = {id(c) for c in retained}
         for c in tracks:
             if id(c) not in retained_ids:
@@ -194,6 +200,7 @@ def repair_soundtrack(
             pass
     if not (changed or copies or words or components or cinematic):
         return tracks, residual
+    # 改动后重新评估未解决重叠的残差比；`target` 是理想人声减掉歌曲后的部分。
     ratio = state.overlap_residual_ratio
     unresolved = state.unresolved_overlap
     if ratio is not None and state.speech_intervals:
@@ -204,10 +211,12 @@ def repair_soundtrack(
         total = sum((t.audio for t in kept), start=np.zeros_like(mix))
         ratio = _signal_residual_ratio(target, total * (mask > 0))
         unresolved = ratio > _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
+    # 有歌声尾巴的 track 属于配对角色修正，把对应来源标签一起记进背景模型。
     origins = {o for t in kept for o in t.origins}
     if tails:
         origins.add("soundtrack:paired_roles")
     role_models = ["audio-tagger", "spleeter", *transfer_models(origins, cfg)]
+    # 一次性写回全部统计字段，中途出错也不会留下半更新的状态。
     engine._music_first_state = replace(
         state,
         background_models=(

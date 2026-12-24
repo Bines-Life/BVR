@@ -1,4 +1,8 @@
-"""Test which physical source explains audio already assigned to a guide."""
+"""检验已分给 guide 的音频到底能不能由某个物理源解释得通喵。
+
+按短语切块做有界非负最小二乘，看人声源、歌声、音乐三部分合起来能不能
+还原这段旧波形，以及能量占比是否符合旧标签的预期。
+"""
 
 from __future__ import annotations
 
@@ -20,14 +24,15 @@ def coverage(
     *,
     old_song: bool = False,
 ) -> bool:
-    """Multiple verified voices may explain the same provisional turn slice.
+    """多条已确认的人声可以共同解释同一段临时 turn 切片喵。
 
-    Fit on each phrase with bounded positive gains. Unclassified music vocals
-    cannot substitute for an existing spoken voice. Conversely, correcting a
-    song label requires evidence of *both* speech and a surviving music vocal.
+    对每个短语分别拟合，gain 限制在非负且有上界。未分类的音乐 vocal 不能
+    顶替已有的说话人声；反过来，修正歌曲标签则要求 speech 和残留的音乐
+    vocal 两边都拿得出证据。
     """
     voice_energy = song_energy = total = 0.0
     for start, end in spans:
+        # 每约 1.2 秒切一小块，块太短统计不稳，太长又分不清局部成分
         cuts = (
             np.linspace(
                 round(start * rate),
@@ -40,17 +45,21 @@ def coverage(
         for lo, hi in pairwise(cuts):
             target = old[lo:hi].astype(float)
             power = float(target @ target)
+            # 能量太低或块太短（不足 0.10 秒）就跳过，别让除法爆掉
             if power < 1e-8 or len(target) < 0.10 * rate:
                 continue
             sources = np.column_stack(
                 [*(c.audio[lo:hi] for c in speech), vocals[lo:hi], music[lo:hi]]
             ).astype(float)
+            # gain 截断到 [0, 1.8]，允许略微放大但不许反相或无限放大
             gains = np.clip(np.linalg.lstsq(sources, target, rcond=None)[0], 0.0, 1.8)
             v = sources[:, :-2] @ gains[:-2]
             s = sources[:, -2] * gains[-2]
             error = target - v - s - sources[:, -1] * gains[-1]
+            # 人声 + 歌声 + 音乐合起来还解释不了 68% 能量就判不成立
             if error @ error > 0.32 * power:
                 return False
+            # 旧标签不是歌曲时：不容许歌声能量过大，也不容许人声能量过小
             if not old_song and (s @ s > 0.19 * power or v @ v < 0.40 * power):
                 return False
             voice_energy += float(v @ v)
@@ -58,6 +67,7 @@ def coverage(
             total += power
     if total <= 1e-8:
         return False
+    # 旧标签是歌曲时，人声和歌声都得占到一定比例才算两样都成立
     return not old_song or (voice_energy > 0.16 * total and song_energy > 0.015 * total)
 
 
@@ -68,6 +78,11 @@ def accounted_speech(
     music: np.ndarray,
     rate: int,
 ) -> bool:
+    """检查每条 guide 是否都能被 tracks 中合适的候选解释，全部通过返回 True。
+
+    匿名 guide 可以交给任意 track 解释；已命名的 guide 只允许同名的唯一
+    一条 track 来解释，没有或不止一条都判 False 喵。
+    """
     for guide in guides:
         eligible = (
             tracks

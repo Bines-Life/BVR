@@ -1,4 +1,4 @@
-"""Public decomposition configuration."""
+"""对外公开的分解配置项喵。"""
 
 from __future__ import annotations
 
@@ -11,10 +11,14 @@ from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
 
 @dataclass(frozen=True)
 class DecompositionConfig:
+    """多轨分解的全部可调参数，实例化后不可变，构造时会校验取值范围喵。"""
+
+    # 推理线程数与 Provider；auto_download 控制是否自动拉模型
     num_threads: int = 2
     provider: str = "cpu"
     auto_download: bool = True
 
+    # 说话人数量与聚类相关参数；num_speakers=-1 表示自动判断
     num_speakers: int = -1
     max_speakers: int = 8
     voiceprint_model: str = "eres2net_base"
@@ -24,11 +28,14 @@ class DecompositionConfig:
     min_speaker_eigengap: float = 0.01
     min_cluster_weight_ratio: float = 0.03
     min_solo_evidence_seconds: float = 1.0
+    # VAD 的最短开/关时长与 diarization 边界外扩，单位都是秒
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
     diarization_boundary_padding_seconds: float = 0.25
+    # 单条说话人轨的最短时长与最低电平，过短或太轻的轨会被丢弃
     min_speaker_track_seconds: float = 0.6
     min_track_rms_dbfs: float = -40.0
+    # 去重阈值：embedding 相似度与波形余弦相似度
     duplicate_similarity: float = 0.92
     duplicate_waveform_similarity: float = 0.40
     reference_seconds: float = 5.0
@@ -38,6 +45,7 @@ class DecompositionConfig:
     extraction_consistency_margin: float = 0.05
     enable_crosstalk_gating: bool = True
 
+    # 各条处理路线的开关
     enable_diarization: bool = True
     enable_target_extraction: bool = True
     enable_blind_speaker_separation: bool = True
@@ -47,6 +55,7 @@ class DecompositionConfig:
     enable_event_tracks: bool = True
     music_first_speaker_similarity: float = _MUSIC_FIRST_SPEAKER_SIMILARITY
 
+    # 事件检测窗口、阈值与音频渲染参数
     event_window_seconds: float = 2.0
     event_hop_seconds: float = 1.0
     event_threshold: float = 0.30
@@ -56,6 +65,7 @@ class DecompositionConfig:
     semantic_speech_threshold: float = 0.35
     fade_ms: float = 15.0
     overwrite: bool = False
+    # 实验性路线开关：拥挤语音精修、影视人声、对话缺口恢复等
     refine_crowded_speech: bool = False
     cinematic_vocals: bool = False
     recover_dialogue_gaps: bool = False
@@ -63,10 +73,12 @@ class DecompositionConfig:
     gallery_guided: bool = False
 
     def __post_init__(self) -> None:
+        """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
         if self.num_threads < 1:
             raise ValueError("num_threads must be positive")
         if self.max_speakers < 1:
             raise ValueError("max_speakers must be positive")
+        # num_speakers 只能是 -1 或 1..max_speakers
         if self.num_speakers != -1 and not 1 <= self.num_speakers <= self.max_speakers:
             raise ValueError("num_speakers must be -1 or between 1 and max_speakers")
         allowed_diarization_models = {"campplus", "eres2net_base"}
@@ -80,6 +92,7 @@ class DecompositionConfig:
             raise ValueError("min_cluster_weight_ratio must be between 0 and 0.5")
         if not 0.0 <= self.min_solo_evidence_seconds <= 10.0:
             raise ValueError("min_solo_evidence_seconds must be between 0 and 10")
+        # 下面这些参数统一要求落在 [0, 1] 区间内
         for name in (
             "cluster_threshold",
             "min_speaker_eigengap",
@@ -98,6 +111,7 @@ class DecompositionConfig:
             raise ValueError("Minimum track durations must be positive")
         if self.event_window_seconds <= 0 or self.event_hop_seconds <= 0:
             raise ValueError("Event window and hop must be positive")
+        # VoxLock 参考片段至少要 3 秒
         if self.reference_seconds < 3.0:
             raise ValueError("reference_seconds must be at least 3 seconds for VoxLock")
         if not 0.0 <= self.diarization_boundary_padding_seconds <= 1.0:

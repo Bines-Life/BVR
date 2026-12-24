@@ -1,4 +1,4 @@
-"""Speech candidate rendering to timeline tracks and resolution diagnostics."""
+"""把 speech 候选渲染成时间线 track，并生成归属解析诊断喵。"""
 
 from __future__ import annotations
 
@@ -40,9 +40,10 @@ from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
 
 class SpeechRenderingMixin(_DecomposerContext):
-    """Speech candidate rendering to timeline tracks and resolution diagnostics."""
+    """负责 speech 候选到时间线 track 的渲染以及归属解析诊断。"""
 
     def _has_unresolved_speech(self, residual: np.ndarray) -> bool:
+        """判断残差里是否还藏着够长、且语义上确实是语音的内容。"""
         if len(residual) == 0:
             return False
         normalized = normalize_level(
@@ -51,8 +52,10 @@ class SpeechRenderingMixin(_DecomposerContext):
             peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
         )
         segments = self._segmenter.segments(normalized, self.sample_rate)
+        # 至少要凑够 `min_speaker_track_seconds` 的语音量。
         required = int(self.config.min_speaker_track_seconds * self.sample_rate)
         excerpts = []
+        # 最多从各 VAD 段里累计截取 5 秒音频送语义评估，省算力。
         remaining = int(5.0 * self.sample_rate)
         for segment in segments:
             take = min(remaining, segment.end_sample - segment.start_sample)
@@ -66,9 +69,11 @@ class SpeechRenderingMixin(_DecomposerContext):
         if not excerpts or sum(len(item) for item in excerpts) < required:
             return False
         combined = np.concatenate(excerpts)
+        # 没有语义模型时只能信 VAD 的结果。
         if self._semantic is None:
             return True
         assessment = self._semantic.assess(combined, self.sample_rate)
+        # 语音概率要过阈值，且不低于干扰（音乐等）概率才算未解决语音。
         return bool(
             assessment.speech_probability >= self.config.semantic_speech_threshold
             and assessment.speech_probability >= assessment.interference_probability
@@ -80,10 +85,12 @@ class SpeechRenderingMixin(_DecomposerContext):
         gain: float,
         duration: float,
     ) -> list[_RenderedTrack]:
+        """把候选列表转成 `_RenderedTrack`，分配唯一 track id 并汇总 notes 与模型来源。"""
         rendered: list[_RenderedTrack] = []
         unknown_number = 0
         used_ids: set[str] = set()
         for candidate in candidates:
+            # 已识别说话人用 `speech.<speaker_id>`；匿名说话人按出现顺序编号 speaker_01...
             if candidate.speaker_id:
                 base_id = f"speech.{candidate.speaker_id}"
                 label = f"Speech · {candidate.display_name or candidate.speaker_id}"
@@ -97,12 +104,14 @@ class SpeechRenderingMixin(_DecomposerContext):
                 kind = TrackKind.SPEECH
                 track_speaker = None
                 display_name = None
+            # 重名时依次加 `.2`、`.3` 后缀，保证 track id 全局唯一。
             track_id = base_id
             suffix = 2
             while track_id in used_ids:
                 track_id = f"{base_id}.{suffix}"
                 suffix += 1
             used_ids.add(track_id)
+            # clip 时间转毫秒并夹在 [0, duration] 内；标签区分已知与匿名说话人。
             clips = tuple(
                 TimelineClip(
                     start_ms=max(0, round(start * 1000)),
@@ -115,6 +124,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
                 for start, end, confidence in candidate.clips
             )
+            # notes 记录可追溯的解析信息：来源标签、聚簇编号、串扰门控秒数等。
             notes = [f"origin={','.join(candidate.origins)}"]
             if candidate.cluster_id is not None:
                 notes.append(f"speaker_cluster={candidate.cluster_id}")
@@ -221,9 +231,11 @@ class SpeechRenderingMixin(_DecomposerContext):
                     if any(item.startswith("sepformer:") for item in candidate.origins)
                     else "region slice"
                 )
+            # 先按来源标签汇总转移模型，再按特殊路线追加对应的 VAD/分离/提取模型。
             models: list[str] = transfer_models(candidate.origins, self.config)
             if VARIABLE_MODEL_ID in candidate.origins:
                 models.extend((VARIABLE_MODEL_ID, "spleeter"))
+            # `guide:` 前缀只是标记引导来源，不参与模型名匹配。
             model_origins = [o.removeprefix("guide:") for o in candidate.origins]
             if (
                 STEREO_ORIGIN in candidate.origins
@@ -282,11 +294,11 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.append("sepformer-libri3mix")
             if any(item.startswith("spleeter:") for item in model_origins):
                 models.extend(("spleeter", "audio-tagger"))
-            # Candidate analysis always extracts a voiceprint for consistency,
-            # duplicate suppression, and optional gallery identity mapping.
+            # 候选分析无论走哪条路线都会抽声纹，用于一致性、去重和可选的声纹库身份映射。
             models.append(self.config.voiceprint_model)
             if candidate.identity_model is not None:
                 models.append(candidate.identity_model)
+            # 音频先除掉整体 `gain` 恢复原始电平，再以连续 float32 数组写入 track。
             rendered.append(
                 _RenderedTrack(
                     track_id=track_id,
@@ -295,6 +307,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                     audio=np.ascontiguousarray(
                         candidate.audio / gain, dtype=np.float32
                     ),
+                    # 真正的分离 stem 标 SEPARATED_STEM，其余只裁剪区间的标 REGION_SLICE。
                     render_mode=(
                         RenderMode.SEPARATED_STEM
                         if any(

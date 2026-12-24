@@ -1,4 +1,4 @@
-"""Complete a short pair by subtracting a repeatable mask of an existing voice."""
+"""通过减去已有人声的可重复 mask，把一段短对话补成一对完整的轨道喵。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ from .gallery_pair_identity import match_complement_tracks
 from .gallery_rate import _matrix, _probe, rate_masks
 from .types import _SpeechCandidate
 
+# 本模块产出的轨道挂的 origin 标签。
 _ORIGIN = "sepformer:gallery_complement"
+# 波形余弦下限 sqrt(0.5) ≈ 0.707。
 _WAVE_FLOOR = np.sqrt(0.5)
 
 
@@ -25,9 +27,11 @@ def _remainder_pair(
     old: _SpeechCandidate,
     masks: list[_SpeechCandidate],
 ) -> list[_SpeechCandidate] | None:
+    """从 masks 里挑出与 old 最匹配的一条做主轨，用 speech 减掉它得到补轨，返回这一对或 None喵。"""
     waves = _matrix(masks, voice=False)
     scores = (waves @ _matrix([old], voice=False).T)[:, 0]
     i = int(np.argmax(scores))
+    # 主轨与 old 的相似度要 >= max(_WAVE_FLOOR, 次高 + margin)。
     if scores[i] < max(
         _WAVE_FLOOR, max(np.delete(scores, i)) + engine._engine_config.match_margin
     ):
@@ -36,8 +40,8 @@ def _remainder_pair(
     remainder = _analyze_local_track(engine, speech - primary.audio, _ORIGIN)
     if remainder is None:
         return None
-    # Two complements can agree simply because they share the input. Require
-    # a different actual separator channel to carry this voice at each rate.
+    # 两条互补结果可能只是因为共享同一段输入才显得一致，所以要求每个速率下
+    # 都得由另一条真正独立的分离通道承载这个声音。
     support = (waves @ _matrix([remainder], voice=False).T)[:, 0]
     if max(np.delete(support, i)) < max(
         _WAVE_FLOOR, support[i] + engine._engine_config.match_margin
@@ -52,7 +56,9 @@ def _name_pair(
     pair: list[_SpeechCandidate],
     other: list[_SpeechCandidate],
 ) -> bool:
+    """给两套分离结果命名并核对身份归属，返回是否通过喵。"""
     cfg = engine._engine_config
+    # 分别在波形和 voice 两个维度上，检查 pair 与 other 的对角项是否明显占优。
     for voice, minimum in ((False, _WAVE_FLOOR), (True, cfg.match_threshold)):
         cross = _matrix(pair, voice=voice) @ _matrix(other, voice=voice).T
         if min(np.diag(cross)) < max(
@@ -61,8 +67,10 @@ def _name_pair(
             return False
     for estimates in (pair, other):
         engine._assign_known_identities(estimates, snapshot=profiles)
+    # 第二条（remainder）必须是可信的明确认领。
     if not _confirmed_claim(engine, profiles, pair, other, 1):
         return False
+    # 第一条（anchor）认领不了时允许降级为匿名，但前提是两套结果都有身份模型。
     if not _confirmed_claim(engine, profiles, pair, other, 0):
         first = pair[0]
         if first.identity_model is None or other[0].identity_model is None:
@@ -83,14 +91,14 @@ def _confirmed_claim(
     other: list[_SpeechCandidate],
     index: int,
 ) -> bool:
+    """核对两套估计对 pair[index] 的身份认领是否一致且压得过另一条轨道，返回是否通过喵。"""
     name = pair[index].speaker_id
     if name is None or other[index].speaker_id != name:
         return False
     prototype = next(v for row, v in profiles.profiles if row["id"] == name)
     supported = False
     for estimates in (pair, other):
-        # Include the other track even if its own small runner-up margin
-        # excluded it from the list of formal claims on this name.
+        # 即使另一条轨道因为次高差距太小没进入正式认领名单，这里也要把它算作对手。
         rival = engine._track_identity_embedding(estimates[1 - index])
         score = estimates[index].identity_score
         if (
@@ -101,6 +109,7 @@ def _confirmed_claim(
         ):
             return False
         if not supported:
+            # 只要有一轮 _probe 给出 supported 的 top==name 投票，就算有支持。
             vote = _probe(engine, profiles, estimates[index])
             supported = vote is not None and vote.top == name and vote.supported
     return supported
@@ -113,8 +122,10 @@ def _improves_assignment(
     anchor: _SpeechCandidate,
     pair: list[_SpeechCandidate],
 ) -> bool:
+    """检查新分配相比旧轨道是否有实质改善，返回是否可以接受喵。"""
     names = {c.speaker_id for c in pair if c.speaker_id is not None}
     old_names = {c.speaker_id for c in previous if c.speaker_id is not None}
+    # 旧的已知身份必须全部保留在新结果里。
     if not old_names <= names:
         return False
     moved = False
@@ -125,8 +136,8 @@ def _improves_assignment(
         best = int(np.argmax(corr))
         if pair[best].speaker_id == old.speaker_id:
             continue
-        # Relocate a weak name only from the tracked anchor to the confirmed
-        # remainder. Both separator runs must have preferred the latter.
+        # 只允许把一个弱名字从被跟踪的 anchor 挪到已确认的 remainder 上，
+        # 而且两轮分离都必须更偏向后者。
         if (
             old is not anchor
             or best != 0
@@ -138,6 +149,7 @@ def _improves_assignment(
         if prior is None or prior.supported:
             return False
         moved = True
+    # 旧轨道不足 2 条、名字集合真的扩大了、或者确实发生了迁移，都算改善。
     return len(previous) < 2 or old_names < names or moved
 
 
@@ -149,6 +161,8 @@ def recover_gallery_complement(
     previous: list[_SpeechCandidate],
     band: np.ndarray,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """尝试把不完整的一对轨道补全，成功返回 (轨道列表, 残差)，否则 None喵。"""
+    # 至少要有 2 条 native mask；previous 只能是 1 条，或 2 条但至少一条匿名。
     if (
         len(native) < 2
         or not 1 <= len(previous) <= 2
@@ -164,6 +178,7 @@ def recover_gallery_complement(
         pair = _remainder_pair(engine, speech, old, native)
         if pair is None:
             continue
+        # 单锚点 + 3 条 native mask 时留个备选，最后走 mask complement 复核。
         if len(previous) == 1 and len(native) == 3:
             single_anchor_pair = pair
         if alternate is None:
@@ -173,6 +188,7 @@ def recover_gallery_complement(
         other = _remainder_pair(engine, speech, old, alternate)
         if other is None:
             continue
+        # 两条旧轨道时记录未定案的结果，后面可交给 match_complement_tracks 再试。
         if len(previous) == 2:
             unresolved.append((pair, other))
         if not _name_pair(engine, profiles, pair, other):
@@ -182,6 +198,7 @@ def recover_gallery_complement(
         residual = _checked_residual(engine, speech, previous, pair)
         if residual is None:
             continue
+        # 排序依据：先比命名条数，再比 pair 与 other 的波形对齐度最小值。
         rank = (
             sum(c.speaker_id is not None for c in pair),
             min(np.diag(_matrix(pair, voice=False) @ _matrix(other, voice=False).T)),
@@ -197,6 +214,7 @@ def recover_gallery_complement(
             residual = _checked_residual(engine, speech, previous, matched)
             if residual is not None:
                 return sorted(matched, key=lambda c: c.start), residual
+    # 兜底：单锚点且注册库至少有 3 人时，请目标提取器来做最终验证。
     if (
         single_anchor_pair is not None
         and engine._extractor is not None
@@ -216,14 +234,14 @@ def _verify_mask_complement(
     masks: list[_SpeechCandidate],
     pair: list[_SpeechCandidate],
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
-    """Ask the target extractor to verify a named voice hidden in the old track."""
+    """请目标提取器来核实藏在旧轨道里的某个注册说话人，成功返回 (轨道对, 残差)喵。"""
     extractor = engine._extractor
     assert extractor is not None
     vote = _probe(engine, profiles, pair[1])
     if vote is None or not vote.supported:
         return None
-    # Condition on a separate observed mask, independent of the subtraction
-    # that nominated this target. Both must support the same enrolled person.
+    # 要拿另一条独立观测到的 mask 来做条件，不能只信提名这个目标的那次减法；
+    # 两者必须都支持同一位注册说话人。
     cross = _matrix(pair, voice=False) @ _matrix(masks, voice=False).T
     a, b = np.argmax(cross, axis=1)
     if a == b or cross[1, b] < max(
@@ -234,16 +252,19 @@ def _verify_mask_complement(
     if support is None or not support.supported or support.top != vote.top:
         return None
     extra = masks[next(i for i in range(3) if i not in (a, b))]
+    # pair 的两条波形张成基底，多出来的 mask 必须基本能由它俩线性表示。
     basis = np.stack([tr.audio for tr in pair], axis=1)
     gains, *_ = np.linalg.lstsq(basis, extra.audio, rcond=1e-3)
     if np.linalg.norm(extra.audio - basis @ gains) > 0.18 * np.linalg.norm(speech):
         return None
     estimate = extractor.extract(speech, masks[b].audio)
+    # 把提取结果按最小二乘缩放回 speech 的增益尺度，只调幅度不改波形方向。
     estimate = estimate * (
         float(speech @ estimate) / max(float(estimate @ estimate), 1e-12)
     )
     checked = []
     origin = "sepformer:gallery_vox_complement"
+    # 提取出的目标与 speech 减去目标后的残留，都要重新过一遍本地轨道分析。
     for signal in (speech - estimate, estimate):
         tr = _analyze_local_track(engine, signal, origin)
         if tr is None:
@@ -254,12 +275,13 @@ def _verify_mask_complement(
     ):
         return None
     if pair[0].speaker_id is None:
-        # Two phrases from the same enrolled speaker can occupy separate masks.
-        # Keep the single track if its apparent companion still has a strong name.
+        # 同一位注册说话人的两个短语也可能各自占一条 mask；只要它看起来的
+        # 同伴仍然有明确名字，就保留单条轨道。
         for witness in (pair[0], checked[0]):
             claim = _probe(engine, profiles, witness)
             if claim is None or claim.supported:
                 return None
+    # 如果旧轨道的名字被挪到了别处，而原身份是有自定义阈值的，不能乱迁移。
     relocated = old.speaker_id is not None and pair[0].speaker_id != old.speaker_id
     if relocated and any(
         row["id"] == old.speaker_id
@@ -267,6 +289,7 @@ def _verify_mask_complement(
         for row, _ in profiles.profiles
     ):
         return None
+    # 多出来的那条 mask 不能被识别成 pair 之外的第三个身份。
     other = _probe(engine, profiles, extra)
     if (
         other is not None
@@ -289,11 +312,12 @@ def _checked_residual(
     previous: list[_SpeechCandidate],
     pair: list[_SpeechCandidate],
 ) -> np.ndarray | None:
+    """计算 speech 减去 pair 后的残差，并检查残差与旧轨道覆盖情况，不合格返回 None喵。"""
     residual = speech - pair[0].audio - pair[1].audio
     if np.linalg.norm(residual) > 0.18 * np.linalg.norm(speech):
         return None
-    # The old, gated fragment can change gain within a syllable. Check
-    # the same explained energy per track on its shorter time scale.
+    # 旧的、带门限的碎片在一个音节内增益就可能变化，所以在更短的时间尺度上
+    # 检查每条轨道被解释的能量。
     if not all(
         _covers_existing(
             [track],

@@ -1,4 +1,8 @@
-"""Offline verification and synchronized model installation."""
+"""离线校验与同步安装模型喵。
+
+这里负责按需检查本地缓存是否齐全、可选地补下载缺失的锁定版本资产，
+并把解析好的路径打包成 `ModelPaths` 交给上层；杂鱼只管调 `ensure_models` 就好啦。
+"""
 
 from __future__ import annotations
 
@@ -46,6 +50,11 @@ from .storage import (
 
 
 def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) -> None:
+    """确保单个模型文件存在且校验通过喵。
+
+    校验不过时区分两种情况：`download=False` 抛 `ModelChecksumError` 或
+    `ModelUnavailableError` 并附上修复命令；`download=True` 则直接重新下载。
+    """
     path = root / asset.filename
     if _matches(path, asset):
         return
@@ -63,12 +72,17 @@ def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) ->
 def ensure_asr_models(
     models_dir: Path | str | None = None, *, download: bool = True
 ) -> Path:
-    """Verify the standalone ASR assets and return their cache root."""
+    """校验独立 ASR 资产并返回它们的缓存根目录喵。
+
+    `models_dir` 为空时用 `default_models_dir()`；`download=True` 时全程持有下载锁，
+    只检查或安装 `ASR_ASSETS`（SenseVoice 模型、词表与 VAD），不会碰别的模型。
+    """
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None
         else default_models_dir()
     )
+    # 不下载就不需要加锁，用 `nullcontext` 占位保持分支结构一致。
     lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
     with lock:
         for asset in ASR_ASSETS:
@@ -92,13 +106,23 @@ def ensure_models(
     include_titanet: bool = False,
     download: bool = True,
 ) -> ModelPaths:
-    """Verify local models and optionally download missing pinned assets."""
+    """校验本地模型，并按需下载缺失的锁定资产喵。
+
+    返回 `ModelPaths`。必选资产是 CAM++ 与 Silero VAD；其余按开关启用：
+    `include_eres2net`/`include_wespeaker_en`/`include_titanet` 选说话人模型，
+    `include_blind_separation` 对应 SepFormer 盲分离，`include_cinematic` 对应 Bandit v2，
+    `include_wideband` 对应 ConvTasNet，`include_denoiser` 对应 GTCRN；
+    `include_semantic`（音效标签）、`include_diarization`（pyannote 分段）、
+    `include_target_extraction`（VoxLock）、`include_music_separation`（Spleeter）
+    以压缩包形式安装。`download=False` 时只做离线校验，缺文件不会联网。
+    """
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None
         else default_models_dir()
     )
     root.mkdir(parents=True, exist_ok=True)
+    # 必选的两个模型：说话人 embedding 与 VAD，缺了核心流程直接跑不起来。
     required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
     if include_eres2net:
         required.append(ERES2NET_BASE_MODEL)
@@ -107,6 +131,7 @@ def ensure_models(
     if include_titanet:
         required.append(TITANET_LARGE_MODEL)
     if include_blind_separation:
+        # SepFormer 需要 hyperparams + encoder/decoder/masknet 四个文件齐活。
         required.extend(
             (
                 SEPFORMER_HYPERPARAMS,
@@ -123,6 +148,7 @@ def ensure_models(
         required.append(GTCRN_MODEL)
     with _DownloadLock(root / ".models.lock"):
         for asset in required:
+            # 电影感人声模型有专属开关，提示命令时要带上 `--cinematic-vocals`。
             command = "bvr models download" + (
                 " --cinematic-vocals" if asset == CINEMATIC_MODEL else ""
             )
@@ -156,6 +182,7 @@ def ensure_models(
                 display_name="音乐分离模型",
             )
 
+    # 未启用的模型对应字段一律填 `None`，`sepformer_libri3mix` 指向整个权重目录而不是单个文件。
     return ModelPaths(
         cinematic=(root / CINEMATIC_MODEL.filename) if include_cinematic else None,
         convtasnet_libri2mix_16k=(root / CONVTASNET_LIBRI2MIX.filename)
@@ -206,7 +233,11 @@ def ensure_models(
 def wideband_checkpoint(
     root: Path, *, download: bool, asset: ModelAsset = CONVTASNET_LIBRI3MIX
 ) -> Path | None:
-    """Do not require new weights to process an input with an older offline cache."""
+    """取宽带分离权重路径，本地已有就直接用，不再强求新权重喵。
+
+    校验通过返回路径；`download=False` 时缺了就返回 `None`，等于告诉调用方
+    “旧的离线缓存也能凑合用”；`download=True` 时才加锁补齐。
+    """
     path = root / asset.filename
     if _matches(path, asset):
         return path
@@ -221,6 +252,11 @@ def model_status(
     *,
     assets: tuple[ModelAsset, ...] = MODEL_ASSETS,
 ) -> list[dict]:
+    """列出每个模型资产的本地状态，返回可直接序列化的字典列表喵。
+
+    每行含 `key`、`path`、`present`、`valid`、`size`、`sha256`、`license`、`source`；
+    文件不存在时 `valid` 恒为 `False`，不会去算哈希。
+    """
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None

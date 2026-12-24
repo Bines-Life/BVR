@@ -1,4 +1,4 @@
-"""Result types returned by speaker clustering and prototype matching."""
+"""说话人聚类与原型匹配返回的结果类型喵。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,14 @@ import numpy as np
 
 @dataclass(frozen=True)
 class SpeakerClusteringResult:
-    """Result of clustering segment embeddings without registered identities."""
+    """未关联注册身份、仅凭 segment embedding 聚类得到的结果喵。
+
+    `labels` 与输入样本一一对应且已重排成 `0..num_speakers-1`；`centroids` 为各簇中心；
+    `silhouette` 是最终划分的加权轮廓分，`selection_score` 是加完复杂度惩罚后的选型得分；
+    `point_silhouettes` 是逐点分量，`candidate_scores` 记录 `(人数, 选型得分)`；
+    `estimated` 表示人数是算法估计的，`method` 记录实际使用的方法名；
+    `eigengap`、`alternative_scores`、`candidate_speaker_counts` 只在谱模式下填充。
+    """
 
     labels: tuple[int, ...]
     centroids: tuple[np.ndarray, ...]
@@ -25,6 +32,7 @@ class SpeakerClusteringResult:
     candidate_speaker_counts: tuple[int, ...] = ()
 
     def summary(self) -> dict[str, object]:
+        """把结果整理成可 JSON 序列化的摘要字典喵；浮点数统一四舍五入到 6 位小数。"""
         return {
             "num_speakers": self.num_speakers,
             "silhouette": round(float(self.silhouette), 6),
@@ -51,7 +59,10 @@ class SpeakerClusteringResult:
 
 @dataclass(frozen=True)
 class PrototypeMatch:
-    """Best and runner-up similarity for an embedding against prototypes."""
+    """单个 embedding 对匿名原型的匹配结果：最佳原型及亚军相似度喵。
+
+    只有单个原型时 `competitor_index`、`competitor_similarity`、`margin` 为 `None`。
+    """
 
     index: int
     similarity: float

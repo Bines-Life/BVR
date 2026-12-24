@@ -1,4 +1,4 @@
-"""Open-set identification, verification, similarity, and calibration."""
+"""开放集辨认、验证、成对相似度与阈值校准的实现喵。"""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from .types import _AnalysisInternal
 
 
 def _validated_threshold(value: float | None) -> float | None:
+    """校验用户传入的阈值必须落在 [0, 1] 内；None 原样返回喵。"""
     if value is None:
         return None
     value = float(value)
@@ -36,6 +37,8 @@ def _validated_threshold(value: float | None) -> float | None:
 
 
 class _EngineMatchingMixin(_EngineState):
+    """匹配决策相关的方法：阈值判定、候选排序和歧义复核都归这里喵。"""
+
     def _recording_decision(
         self,
         profiles: GallerySearchSnapshot,
@@ -44,7 +47,10 @@ class _EngineMatchingMixin(_EngineState):
         threshold: float | None,
         corroborate: bool,
     ) -> GalleryDecision:
+        """在基础匹配决策上做“库内对比度”复核，返回最终的 `GalleryDecision` 喵。"""
         decision = decide_match(ranked, self.config, threshold)
+        # 仅对未显式设阈值的默认配方启用复核：要求第一名在声纹库里
+        # 真能形成中心化对比，否则降级为 AMBIGUOUS。
         if (
             corroborate
             and decision.status is RecognitionStatus.IDENTIFIED
@@ -76,6 +82,8 @@ class _EngineMatchingMixin(_EngineState):
         threshold: float | None,
         corroborate: bool,
     ) -> RegionMatch:
+        """对单个时间片段做库内检索与判定，返回该片段的匹配记录喵。"""
+        # 只取前 2 名，判定逻辑需要第二名来计算 margin 之类的对比信息。
         ranked = profiles.search(embedding, top_k=2)
         decision = self._recording_decision(
             profiles, embedding, ranked, threshold, corroborate
@@ -97,13 +105,15 @@ class _EngineMatchingMixin(_EngineState):
         threshold: float | None,
         corroborate: bool = False,
     ) -> tuple[RegionMatch, ...]:
+        """逐区域做匹配；片段首尾若明确指向不同说话人，就拆成两条记录喵。"""
         rows: list[RegionMatch] = []
         for region in internal.regions:
+            # 被拒区域或没有区域级嵌入的直接跳过。
             if not region.report.accepted or region.embedding is None:
                 continue
             report = region.report
-            # A VAD span can include a change of voice without a pause. Only
-            # report evidence from complete, disjoint windows at its ends.
+            # 一个 VAD 片段内部可能中途换了人却没有停顿，所以只在首尾两个
+            # 完整且互不重叠的窗口上单独取证据。
             if len(profiles) >= 2 and len(region.windows) >= 2:
                 full = [win for win in region.windows if win.weight == 1.0]
                 if full and full[0].end_seconds <= full[-1].start_seconds:
@@ -124,6 +134,7 @@ class _EngineMatchingMixin(_EngineState):
                         and last.speaker_id
                         and first.speaker_id != last.speaker_id
                     ):
+                        # 首尾都认出人但认成不同的人，说明区域里确实有换人，保留两条。
                         rows.extend((first, last))
                         continue
             rows.append(
@@ -146,11 +157,13 @@ class _EngineMatchingMixin(_EngineState):
         top_k: int | None = None,
         threshold: float | None = None,
     ) -> IdentificationResult:
+        """开放集辨认：分析音频、在声纹库里排序并给出候选、分区域匹配与最终状态喵。"""
         threshold = _validated_threshold(threshold)
         internal = self._analyze_internal(source)
         report = internal.report
         requested_top_k = self.config.top_k if top_k is None else max(1, int(top_k))
         inconsistent = report.reason == "inconsistent_speaker_windows"
+        # 不一致输入不在这里提前返回，后面要把它改写成 AMBIGUOUS 并保留候选。
         if report.status is not AnalysisStatus.READY and not inconsistent:
             return IdentificationResult(
                 status=RecognitionStatus.NO_SPEECH
@@ -170,8 +183,8 @@ class _EngineMatchingMixin(_EngineState):
             )
 
         snr = report.quality.estimated_snr_db
-        # Corroborate the raw score for these clean-input presets. Explicitly
-        # calibrated cutoffs retain their original score space.
+        # 这些默认干净输入配方会复核原始分数。显式校准过的阈值保持其
+        # 原来的分数空间，不参与复核。
         default_recipe = (
             threshold is None
             and self.config.embedding_model
@@ -181,9 +194,10 @@ class _EngineMatchingMixin(_EngineState):
             and self.config.match_threshold
             == SPEAKER_MODEL_MATCH_THRESHOLDS[self.config.embedding_model]
         )
+        # 15 dB 以上算干净输入，才值得开启库内对比复核。
         corroborate = default_recipe and snr is not None and snr >= 15.0
-        # A sustained noise floor compresses the frame levels and can move a
-        # genuine recording away from every clean registration.
+        # 持续的底噪会压缩帧电平，可能让真实录音偏离所有干净注册样本，
+        # 所以动态范围 ≥ 15 dB 时才额外检查注册样本支持度。
         check_samples = (
             default_recipe
             and internal.full_context_level_range_db is not None
@@ -195,6 +209,7 @@ class _EngineMatchingMixin(_EngineState):
             if internal.embedding is not None
             else []
         )
+        # 多取一名用于算相邻候选的分数间隔；最后只保留 `requested_top_k` 条。
         candidates = []
         for index, row in enumerate(ranked[:requested_top_k]):
             next_score = ranked[index + 1]["score"] if index + 1 < len(ranked) else None
@@ -211,6 +226,7 @@ class _EngineMatchingMixin(_EngineState):
             profiles, internal.embedding, ranked, threshold, corroborate
         )
         status, reason = decision.status, decision.reason
+        # 默认配方下，如果注册样本里没有一个支持这次录音，就把 IDENTIFIED 降成 UNKNOWN。
         if (
             check_samples
             and status is RecognitionStatus.IDENTIFIED
@@ -231,6 +247,8 @@ class _EngineMatchingMixin(_EngineState):
         matched_ids = {
             row.speaker_id for row in region_matches if row.speaker_id is not None
         }
+        # 区域里命中了多个不同说话人时直接覆盖为 MULTIPLE_SPEAKERS，
+        # 并区分是同一区域里换了人还是不同区域各认出一个。
         if len(matched_ids) > 1:
             status = RecognitionStatus.MULTIPLE_SPEAKERS
             reason = (
@@ -265,8 +283,10 @@ class _EngineMatchingMixin(_EngineState):
         *,
         threshold: float | None = None,
     ) -> VerificationResult:
+        """对指定说话人做 1:1 验证，返回匹配状态、分数与生效阈值喵。"""
         threshold = _validated_threshold(threshold)
         profile = self.gallery.get_profile(speaker_id)
+        # 生效阈值优先级：调用方显式阈值 > 单说话人阈值 > 整库校准阈值 > 配置默认。
         effective_threshold = match_cutoff(
             profile, self.config.match_threshold, threshold
         )
@@ -289,6 +309,8 @@ class _EngineMatchingMixin(_EngineState):
             np.dot(l2_normalize(internal.embedding), l2_normalize(profile["embedding"]))
         )
         accepted = score >= effective_threshold
+        # 分数过关但窗口足够多时，再检查是否命中了多个说话人；
+        # 是多说话人就把验证结果压成 LOW_QUALITY。
         if accepted and len(internal.windows) >= 2:
             matched_ids = {
                 row.speaker_id
@@ -324,6 +346,7 @@ class _EngineMatchingMixin(_EngineState):
         )
 
     def pair_similarity(self, left: AudioInput, right: AudioInput) -> float:
+        """计算两段音频的说话人相似度（归一化 embedding 点积）；任一方不可用则抛错喵。"""
         first = self._analyze_internal(left)
         second = self._analyze_internal(right)
         if first.report.status is not AnalysisStatus.READY or first.embedding is None:
@@ -340,6 +363,7 @@ class _EngineMatchingMixin(_EngineState):
         *,
         target_far: float = 0.01,
     ) -> CalibrationReport:
+        """把带标签的音频配对逐对打分，再交给 `compute_calibration` 出校准报告喵。"""
         scores: list[float] = []
         labels: list[bool] = []
         for left, right, same_speaker in pairs:

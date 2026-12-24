@@ -1,4 +1,4 @@
-"""Chunk-slot construction, speaker embeddings, and count-aware clustering."""
+"""chunk-slot 构建、说话人嵌入提取与感知人数的聚类喵。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from .types import _ChunkSlot, _EmbeddedSlot
 
 
 class _AdaptiveSlotMixin(_AdaptiveState):
+    """从原始帧标签里挖出 slot 区间、提嵌入并聚类的混入类喵。"""
+
     @staticmethod
     def _active_spans(
         active: np.ndarray,
@@ -20,6 +22,10 @@ class _AdaptiveSlotMixin(_AdaptiveState):
         window_size: int,
         sample_count: int,
     ) -> tuple[tuple[int, int], ...]:
+        """把一维布尔帧序列转成合并后的采样点区间列表，返回 `((start, end), ...)`。
+
+        帧号按 `frame_count` 线性映射到 window 内，再加上 chunk 的 `offset`，最后裁到 `[0, sample_count]`。
+        """
         frame_count = len(active)
         if frame_count == 0:
             return ()
@@ -40,8 +46,10 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                     sample_count,
                     int(frame_index / frame_count * window_size) + offset,
                 )
+                # 区间被裁空就丢掉，别留零长度垃圾。
                 if end_sample > start_sample:
                     spans.append((start_sample, end_sample))
+        # 序列以 active 结尾时没有遇到下降沿，这里手动补上最后一段。
         if is_active:
             start_sample = max(
                 0,
@@ -55,6 +63,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
     def _build_slots(
         self, raw_labels: np.ndarray, sample_count: int
     ) -> list[_ChunkSlot]:
+        """遍历每个 chunk 的每个局部 slot，生成带 solo 统计的 `_ChunkSlot` 列表。"""
         slots: list[_ChunkSlot] = []
         for chunk_index, labels in enumerate(raw_labels):
             frame_count = labels.shape[0]
@@ -64,6 +73,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
             active_counts = labels.sum(axis=1)
             for slot in range(self.local_speaker_slots):
                 active = labels[:, slot]
+                # 少于 10 帧的 slot 基本是噪声，本喵直接跳过哼。
                 if int(np.sum(active)) < 10:
                     continue
                 spans = self._active_spans(
@@ -74,6 +84,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                 )
                 if not spans:
                     continue
+                # solo = 该帧只有这一个 slot 活跃，是提声纹最干净的证据。
                 solo_active = active & (active_counts == 1)
                 solo_spans = self._active_spans(
                     solo_active,
@@ -99,10 +110,12 @@ class _AdaptiveSlotMixin(_AdaptiveState):
     def _embed_slots(
         self, audio: np.ndarray, slots: list[_ChunkSlot]
     ) -> list[_EmbeddedSlot]:
+        """给每个 slot 提取说话人嵌入，丢弃无效、非有限或数值饱和的向量后返回列表。"""
         embedded: list[_EmbeddedSlot] = []
         sample_count = len(audio)
         for slot in slots:
             stream = self._embedder.create_stream()
+            # 有 solo 片段就只用 solo，没有才退回整段 active 区间。
             evidence_spans = slot.solo_spans if slot.solo_spans else slot.spans
             for start, end in evidence_spans:
                 clipped_end = min(end, sample_count)
@@ -111,6 +124,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                 chunk = np.ascontiguousarray(audio[start:clipped_end], dtype=np.float32)
                 stream.accept_waveform(float(self.sample_rate), chunk)
             stream.input_finished()
+            # 证据太短时提取器还没 ready，跳过就是了。
             if not self._embedder.is_ready(stream):
                 continue
             vector = np.asarray(self._embedder.compute(stream), dtype=np.float32)
@@ -124,8 +138,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                 or not np.all(np.isfinite(vector))
                 or not np.isfinite(norm)
                 or norm <= 1e-12
-                # Reject numerically saturated model outputs rather than
-                # letting an all-max float32 vector distort the clustering.
+                # 模型输出数值饱和的向量直接拒绝，不然全 max 的 float32 向量会把聚类带歪喵。
                 or norm > 1e6
             ):
                 continue
@@ -133,6 +146,10 @@ class _AdaptiveSlotMixin(_AdaptiveState):
         return embedded
 
     def _cluster_slots(self, embedded: list[_EmbeddedSlot]):
+        """按证据时长加权聚类 slot，返回 `(聚类结果, assignments, silhouettes, 选中数)`。
+
+        未入选的 slot 会按 chunk 内冲突约束重新指派到最近的质心；`assignments` 为 -1 表示仍无归属。
+        """
         min_solo_samples = getattr(
             self,
             "min_solo_evidence_samples",
@@ -143,6 +160,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
         for index, item in enumerate(embedded):
             slot = item.slot
             if slot.overlap_only:
+                # 纯 overlap slot 照样入选，但权重按 overlap 折扣打折。
                 selected_indices.append(index)
                 weights.append(
                     max(1, slot.active_samples) * self.overlap_embedding_weight
@@ -153,8 +171,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                 selected_indices.append(index)
                 weights.append(float(solo_samples))
         if not selected_indices:
-            # Very short recordings still need a one-speaker fallback. Prefer the
-            # longest solo evidence instead of dropping every slot.
+            # 很短的录音也得给个单说话人兜底，挑 solo 证据最长的那条，总比全丢掉强。
             best = max(
                 range(len(embedded)),
                 key=lambda index: max(
@@ -183,6 +200,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
             min_cluster_weight_ratio=self.min_cluster_weight_ratio,
             complexity_penalty=0.75,
         )
+        # silhouette 默认填 -2.0 表示未参与，后面重指派成功的填 -3.0 表示低置信度。
         assignments = np.full(len(embedded), -1, dtype=np.int64)
         silhouettes = np.full(len(embedded), -2.0, dtype=np.float64)
         selected = np.asarray(selected_indices, dtype=np.int64)
@@ -191,9 +209,8 @@ class _AdaptiveSlotMixin(_AdaptiveState):
             clustered.point_silhouettes, dtype=np.float64
         )
 
-        # VBx-style reassignment: short slots do not decide the speaker count,
-        # but they still belong to the recording and should be attached to a
-        # reliable centroid instead of disappearing from the timeline.
+        # VBx 式重指派：短 slot 不决定说话人数，但它仍属于这条录音，
+        # 应该挂到可靠质心上，而不是从时间轴上凭空消失喵。
         unselected = np.flatnonzero(assignments < 0)
         if len(unselected) and clustered.num_speakers > 0:
             centroids = np.stack(
@@ -206,6 +223,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                 unassigned = [index for index in positions if assignments[index] < 0]
                 if not unassigned:
                     continue
+                # 同一个 chunk 里已占用的 cluster 优先避开，实在没得选才全局取最近。
                 used = {
                     int(assignments[index])
                     for index in positions
@@ -224,6 +242,7 @@ class _AdaptiveSlotMixin(_AdaptiveState):
                 candidates = centroids[available]
                 similarities = local @ candidates.T
                 rows, columns = linear_sum_assignment(-similarities)
+                # 匈牙利算法先做一对一匹配，剩下的再退化成 argmax 兜底。
                 for row, column in zip(rows, columns):
                     assignments[unassigned[int(row)]] = available[int(column)]
                 for row, index in enumerate(unassigned):

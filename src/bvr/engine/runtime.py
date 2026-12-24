@@ -1,4 +1,4 @@
-"""Model initialization, gallery access, and semantic routing for the engine."""
+"""引擎运行时：模型加载与初始化、声纹库懒加载访问、语义/降噪路由喵。"""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from .types import _RegionInternal
 
 
 class _EngineRuntimeMixin(_EngineState):
+    """引擎运行时装配：加载模型、准备分离器和声纹库路径之类的杂活喵。"""
+
     def __init__(
         self,
         config: EngineConfig | None = None,
@@ -35,7 +37,9 @@ class _EngineRuntimeMixin(_EngineState):
         models_dir: Path | str | None = None,
         gallery_path: Path | str | None = None,
     ):
+        """初始化配置、校验并加载所需模型、构造各子组件；声纹库本身延迟到首次访问再打开喵。"""
         self.config = config or EngineConfig()
+        # always 模式必须同时启用降噪器，否则配置自相矛盾。
         if (
             self.config.denoise_mode is DenoiseMode.ALWAYS
             and not self.config.enable_denoiser
@@ -46,6 +50,7 @@ class _EngineRuntimeMixin(_EngineState):
         self._models_dir = (
             Path(models_dir).expanduser() if models_dir else default_models_dir()
         )
+        # 按所选嵌入模型拆出需要的子组件，只校验/下载真正用得到的资产。
         components = speaker_model_components(self.config.embedding_model)
         self.model_paths: ModelPaths = ensure_models(
             self._models_dir,
@@ -57,6 +62,7 @@ class _EngineRuntimeMixin(_EngineState):
             download=self.config.auto_download,
         )
         self._segmenter = SileroSegmenter(self.model_paths.silero_vad, self.config)
+        # 语义评估器需要两个文件都在才构造，缺一个就当关闭语义过滤。
         self._semantic = (
             SemanticAssessor(
                 self.model_paths.audio_tagger_model,
@@ -82,11 +88,13 @@ class _EngineRuntimeMixin(_EngineState):
             if gallery_path is not None
             else default_data_dir() / "voices.sqlite3"
         )
+        # 声纹库用 RLock：`gallery` property 与内部调用可能重入同一把锁。
         self._gallery: Gallery | None = None
         self._gallery_lock = threading.RLock()
 
     @property
     def gallery(self) -> Gallery:
+        """懒加载并缓存声纹库；首次访问时才打开 SQLite，全程持锁保证线程安全喵。"""
         with self._gallery_lock:
             if self._gallery is None:
                 self._gallery = Gallery(
@@ -99,14 +107,16 @@ class _EngineRuntimeMixin(_EngineState):
 
     @property
     def embedding_recipe_id(self) -> str:
-        """Fingerprint of model plus geometry/level settings that change embeddings."""
+        """模型加上会改变嵌入的几何/电平设置组成的配方指纹喵。"""
         return f"{self._speaker_model_id}{self.config.embedding_recipe_suffix}"
 
     @property
     def gallery_path(self) -> Path:
+        """声纹库 SQLite 的最终路径，默认落在用户数据目录下喵。"""
         return self._gallery_path
 
     def _semantic_assessment(self, samples: np.ndarray) -> SemanticAssessment:
+        """对样本做语义评估；未启用语义过滤时直接当作纯人声喵。"""
         if self._semantic is None:
             return SemanticAssessment(
                 speech_probability=1.0, interference_probability=0.0
@@ -121,20 +131,18 @@ class _EngineRuntimeMixin(_EngineState):
         regions: Sequence[_RegionInternal],
         speech_ratio: float,
     ) -> bool:
-        """Return whether one natural recording-level embedding is safe to use.
+        """判断能否安全地使用一次整段录音级嵌入，返回 bool 喵。
 
-        VAD and semantic checks remain authoritative for eligibility. When the
-        recording is speech-dominated and the input is not too long, embedding
-        the normalized recording once preserves natural pauses and phonetic
-        context. Rejected VAD regions are allowed only within the configured
-        span ratio and per-region limits; this prevents a brief reverberation
-        tail artifact from blocking full-context extraction. Otherwise we keep
-        the gated window embedding so isolated speech inside a long noisy
-        recording cannot be diluted by unrelated background audio.
+        VAD 和语义检查仍然是准入的唯一权威。录音以人声为主且时长不太长时，
+        对归一化后的整段只嵌一次可以保留自然停顿和音素上下文。被拒的 VAD
+        区域只有在配置的比例和单段时长上限内才允许存在，这样一点点混响尾巴
+        不会卡死整段提取。否则仍走门控窗口嵌入，避免长噪声录音里的孤立人声
+        被无关背景稀释掉，哼。
         """
         cfg = self.config
         rejected_ratio, rejected_seconds = cfg.full_context_rejection_limits
         accepted_regions = [region for region in regions if region.report.accepted]
+        # 没有任何通过的语音区域就没法用整段嵌入。
         if not accepted_regions:
             return False
         rejected_durations = [
@@ -147,6 +155,7 @@ class _EngineRuntimeMixin(_EngineState):
             for region in regions
         )
         rejected_duration = sum(rejected_durations)
+        # 加 1e-9 是为了吸收浮点累加误差，边界值不该因为舍入被误拒。
         rejection_within_ratio = (
             rejected_duration <= rejected_ratio * candidate_duration + 1e-9
         )
@@ -171,13 +180,14 @@ class _EngineRuntimeMixin(_EngineState):
         tuple[np.ndarray, bool, SemanticAssessment, tuple[str, ...], tuple[str, ...]]
         | None
     ):
+        """在原声与降噪版本之间的路由决策；返回 (音频, 是否降噪, 语义结果, 原因, 告警)，无可用版本返回 None 喵。"""
         cfg = self.config
         raw_speech = raw_semantic.speech_probability
         raw_interference = raw_semantic.interference_probability
         has_semantic = self._semantic is not None
 
-        # VAD alone can fire on singing, whistles, or animals. Never let the
-        # enhancer invent speech that had no speech evidence in the raw signal.
+        # 只有 VAD 的话，唱歌、口哨、动物叫声都可能触发。绝不能让增强器
+        # 把原信号里本就没有人声证据的片段“变”出人声来。
         if has_semantic and raw_speech < cfg.min_raw_speech_evidence:
             return None
 
@@ -185,6 +195,7 @@ class _EngineRuntimeMixin(_EngineState):
             raw_speech >= cfg.speech_probability_threshold
             and raw_interference <= cfg.high_interference_threshold
         )
+        # 无论 off 还是 auto，原声本身过关就不折腾，直接返回原声。
         if cfg.denoise_mode is DenoiseMode.OFF or self._denoiser is None:
             if raw_ok:
                 return raw_audio, False, raw_semantic, (), ()
@@ -192,6 +203,7 @@ class _EngineRuntimeMixin(_EngineState):
         if cfg.denoise_mode is DenoiseMode.AUTO and raw_ok:
             return raw_audio, False, raw_semantic, (), ()
 
+        # 降噪前后都做同样的电平归一化，避免音量差异影响后续判断。
         base = normalize_level(
             raw_audio,
             target_rms_dbfs=cfg.target_rms_dbfs,
@@ -205,6 +217,7 @@ class _EngineRuntimeMixin(_EngineState):
         final_semantic = self._semantic_assessment(enhanced)
         final_speech = final_semantic.speech_probability
         final_interference = final_semantic.interference_probability
+        # 原声本来就不够像人声时，降噪结果至少要到 0.55 才算数，别硬凑。
         required_speech = (
             max(0.55, cfg.speech_probability_threshold)
             if has_semantic and raw_speech < cfg.speech_probability_threshold
@@ -217,6 +230,7 @@ class _EngineRuntimeMixin(_EngineState):
         )
         if enhanced_ok:
             enhanced_warnings = ["denoised_for_embedding"]
+            # 原声或降噪后任一方的“疑似合成人声”概率达到 0.35 就打告警。
             if (
                 max(
                     raw_semantic.synthetic_probability,
@@ -227,6 +241,7 @@ class _EngineRuntimeMixin(_EngineState):
                 enhanced_warnings.append("possible_synthetic_speech")
             return enhanced, True, final_semantic, (), tuple(enhanced_warnings)
 
+        # 降噪结果不行时回退：原声过关就用原声；否则高干扰但仍有明显人声的也留原声。
         if raw_ok:
             return raw_audio, False, raw_semantic, (), ("denoise_rejected_kept_raw",)
         if has_semantic and raw_speech >= 0.65 and raw_interference <= 0.85:

@@ -1,4 +1,4 @@
-"""Validated engine configuration."""
+"""经过校验的引擎配置喵。"""
 
 from __future__ import annotations
 
@@ -7,13 +7,16 @@ from enum import Enum
 
 
 class DenoiseMode(str, Enum):
-    """When to run the speech enhancer before extracting embeddings."""
+    """控制提取 embedding 前何时运行语音增强器喵。"""
 
+    # 关闭增强；auto 仅在语义判定有干扰时才增强；always 每段都增强。
     OFF = "off"
     AUTO = "auto"
     ALWAYS = "always"
 
 
+# 各 embedding 模型的默认匹配阈值起点，换麦克风/人群后要自己再校准喵。
+# 融合模型取 3:1 加权后的折中值。
 SPEAKER_MODEL_MATCH_THRESHOLDS = {
     "campplus": 0.50,
     "eres2net_base": 0.525,
@@ -22,41 +25,42 @@ SPEAKER_MODEL_MATCH_THRESHOLDS = {
     "eres2net_wespeaker": (3 * 0.525 + 0.42) / 4,
 }
 
+# 合法模型名的顺序来源，dict 保序所以直接拿它做 tuple。
 SPEAKER_MODELS = tuple(SPEAKER_MODEL_MATCH_THRESHOLDS)
+# 哨兵值：-1 表示「还没指定阈值，按模型查表」，别当成正常阈值用。
 _AUTO_MATCH_THRESHOLD = -1.0
 
 
 @dataclass(frozen=True)
 class EngineConfig:
-    """Runtime settings for speech gating, embeddings, and matching.
+    """语音门控、embedding 与匹配的运行时设置喵。
 
-    ``match_threshold`` defaults to a model-specific starting point and can be
-    overridden explicitly. Deployments should calibrate it on their own
-    microphones and enrolled population.
+    ``match_threshold`` 默认按模型给一个起点，也可以显式覆盖。部署时应该用
+    自己的麦克风和注册人群重新校准它，别直接信默认值啦。
     """
 
     sample_rate: int = 16000
 
-    # Voice activity detection.
+    # VAD（语音活动检测）参数。
     vad_threshold: float = 0.5
     min_silence_ms: int = 350
     min_speech_ms: int = 250
     max_speech_seconds: float = 10.0
 
-    # Overall eligibility.
+    # 整体输入资格门槛。
     min_audio_seconds: float = 0.25
     max_audio_seconds: float = 1800.0
     min_speech_seconds: float = 0.8
     min_enrollment_seconds: float = 3.0
 
-    # Semantic speech/noise gating from AudioSet tagging.
+    # 基于 AudioSet 打分的语义语音/噪声门控。
     enable_semantic_filter: bool = True
     speech_probability_threshold: float = 0.35
     min_raw_speech_evidence: float = 0.15
     high_interference_threshold: float = 0.75
     residual_interference_threshold: float = 0.40
 
-    # Speech enhancement and embedding windows.
+    # 语音增强与 embedding 窗长参数。
     enable_denoiser: bool = True
     denoise_mode: DenoiseMode = DenoiseMode.AUTO
     embedding_window_seconds: float = 2.0
@@ -66,13 +70,12 @@ class EngineConfig:
     use_full_context_embedding: bool = True
     full_context_max_seconds: float = 60.0
     min_full_context_speech_ratio: float = 0.40
-    # None selects the embedding-model preset. Set both values explicitly to
-    # override it: a rejected VAD region is tolerated only when it is shorter
-    # than the per-region limit and rejected spans stay below the ratio limit.
+    # None 表示采用 embedding 模型预设。要覆盖就两个值一起显式设置：
+    # 单个被 VAD 拒绝的区域，只有短于区域上限且被拒总长占比不超限时才容忍喵。
     full_context_max_rejected_ratio: float | None = None
     full_context_max_rejected_region_seconds: float | None = None
 
-    # Recognition and enrollment.
+    # 识别与注册参数。
     embedding_model: str = "eres2net_base"
     match_threshold: float = _AUTO_MATCH_THRESHOLD
     match_margin: float = 0.05
@@ -82,19 +85,22 @@ class EngineConfig:
     min_input_consistency: float = 0.05
     top_k: int = 5
 
-    # Audio sanity limits.
+    # 音频健全性（削波、过小音量）检查上限。
     min_peak_dbfs: float = -55.0
     max_clipping_ratio: float = 0.02
 
-    # ONNX runtime.
+    # ONNX Runtime 设置。
     num_threads: int = 2
     provider: str = "cpu"
     auto_download: bool = True
 
+    # 兼容旧行为：允许用旧版整段原声配方读取旧声纹库；后者控制注册样本相似度下限。
     legacy_raw_context: bool = False
     min_enrollment_sample_similarity: float | None = None
 
     def __post_init__(self) -> None:
+        """冻结后再做一次集中校验，并把占位值替换成真实配置喵。"""
+        # 模型只吃 16 kHz，其他采样率直接拒绝，别想着偷偷跑。
         if self.sample_rate != 16000:
             raise ValueError("BVR models require sample_rate=16000")
         if isinstance(self.denoise_mode, str):
@@ -102,6 +108,7 @@ class EngineConfig:
         if self.embedding_model not in SPEAKER_MODEL_MATCH_THRESHOLDS:
             allowed = "、".join(SPEAKER_MODEL_MATCH_THRESHOLDS)
             raise ValueError(f"embedding_model 必须是 {allowed}")
+        # 哨兵值在这里替换成当前模型对应的默认阈值。
         if self.match_threshold == _AUTO_MATCH_THRESHOLD:
             object.__setattr__(
                 self,
@@ -126,6 +133,7 @@ class EngineConfig:
             raise ValueError(
                 "full_context_max_rejected_region_seconds must be between 0 and max_speech_seconds"
             )
+        # 所有「概率/比例」类参数统一限制在 [0, 1]，漏掉一个都会出怪事喵。
         unit_values = {
             "vad_threshold": self.vad_threshold,
             "speech_probability_threshold": self.speech_probability_threshold,
@@ -143,6 +151,7 @@ class EngineConfig:
         for name, value in unit_values.items():
             if not 0.0 <= float(value) <= 1.0:
                 raise ValueError(f"{name} must be between 0 and 1")
+        # 以下是一组跨字段约束：时长、阈值、窗口的上下界都要互相自洽。
         if self.min_speech_ms <= 0 or self.min_silence_ms < 0:
             raise ValueError("VAD durations must be positive")
         if not 0.5 <= self.max_speech_seconds <= 60.0:
@@ -180,7 +189,11 @@ class EngineConfig:
 
     @property
     def embedding_recipe_suffix(self) -> str:
-        """Fingerprint settings that change the embedding vector space."""
+        """把会改变 embedding 向量空间的设置拼成一段指纹后缀喵。
+
+        这些参数一变，同一段音频的 embedding 就不可比了，所以声纹库和缓存键
+        都要带上它。
+        """
         suffix = (
             f":w{self.embedding_window_seconds:.3f}"
             f":h{self.embedding_hop_seconds:.3f}"
@@ -193,6 +206,7 @@ class EngineConfig:
                 f":cr{self.min_full_context_speech_ratio:.2f}"
             )
             rejected_ratio, rejected_seconds = self.full_context_rejection_limits
+            # 只有开启整段上下文才需要追加上下文窗口、语音占比等标记。
             if rejected_ratio > 0.0 or rejected_seconds > 0.0:
                 suffix += f":rr{rejected_ratio:.2f}:rs{rejected_seconds:.2f}:agg3"
             else:
@@ -203,11 +217,12 @@ class EngineConfig:
 
     @property
     def full_context_rejection_limits(self) -> tuple[float, float]:
-        """Return effective ``(ratio, per_region_seconds)`` rejection tolerances."""
+        """返回实际生效的 ``(比例, 单区域秒数)`` 拒绝容忍上限喵。"""
         if (
             self.full_context_max_rejected_ratio is None
             and self.full_context_max_rejected_region_seconds is None
         ):
+            # 预设：只有 wespeaker 模型允许少量被拒区域，其他模型一律零容忍。
             if self.embedding_model == "wespeaker_en_r34_lm":
                 return 0.15, 0.60
             return 0.0, 0.0

@@ -1,4 +1,8 @@
-"""Conventional speech-route dispatch and SepFormer frontend selection."""
+"""常规语音路由分发与 SepFormer 前端选择喵。
+
+这里负责串起「先跑哪个前端、什么时候补跑残差、什么时候换滑窗分离」的判断，
+杂鱼主人只要记住顺序别搞反就行～
+"""
 
 from __future__ import annotations
 
@@ -25,13 +29,17 @@ from .types import _ConventionalState, _SpeechCandidate
 
 
 class SpeechRoutingMixin(_DecomposerContext):
-    """Dispatch speech extraction and coordinate frontend selection."""
+    """语音提取的总调度入口，协调 SepFormer 前端、盲剥离与 diarization 的选择喵。"""
 
     def _extract_speech_tracks(
         self, mixture_scaled: np.ndarray
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
-        # A Decomposer instance can process several files in one evaluation
-        # run, so any pending music-first context must never leak across calls.
+        """提取全部语音候选，返回候选列表、残差和告警喵。
+
+        先试 music-first 路径，不行再走常规路径；开了 gallery 引导时还会做身份补救。
+        """
+        # 一个 Decomposer 实例在一次评测里可能连续处理多个文件，
+        # 上一轮残留的 music-first 上下文必须在这里清掉，绝不能串到下一次调用。
         self._music_first_state = None
         music_first = self._extract_music_first_speech_tracks(mixture_scaled)
         if music_first is not None:
@@ -55,7 +63,7 @@ class SpeechRoutingMixin(_DecomposerContext):
                     if guided is None:
                         continue
                     previous, residual = guided
-                    # The conventional track diagnostics no longer apply.
+                    # 常规路径的轨诊断已经作废，只保留带 `_failed` 后缀的失败告警。
                     warnings = [
                         w for w in warnings if w.partition(":")[0].endswith("_failed")
                     ]
@@ -95,12 +103,14 @@ class SpeechRoutingMixin(_DecomposerContext):
                 sqlite3.Error,
                 np.linalg.LinAlgError,
             ) as exc:
+                # gallery 侧的数据库、数值或模型异常统一降级成告警，不阻断主流程。
                 warnings.append(f"gallery_guidance_unavailable:{exc}")
         return previous, residual, warnings
 
     def _extract_conventional_speech_tracks(
         self, mixture_scaled: np.ndarray
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
+        """常规路径的四步流水线：建状态、跑前端、盲剥离、收集并收尾喵。"""
         state = self._initialize_conventional_state(mixture_scaled)
         self._run_sepformer_frontends(state)
         self._run_blind_peeling(state)
@@ -110,6 +120,10 @@ class SpeechRoutingMixin(_DecomposerContext):
     def _initialize_conventional_state(
         self, mixture_scaled: np.ndarray
     ) -> _ConventionalState:
+        """跑一遍 diarization，把目标人数、聚类原型等装进 `_ConventionalState` 喵。
+
+        返回的 state 会被后续各阶段就地改写；`mixture_scaled` 是归一化后的混合波形。
+        """
         cfg = self.config
         diarization = (
             self._diarizer.process(mixture_scaled, self.sample_rate)
@@ -120,12 +134,15 @@ class SpeechRoutingMixin(_DecomposerContext):
         estimated_target = (
             int(diarization.num_speakers) if diarization is not None else 0
         )
+        # `num_speakers > 0` 时听用户的；否则优先用 diarization 估计值，估不出来就退到上限。
         target_count = min(
             cfg.max_speakers,
             cfg.num_speakers
             if cfg.num_speakers > 0
             else (estimated_target if estimated_target > 0 else cfg.max_speakers),
         )
+        # 只有「长音频 + 未知人数 + 恰好估计出两人」这一种退化场景才放宽口径，
+        # 其余情况保持保守，别自作聪明加聚类。
         long_unknown_two_speaker = (
             diarization is not None
             and self._extractor is not None
@@ -137,6 +154,7 @@ class SpeechRoutingMixin(_DecomposerContext):
             >= round(_LONG_TWO_SPEAKER_DIARIZATION_MIN_SECONDS * self.sample_rate)
         )
         reference_diarization = diarization
+        # 上述长两人场景用 raw_segments 做参考：未合并的标签更细，聚类原型才够分。
         if long_unknown_two_speaker and diarization is not None:
             raw_speakers = {segment.speaker for segment in diarization.raw_segments}
             if len(raw_speakers) >= target_count:
@@ -149,6 +167,7 @@ class SpeechRoutingMixin(_DecomposerContext):
             if reference_diarization is not None
             else {}
         )
+        # 原型数量和目标人数对得上时优先直接按 diarization 抽，少踩盲分离的坑。
         prefer_diarization_extraction = (
             long_unknown_two_speaker and len(prototypes) >= target_count
         )
@@ -173,6 +192,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         )
 
     def _run_sepformer_frontends(self, state: _ConventionalState) -> None:
+        """先跑盲分离前端，必要时补跑残差恢复，最后判断要不要切滑窗分离喵。"""
         cfg = self.config
         blind_separator = getattr(self, "_blind_separator", None)
         if blind_separator is not None and not state.prefer_diarization_extraction:
@@ -197,9 +217,8 @@ class SpeechRoutingMixin(_DecomposerContext):
                     "sepformer:voiceprint_recovery" not in candidate.origins
                     for candidate in state.candidates
                 )
-                # A fixed three-source frontend that only needed one or two
-                # active streams, or whose delayed echo masks collapsed into
-                # one voice, has not provided evidence of another speaker.
+                # 固定三源前端如果只用到一两路，或者迟滞的 echo mask 塌成了同一个人，
+                # 就不算给出了「还有别的说话人」的证据，后面的 voxlock 残差通道要关掉。
                 state.allow_voxlock_residual = not frontend_echo_collapse and (
                     len(state.candidates) >= blind_separator.num_sources
                     or state.target_count > original_count
@@ -207,6 +226,7 @@ class SpeechRoutingMixin(_DecomposerContext):
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
                 state.warnings.append(f"blind_speaker_separation_failed:{exc}")
 
+        # 候选不足三路，或估计人数超过 3 时，才值得再补跑一轮 SepFormer 残差恢复。
         if (
             blind_separator is not None
             and state.allow_voxlock_residual
@@ -222,6 +242,10 @@ class SpeechRoutingMixin(_DecomposerContext):
         self._maybe_switch_to_windowed_separation(state, blind_separator)
 
     def _run_sepformer_recovery(self, state: _ConventionalState) -> None:
+        """在残差上再跑一次 SepFormer，捞回固定前端漏掉的说话人喵。
+
+        只有候选数确实增加且达到 4 个时，才可能关掉后续的 blind peeling。
+        """
         try:
             candidates_before_recovery = len(state.candidates)
             (
@@ -250,10 +274,9 @@ class SpeechRoutingMixin(_DecomposerContext):
                 mixture_rms = float(
                     np.sqrt(np.mean(np.square(state.mixture_scaled, dtype=np.float64)))
                 )
-                # When residual recovery reaches four speakers and leaves only
-                # a small fraction unexplained, later blind peeling mostly
-                # amplifies separation artifacts. A substantial residual may
-                # still contain speakers missed by the fixed frontend.
+                # 残差恢复凑到四个说话人、未解释比例又只剩一小截时，
+                # 后续 blind peeling 基本只会放大分离伪影；
+                # 残差还很大则说明固定前端可能真漏了人，不能急着关。
                 if residual_rms <= 0.15 * mixture_rms:
                     state.allow_voxlock_residual = False
         except (BvrError, RuntimeError, ValueError, OSError) as exc:
@@ -262,8 +285,11 @@ class SpeechRoutingMixin(_DecomposerContext):
     def _maybe_switch_to_windowed_separation(
         self, state: _ConventionalState, blind_separator: object | None
     ) -> None:
+        """残差占比偏高且音频长于一个窗口时，改用滑窗分离并整体替换候选喵。"""
         cfg = self.config
         window_length = round(_WINDOWED_SEPARATION_WINDOW_SECONDS * self.sample_rate)
+        # 条件很长，一句话：未知人数、非连续 stem、还允许 voxlock 残差、
+        # 音频比一个窗口长，且不属于「候选两人以内、diarization 也只估出两人」的简单局。
         if not (
             blind_separator is not None
             and cfg.num_speakers == -1
@@ -274,6 +300,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         ):
             return
         pre_voxlock_residual_ratio = _relative_rms(state.residual, state.mixture_scaled)
+        # 残差本来就在 12% 以下，说明前端已解释得不错，切窗纯属白费算力。
         if pre_voxlock_residual_ratio <= 0.12:
             return
         try:
@@ -302,9 +329,8 @@ class SpeechRoutingMixin(_DecomposerContext):
                 state.allow_voxlock_residual = False
                 state.using_windowed_separation = True
                 state.frontend_candidates = list(state.candidates)
-                # Every earlier candidate has been replaced. Fallbacks from
-                # the full-file frontend therefore no longer describe the
-                # tracks that will reach finalization.
+                # 之前的候选已被整批替换，全文件前端统计的 fallback 次数
+                # 不再描述即将进入收尾的轨道，直接清零。
                 state.crosstalk_fallbacks = 0
         except (BvrError, RuntimeError, ValueError, OSError) as exc:
             state.warnings.append(f"windowed_speaker_separation_failed:{exc}")
@@ -315,6 +341,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         windowed_candidates: list[_SpeechCandidate],
         windowed_silhouette: float,
     ) -> tuple[list[_SpeechCandidate], float]:
+        """滑窗结果不够可信时，依次试更短窗口和更小 hop，最后再上密集滑窗喵。"""
         if not self._should_retry_short_windows(
             len(windowed_candidates),
             windowed_silhouette,
@@ -322,6 +349,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         ):
             return windowed_candidates, windowed_silhouette
         variants = [(windowed_candidates, windowed_silhouette)]
+        # 窗口从 6s 一路缩到 2.5s，hop 取窗口一半，相邻窗口保持 50% 重叠。
         for candidate_window, candidate_hop in (
             (6.0, 3.0),
             (4.0, 2.0),

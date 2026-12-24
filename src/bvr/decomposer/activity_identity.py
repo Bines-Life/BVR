@@ -1,4 +1,4 @@
-"""Check source continuity on held-out speech with BVR's existing extraction matcher."""
+"""借用 BVR 现有的提取匹配器，在预留语音上检查声源是否保持连续喵。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from .types import _SpeechCandidate
 
 
 def _positions(length: int, centers: np.ndarray, width: int) -> np.ndarray:
+    """把帧中心展开成大、小为 `width` 的采样位置，并裁到 `[0, length)` 范围内喵。"""
+    # 没有中心帧就返回空索引，省得后面越界
     if not len(centers):
         return np.empty(0, dtype=np.intp)
     indices = centers[:, None] + np.arange(width) - width // 2
@@ -24,16 +26,18 @@ def holds_identity(
     centers: np.ndarray,
     hop: float,
 ) -> bool:
-    # Reuse BVR's extraction consistency test, twice. Each enrollment contains
-    # only frames the independent detector attributed to a single voice; test
-    # on the other half and compare with the same half of every other person.
+    """用两段交叉认证确认每个候选在预留语音上仍是同一把声音，返回布尔值喵。"""
+    # 复用 BVR 的提取一致性测试，跑两遍：每份 enrollment 只包含独立检测器
+    # 判定为单独一人的帧，在另一半上测试，并与其他每个人的同一半做对比
     halves = []
     width = round(hop * engine.sample_rate)
     for c, row in zip(candidates, rows, strict=True):
+        # 只看该候选主槽位上恰好只有一人活跃的帧
         selected = (row.sum(axis=1) == 1) & row[
             :, int(np.argmax(row.sum(axis=0)))
         ].astype(bool)
         active = c.audio[_positions(len(c.audio), centers[selected], width)]
+        # 活跃片段不足 1.2 秒，样本太少没法做可靠比对
         if len(active) < 1.2 * engine.sample_rate:
             return False
         halves.append(
@@ -43,6 +47,7 @@ def holds_identity(
             ]
         )
     for i, (early, late) in enumerate(halves):
+        # 前后两半互为 enrollment/test，两个方向都要过一致性检查
         for own, other, epoch in ((early, late, 1), (late, early, 0)):
             rivals = [pair[epoch] for j, pair in enumerate(halves) if j != i]
             score, _, margin = engine._target_match(own, other, rivals)
@@ -60,16 +65,18 @@ def retained_voice_with_interjection(
     centers: np.ndarray,
     hop: float,
 ) -> bool:
-    """Check a short interruption against a separately extracted, continuing speaker.
+    """确认短促打断者是否只是插话，主线说话人仍独立提取且持续存在喵。
 
-    Use the exact same overlapping instants for both sides of the comparison.
-    A long uninterrupted phrase cannot provide evidence for the shorter voice.
+    对比双方时必须使用完全相同的重叠时刻，长段未被中断的短语不能当作
+    短声音的证据，那对不上号啦。
     """
+    # 只处理「一位已知引导者 + 两位候选」这种特定形态
     if not guides or len(guides) != 1 or len(candidates) != 2:
         return False
     guide = guides[0].audio
     aff = [correlation(guide, c.audio) for c in candidates]
     j = int(np.argmax(aff))
+    # 主导候选必须与引导者高度相关，另一个候选则几乎不相关
     if aff[j] < 0.955 or abs(aff[1 - j]) > 0.13:
         return False
     original, stay, join = [
@@ -82,6 +89,7 @@ def retained_voice_with_interjection(
     both = _positions(
         len(x), centers[(original == 2) & (stay == 1) & (join == 1)], width
     )
+    # solo 是只有主线说话人的帧，both 是两人同时出现的帧；两种都得够长
     primary, child = candidates[j].audio, candidates[1 - j].audio
     if (
         len(solo) < engine.sample_rate
@@ -91,8 +99,7 @@ def retained_voice_with_interjection(
         return False
     vectors = []
     for pos in np.array_split(both, 2):
-        # A scalar projection onto the old guide must account for at least
-        # 80% of its energy on the retained voice, and at most 4% on the child.
+        # 向旧引导者做标量投影时，主线上的能量占比至少 80%，插话者至多 4%
         main = correlation(guide[pos], primary[pos])
         rival = correlation(guide[pos], child[pos])
         if main <= 0 or main**2 < 0.80 or rival**2 > 0.04:
@@ -103,6 +110,7 @@ def retained_voice_with_interjection(
                 for z in (primary, child)
             ]
         )
+    # 两半互换方向各验一次，用前半验后半、再用后半验前半
     for a, b in (vectors, vectors[::-1]):
         score, _, margin = engine._target_match(a[1], b[1], [b[0]])
         if (

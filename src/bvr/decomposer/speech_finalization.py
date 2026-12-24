@@ -1,4 +1,4 @@
-"""Final conventional-route fallback, candidate selection, and identity mapping."""
+"""常规路线的兜底、候选筛选与说话人身份映射喵。"""
 
 from __future__ import annotations
 
@@ -19,11 +19,13 @@ from .types import _ConventionalState, _SpeechCandidate
 
 
 class SpeechFinalizationMixin(_DecomposerContext):
-    """Finalize conventional speech candidates and their cluster identifiers."""
+    """收尾常规语音候选：筛选、门控、聚簇编号以及身份映射。"""
 
     def _finalize_conventional_candidates(
         self, state: _ConventionalState
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
+        """走完常规路线的筛选与编号流程，返回候选列表、残差波形和诊断信息。"""
+        # 没有 extractor 时用 diarization 兜底生成候选。
         self._extract_diarization_without_extractor(state)
         windowed_diagnostics = list(
             dict.fromkeys(
@@ -32,6 +34,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 for diagnostic in candidate.window_diagnostics
             )
         )
+        # windowed 路线：先门控，再按目标数筛选并刷新残差；常规路线则只做筛选与可选 diarization 细化。
         if state.using_windowed_separation:
             windowed_diagnostics.extend(self._gate_windowed_candidates(state))
             windowed_candidates_before_selection = len(state.candidates)
@@ -51,6 +54,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
             if state.prefer_diarization_extraction:
                 self._refine_diarization_tracks(state)
         self._assign_unique_cluster_ids(state)
+        # 诊断字符串去重后并入 warnings；各类回退计数单独写成一条。
         state.warnings.extend(dict.fromkeys(windowed_diagnostics))
         if state.mismatch_rejections:
             state.warnings.append(
@@ -66,7 +70,9 @@ class SpeechFinalizationMixin(_DecomposerContext):
         return candidates, state.residual, state.warnings
 
     def _refine_diarization_tracks(self, state: _ConventionalState) -> None:
+        """对多 clip 的 `diarization+voxlock` 候选按时间拆分反复出现的不同声音。"""
         cfg = self.config
+        # 只有自动推断人数、开启盲发现且要求提取一致性时才细化。
         if (
             cfg.num_speakers > 0
             or not cfg.enable_blind_speaker_discovery
@@ -74,6 +80,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
         ):
             return
         for index, candidate in enumerate(list(state.candidates)):
+            # 人数已到上限就停；总人数上限决定还能不能继续拆出新说话人。
             if len(state.candidates) >= cfg.max_speakers:
                 break
             if len(candidate.clips) < 2 or not any(
@@ -87,11 +94,14 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 candidate, rivals, self._embedder.embed, self._engine_config, cfg
             )
             if len(pieces) > 1:
+                # 第一片顶替原位，其余追加到末尾。
                 state.candidates[index] = pieces[0]
                 state.candidates.extend(pieces[1:])
 
     def _gate_windowed_candidates(self, state: _ConventionalState) -> list[str]:
+        """对 windowed 分离得到的候选做串扰门控，返回产生的诊断信息列表。"""
         cfg = self.config
+        # 只有一个候选、没开串扰门控或没要求一致性时不处理。
         if not (
             cfg.enforce_extraction_consistency
             and cfg.enable_crosstalk_gating
@@ -118,6 +128,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
             ]
             target, clean_anchor = anchors[index]
             if clean_anchor:
+                # 干净 anchor 的目标离其他说话人越远，门控阈值就可以定得越严。
                 normalized_target = l2_normalize(target)
                 normalized_rivals = [l2_normalize(item) for item in rivals]
                 target_separation = 1.0 - max(
@@ -150,11 +161,13 @@ class SpeechFinalizationMixin(_DecomposerContext):
                     window_seconds=_WINDOWED_GATING_WINDOW_SECONDS,
                     hop_seconds=_WINDOWED_GATING_HOP_SECONDS,
                 )
+                # 门控后太短就退回默认阈值再试一次，同时记一次严格门控回退。
                 if gated is None or gated.duration < cfg.min_speaker_track_seconds:
                     gated = self._gate_candidate_regions(candidate, target, rivals)
                     strict_anchor_fallbacks += 1
             else:
                 gated = self._gate_candidate_regions(candidate, target, rivals)
+            # 干净 anchor 只要求不短于最小轨长；匿名 centroid 还须保留原时长的 55%。
             minimum_kept = (
                 cfg.min_speaker_track_seconds
                 if clean_anchor
@@ -173,12 +186,10 @@ class SpeechFinalizationMixin(_DecomposerContext):
             elif clean_anchor:
                 dropped_candidates += 1
             else:
-                # Preserve the candidate exactly as before gating when the
-                # model cannot separate enough of it safely. This avoids
-                # deleting a correct speaker because its anonymous centroid
-                # happened to resemble another speaker.
+                # 模型没法安全分开时，原样保留门控前的候选，避免因为匿名 centroid 碰巧像别人就删掉真说话人。
                 gated_candidates.append(candidate)
                 fallbacks += 1
+        # 全部候选都被门控掉太不正常，整体放弃门控并恢复原列表。
         if not gated_candidates:
             state.candidates = candidates
             state.crosstalk_fallbacks += len(candidates)
@@ -197,20 +208,25 @@ class SpeechFinalizationMixin(_DecomposerContext):
         return diagnostics
 
     def _refresh_windowed_residual(self, state: _ConventionalState) -> None:
+        """从缩放后的 mix 里减掉所有候选音频，刷新连续存放的 float32 残差。"""
         residual = state.mixture_scaled.copy()
         for candidate in state.candidates:
             residual = residual - candidate.audio
         state.residual = np.ascontiguousarray(residual, dtype=np.float32)
 
     def _extract_diarization_without_extractor(self, state: _ConventionalState) -> None:
+        """在没有 extractor 时，直接用 diarization 段淡入淡出拼出候选并更新残差。"""
         cfg = self.config
         diarization = state.diarization
+        # 已经有 extractor 或根本没有 diarization 就什么都不做。
         if self._extractor is not None or diarization is None:
             return
+        # 按每个说话人最早出现的段排序，保证候选顺序稳定。
         for speaker, segments in sorted(
             diarization.by_speaker().items(),
             key=lambda item: min(seg.start for seg in item[1]),
         ):
+            # 总时长不够最小轨长的说话人直接跳过。
             if (
                 sum(segment.duration for segment in segments)
                 < cfg.min_speaker_track_seconds
@@ -227,6 +243,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
             if candidate is None:
                 continue
             candidate.cluster_id = speaker
+            # 若已有该说话人的 prototype，顺手记录相似度与最强竞争者。
             target = state.prototypes.get(speaker)
             if target is not None:
                 rivals = [
@@ -240,6 +257,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 candidate.cluster_similarity = similarity
                 candidate.competitor_similarity = competitor
             state.candidates.append(candidate)
+        # 合并所有 diarization 段成语音掩码，从 mix 中扣除后作为兜底残差。
         union = merge_intervals(
             [(segment.start, segment.end) for segment in diarization.segments]
         )
@@ -252,6 +270,8 @@ class SpeechFinalizationMixin(_DecomposerContext):
         state.residual = state.mixture_scaled - speech_mask
 
     def _assign_unique_cluster_ids(self, state: _ConventionalState) -> None:
+        """保证每个 diarization cluster 只归一条候选，冲突者重新分配新编号。"""
+        # 先为每个 cluster 选出得分最高的候选：相似度优先，其次是时长。
         cluster_winners: dict[int, tuple[tuple[float, float], int]] = {}
         for candidate in state.candidates:
             if candidate.cluster_id is None:
@@ -266,6 +286,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
             if current is None or score > current[0]:
                 cluster_winners[candidate.cluster_id] = (score, id(candidate))
         used_clusters: set[int] = set()
+        # 按起始时间遍历：胜者保留原 cluster_id，其余候选分配全新编号并清掉相似度。
         for candidate in sorted(state.candidates, key=lambda item: item.start):
             current_cluster = candidate.cluster_id
             winner = (

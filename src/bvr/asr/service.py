@@ -1,4 +1,4 @@
-"""Reusable CPU recognizer for mono, sample-aligned speech windows."""
+"""单声道、采样点对齐语音窗口的可复用 CPU 识别器喵。SenseVoice + Silero VAD。"""
 
 from __future__ import annotations
 
@@ -20,15 +20,22 @@ from ..vad import SileroSegmenter
 from .project import write_project_transcript
 from .stream import TranscriptionStream
 
+# 支持的语种取值，`auto` 交给模型自己判断。
 LANGUAGES = ("auto", "zh", "en", "yue", "ja", "ko")
+# 识别器统一工作的采样率。
 RATE = 16000
 
 
 def _normalize_pcm(pcm: np.ndarray) -> np.ndarray:
+    """把整数型 PCM 归一化成 float32；浮点输入原样返回。
+
+    有符号整数按满量程缩放，无符号整数再整体平移 -1.0 到 [-1, 1] 区间。
+    """
     if not np.issubdtype(pcm.dtype, np.integer):
         return pcm
     scale = float(2 ** (np.iinfo(pcm.dtype).bits - 1))
     normalized = pcm.astype(np.float32) / scale
+    # 无符号整数的零点在中间，不减 1.0 会整体偏直流。
     if np.issubdtype(pcm.dtype, np.unsignedinteger):
         normalized -= 1.0
     return normalized
@@ -37,21 +44,26 @@ def _normalize_pcm(pcm: np.ndarray) -> np.ndarray:
 def _windows(
     samples: np.ndarray, regions: Iterable[tuple[int, int]]
 ) -> Iterator[tuple[int, int]]:
-    """Merge close regions, retain inter-word pauses and bound each inference."""
+    """合并相邻语音区间并加前后留白，再按上限切成若干推理窗口返回。
+
+    间隔不超过 300 ms 的区间会合并以保留词间停顿；每个窗口最长 30 秒，超长时在静音处切开喵。
+    """
     merged: list[tuple[int, int]] = []
     for start, end in sorted(regions):
         start, end = max(0, start), min(len(samples), end)
         if end <= start:
             continue
+        # 300 ms 以内的空隙当作词间停顿，合并进同一个窗口。
         if merged and start - merged[-1][1] <= RATE * 300 // 1000:
             merged[-1] = merged[-1][0], max(merged[-1][1], end)
         else:
             merged.append((start, end))
+    # 前后各留 100 ms 余量，免得切掉首尾弱音。
     padding = RATE // 10
     for start, end in merged:
         start, end = max(0, start - padding), min(len(samples), end + padding)
         while end - start > 30 * RATE:
-            # Cut in the quietest 20 ms frame of the last five seconds.
+            # 在最后五秒里找能量最低的 20 ms 帧下刀，切点落在该帧中间。
             tail = start + 25 * RATE
             frames = samples[tail : start + 30 * RATE].reshape(-1, RATE // 50)
             power = np.mean(np.square(frames), axis=1)
@@ -62,7 +74,7 @@ def _windows(
 
 
 class Transcriber:
-    """Load SenseVoiceSmall and Silero once; all public times are milliseconds."""
+    """只加载一次 SenseVoiceSmall 和 Silero；所有对外时间都是毫秒喵。"""
 
     def __init__(
         self,
@@ -72,8 +84,10 @@ class Transcriber:
         language: str = "auto",
         num_threads: int = 4,
     ) -> None:
+        """校验语种、准备模型文件并初始化 VAD 与离线识别器。"""
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
+        # 单次推理上限 30 秒，和 `_windows` 的切分阈值保持一致。
         config = EngineConfig(num_threads=num_threads, max_speech_seconds=30)
         root = ensure_asr_models(models_dir, download=auto_download)
         self.language = language
@@ -86,6 +100,7 @@ class Transcriber:
             language=language,
             use_itn=False,
         )
+        # sherpa-onnx 的识别器不是线程安全的，所有解码都要排队过这把锁。
         self._lock = Lock()
 
     def transcribe(
@@ -97,11 +112,10 @@ class Transcriber:
         offset_ms: int = 0,
         clips: Iterable[TimelineClip] | None = None,
     ) -> tuple[Utterance, ...]:
-        """Transcribe one track. Clips are local; offset_ms locates it on the master.
+        """转写单条音轨，返回 `Utterance` 元组；clips 是轨内局部时间，offset_ms 是它在主时间轴上的起点。
 
-        Input may be a file, encoded bytes or (PCM, rate). Floating-point PCM
-        is normalized to [-1, 1]; signed/unsigned integer PCM uses its full scale.
-        Without supplied clips, Silero detects the speech regions.
+        输入可以是文件、编码后的字节或 `(PCM, rate)`。浮点 PCM 归一到 [-1, 1]，有符号/无符号整数按满量程处理。
+        没给 clips 时由 Silero 检测语音区间。
         """
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
@@ -118,9 +132,10 @@ class Transcriber:
                 for s in self._vad.segments(audio.samples)
             ]
         else:
+            # clip 是毫秒，16 kHz 下 1 ms 正好 16 个采样点。
             regions = [(c.start_ms * 16, c.end_ms * 16) for c in clips]
         utterances = []
-        # The final resampled frame can extend fractionally beyond the master.
+        # 最后一个重采样帧可能略微超出主时间轴，用源时长来兜底。
         duration = audio.source_duration_seconds
         recording_end_ms = offset_ms + round(
             1000 * (audio.duration_seconds if duration is None else duration)
@@ -148,6 +163,8 @@ class Transcriber:
         *,
         recording_end_ms: int | None = None,
     ) -> Utterance | None:
+        """解码单个窗口的 PCM，返回带时间戳的 `Utterance`；静音或空文本返回 `None`。"""
+        # 不足 40 ms 或者整段全零的窗口没必要送进模型。
         if len(samples) < RATE // 40 or not np.any(samples):
             return None
         with self._lock:
@@ -160,14 +177,17 @@ class Transcriber:
             return None
         start_ms = offset_ms + round(start_sample * 1000 / RATE)
         end_ms = offset_ms + round((start_sample + len(samples)) * 1000 / RATE)
+        # 窗口可能被重采样尾巴撑出主时间轴，这里夹回录音结束点。
         if recording_end_ms is not None:
             end_ms = min(end_ms, recording_end_ms)
         if len(result.tokens) != len(result.timestamps):
             raise ModelError("SenseVoice 返回的 token 与时间戳数量不一致")
         tokens = []
         for token, t in zip(result.tokens, result.timestamps, strict=True):
+            # 模型给的是相对时间（秒），换算成全局毫秒后夹在句子的起止范围内。
             time_ms = offset_ms + round(1000 * (start_sample / RATE + t))
             tokens.append(TimedToken(token, min(end_ms, max(start_ms, time_ms))))
+        # 语种标记形如 `<|zh|>`，去掉两侧装饰符；空串视为未知语种。
         language = result.lang.removeprefix("<|").removesuffix("|>") or None
         return Utterance(
             track_id, speaker_id, start_ms, end_ms, text, language, tuple(tokens)
@@ -180,15 +200,16 @@ class Transcriber:
         speaker_id: str | None = None,
         offset_ms: int = 0,
     ) -> TranscriptionStream:
-        """Start one 16 kHz mono PCM stream; emit finalized speech at endpoints."""
+        """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。"""
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
 
         def decode(samples: np.ndarray, start: int) -> Utterance | None:
+            """把流里切出来的一段音频交给本实例解码，固定绑定当前 track 和 offset。"""
             return self._decode(samples, start, offset_ms, track_id, speaker_id)
 
         return TranscriptionStream(self._vad.new_detector(), decode)
 
     def transcribe_project(self, project: Path | str) -> dict[str, Any]:
-        """Return the enriched timeline and write timeline.asr.json beside its source."""
+        """返回补全转写后的时间轴，并在工程源文件旁写出 `timeline.asr.json`。"""
         return write_project_transcript(self, Path(project).expanduser())
