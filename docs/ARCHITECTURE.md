@@ -12,9 +12,12 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
 | `separation/` | 日志、目标说话人提取、SepFormer 与 Spleeter 模型适配 |
 | `speaker_clustering/` | 人数估计、谱聚类、约束聚类与声纹原型匹配 |
 | `decomposer/` | 多轨分解编排：音乐优先、盲分离、路由、门控、残差剥离、渲染和元数据 |
+| `asr/` | SenseVoiceSmall + Silero VAD 离线转写、工程字幕 sidecar 与分块流式接口 |
 | `evaluation/` | 分离、干声核查、WSJ0-Mix、说话人 trial 与日志评测 |
 | `models/` | 模型清单、完整性校验、下载与同步 |
 | `gallery.py` | SQLite 声纹库、模型指纹约束与阈值校准 |
+| `gui/` | 基于 PySide6 与 sounddevice 的多轨试听工作台，可选依赖、懒加载 |
+| `timeline.py` | `TimelineProject`、`Track`、`Utterance`、`TimedToken` 等时间线模型 |
 
 `decomposer/` 通过 mixin 组合成 `Decomposer`：主流程在 `service.py`，跨阶段共享字段在 `context.py`，阶段状态与结果类型在 `types.py`。新功能落到对应职责模块，并由包入口导出稳定接口；测试目录与源码包保持镜像结构。
 
@@ -30,9 +33,11 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
               -> 可选 --gallery-guided：用注册声纹复核并恢复漏轨
   -> 轨道筛选、可选声纹库命名、背景事件分类
   -> master.wav + tracks/*.wav + timeline.json
+  -> 可选 bvr transcribe：按 speech 轨的 clips 做 SenseVoice 转写
+       -> timeline.asr.json（tracks[].utterances + metadata.asr）
 ```
 
-原有 `bvr analyze/enroll/identify/verify` 链路继续作为说话人质量门控、声纹库和阈值校准子系统。BVR 不包含 ASR、语言模型或文字生成。
+`bvr analyze/enroll/identify/verify` 链路继续作为说话人质量门控、声纹库和阈值校准子系统。ASR 是独立的 `asr/` 子系统，只在显式运行 `bvr transcribe` 或调用 `Transcriber` 时加载。`bvr decompose` 本身不生成文字，也不会自动触发转写。
 
 ## 关键不变量
 
@@ -47,6 +52,9 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
 9. **产物记录实际来源。** `timeline.json` 的 `models` 记录实际参与日志参考、目标提取、盲分离和声纹分析的模型；`notes` 记录匿名簇编号、相似度和修剪信息；`metadata` 固定人数模式、阈值、路由与声纹库模型。
 10. **重建和固定。** `master ≈ Σ speech.* + music.vocals + background`；`music.wav` 是伴奏平行视图，不加入重建和。
 11. **未知人数时保守。** 分离模型只负责提出候选，不直接决定人数；缺少独立证据的候选、伪 stream 和回声不会轻易扩成新轨。
+12. **转写不修改原时间线。** `bvr transcribe` 读取 `bvr.timeline.v1` 工程，只处理 `kind == "speech"` 的轨道并沿用其 `clips`；结果写入同目录的 `timeline.asr.json`，原 `timeline.json` 保持不变。
+13. **ASR 时间落在母带内。** 字幕与 token 的 `time_ms` 都是母带毫秒；识别窗口尾部夹回录音结束点，token 时间夹在所属字幕区间内。不同语音轨同时说话时，各自字幕可以重叠。
+14. **流式转写只输出定稿。** `TranscriptionStream` 在 VAD 端点或最大句长后输出字幕，每条字幕只输出一次；`flush()` 收尾后幂等，重复调用返回空结果。
 
 ## 数据与并发
 
@@ -54,7 +62,7 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
 - 注册替换使用 `BEGIN IMMEDIATE` 事务，失败时整体回滚。
 - ONNX 推理对象由各自的锁保护，跨线程调用不共享可变 stream。
 
-## 输出状态
+## 声纹输出状态
 
 | 状态 | 含义 |
 | --- | --- |
@@ -68,6 +76,10 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
 
 ## 不做的事
 
-- 不生成文字。
+- `bvr decompose` 不生成文字，字幕只在显式运行 ASR 后写入 `timeline.asr.json`。
 - 不把声纹向量当作密码或敏感操作的唯一认证因子。
-- 不保存原始音频、凭据或原始模型下载内容到 Git。
+- 声纹库只保存聚合向量与质量元数据，不保存原始音频或转写文本；仓库不保存凭据或模型权重。
+
+---
+
+相关文档：[快速开始](QUICKSTART.md) · [接入其他系统](INTEGRATION.md) · [多轨分解](DECOMPOSITION.md) · [基准评测](EVALUATION.md) · [外部模型](MODELS.md) · [文档索引](README.md)

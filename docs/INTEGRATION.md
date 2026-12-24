@@ -1,0 +1,302 @@
+# 把 BVR 接入其他系统
+
+BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，模型目录单独分发。按宿主语言和调用方式选择下面的接入路径。
+
+| 宿主系统 | 推荐方式 | 适用场景 |
+| --- | --- | --- |
+| Python 系统 | 安装后进程内 import | 同进程调用 `Decomposer`、`VoiceprintEngine`、`Transcriber` |
+| 任意语言，批量/离线 | 子进程调用 `bvr ... --json` | 任务式调用，进程隔离，接入成本最低 |
+| 任意语言，常驻/实时 | 常驻 Python worker，宿主通过 JSON 行或本地 HTTP/gRPC 通信 | 模型只加载一次，频繁请求或麦克风分块转写 |
+
+返回 [文档索引](README.md)。
+
+## 1. 不 clone 仓库安装
+
+### 从固定提交安装
+
+```bash
+python -m pip install "bvr @ git+https://github.com/Bines-Life/BVR.git@58e2735"
+```
+
+目标机需要 `git` 并能访问 GitHub 与 PyPI。把 `@58e2735` 换成要锁定的提交或 tag，避免跟随 `main` 漂移。需要可选组件时在包名后加 extras：
+
+```bash
+python -m pip install "bvr[gui] @ git+https://github.com/Bines-Life/BVR.git@58e2735"
+```
+
+### 构建 wheel 分发（推荐生产环境）
+
+在打包机执行：
+
+```bash
+uv build --wheel
+# 生成 dist/bvr-0.7.0-py3-none-any.whl，约 0.65 MB
+```
+
+把 wheel 拷贝到目标机后安装：
+
+```bash
+python -m pip install /opt/bvr/bvr-0.7.0-py3-none-any.whl
+# 需要可选组件时：
+python -m pip install "bvr[gui] @ file:///opt/bvr/bvr-0.7.0-py3-none-any.whl"
+```
+
+wheel 是纯 Python 包（`py3-none-any`），包含 `bvr` 包和 `bvr` 命令入口。`av`、`numpy`、`scipy`、`soundfile`、`sherpa-onnx`、`onnxruntime` 由 pip 按目标平台安装对应的原生包。支持 Python 3.11–3.13，以及 macOS、Windows、Linux。默认使用 CPU 推理，CLI 不提供 GPU 选项。
+
+可选依赖：
+
+| extras | 内容 | 对应功能 |
+| --- | --- | --- |
+| `gui` | PySide6-Essentials、sounddevice | `bvr gui` 桌面试听 |
+| `sepformer` | torch、torchaudio、speechbrain | SepFormer 盲分离、`--gallery-guided`、`wsj0mix`、`--cinematic-vocals` |
+| `eval` | fast-bss-eval、pesq、pystoi | 分离评测的 PESQ、STOI 指标 |
+
+### 模型不在 wheel 里
+
+wheel 只包含代码。模型由 `bvr models download` 从清单锁定的地址下载，落盘前校验大小和 SHA-256。
+
+```bash
+# 有网机器：下载并校验
+bvr models download                    # 全量模型
+bvr models download --asr-only         # 只做转写时约 240 MB
+bvr models download --voiceprint-only  # 只做声纹时
+
+# 把整个模型目录复制到目标机后，离线运行
+bvr decompose input.wav --out /data/project --models-dir /opt/bvr/models --offline
+bvr transcribe /data/project --models-dir /opt/bvr/models --offline
+```
+
+- 模型目录保持相对结构整体复制，运行时用 `--models-dir` 或环境变量 `BVR_MODELS_DIR` 指向它。
+- `--offline`（CLI）或 `auto_download=False`（Python）禁止联网补下载。
+- 启动自检：`bvr models status --models-dir /opt/bvr/models --json`。每项含 `key`、`path`、`present`、`valid`、`size`、`sha256`，`valid=true` 表示大小和 SHA-256 均匹配。
+- 声纹库用 `--gallery /data/bvr/voices.sqlite3` 或 `BVR_DATA_DIR` 指定，只保存聚合向量、模型指纹和质量元数据。
+
+## 2. 方式一：Python 系统进程内接入
+
+```python
+from bvr import Decomposer, DecompositionConfig
+from bvr import EngineConfig, VoiceprintEngine
+from bvr.asr import Transcriber
+
+# 服务启动时各初始化一次，请求之间复用
+decomposer = Decomposer(
+    DecompositionConfig(auto_download=False),
+    models_dir="/opt/bvr/models",
+)
+engine = VoiceprintEngine(
+    EngineConfig(auto_download=False),
+    models_dir="/opt/bvr/models",
+    gallery_path="/data/bvr/voices.sqlite3",
+)
+asr = Transcriber(
+    models_dir="/opt/bvr/models",
+    auto_download=False,
+    num_threads=4,
+)
+```
+
+三个入口彼此独立：只做转写不需要下载分解模型，只做声纹用 `VoiceprintEngine`。三者都在构造时加载模型，不要在每次请求里重新创建。
+
+| 调用 | 返回 | 说明 |
+| --- | --- | --- |
+| `decomposer.decompose(audio, out)` | `TimelineProject` | 同时写出 `master.wav`、`tracks/`、`timeline.json`；`.to_dict()` 得到与 `timeline.json` 相同的结构 |
+| `asr.transcribe(source, ...)` | `tuple[Utterance, ...]` | `source` 可为路径、编码后的 `bytes`、`(PCM, sample_rate)` 或 `AudioData`；每项 `.to_dict()` |
+| `asr.transcribe_project(project)` | `dict` | 读取 `timeline.json`，写出 `timeline.asr.json` 并返回补全后的时间线 |
+| `asr.open_stream(...)` | `TranscriptionStream` | 每条录音一条流，`accept(chunk)` 返回定稿字幕，结束时 `flush()` |
+| `engine.identify(audio)` | `IdentificationResult` | `status`、`speaker_id`、`score`、`threshold`、`candidates`、`region_matches`、`analysis` |
+| `engine.verify(speaker, audio)` | `VerificationResult` | `status`、`verified`、`score`、`threshold`、`analysis` |
+| `engine.enroll(speaker, sources)` | `EnrollmentResult` | 注册或替换声纹，`replace=True` 替换已有档案 |
+
+Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict` 并把 `Enum` 字段转成 `.value`，CLI 的 `--json` 已做同样转换。
+
+并发说明：
+
+- `Transcriber` 对共享的 SenseVoice 解码加锁，多线程调用安全但解码串行。吞吐不够时用多个 worker 进程。
+- `TranscriptionStream` 是有状态对象，每条录音或麦克风一路，按顺序喂入，不要跨录音复用。
+- `VoiceprintEngine` 共享的 ONNX 推理对象内部用锁串行化。声纹库每次操作使用独立 SQLite 连接，开启 WAL 和 30 秒 busy timeout，多进程共享同一个 `--gallery` 文件是设计内用法。
+- `Decomposer` 持有多个模型，建议在一个 worker 中顺序复用。并行处理多段音频时启动多个进程。
+
+## 3. 方式二：子进程调用 CLI（任意语言）
+
+所有带 `--json` 的命令都向 stdout 输出一个 JSON 文档，错误与进度走 stderr。
+
+```bash
+bvr decompose /data/in/call.wav --out /data/out/call \
+  --models-dir /opt/bvr/models --offline --json
+
+bvr transcribe /data/out/call \
+  --models-dir /opt/bvr/models --offline --json
+
+bvr identify /data/in/voice.wav --gallery /data/bvr/voices.sqlite3 \
+  --models-dir /opt/bvr/models --offline --json
+```
+
+退出码约定：
+
+| 退出码 | 含义 |
+| ---: | --- |
+| `0` | 成功，或 `identify` 命中、`verify` 匹配、`analyze` 可用 |
+| `2` | 业务上的否定结果：无人声、质量不足、未知、歧义、多人或声纹不匹配。stdout 仍有完整 JSON |
+| `1` | 参数、输入、模型或运行错误，stderr 为 `error: ...` |
+
+宿主应把退出码 `2` 当正常结果读取 stdout，不要当进程异常。例如：
+
+```python
+import json
+import subprocess
+
+completed = subprocess.run(
+    [
+        "bvr", "identify", "voice.wav",
+        "--gallery", "voices.sqlite3", "--offline", "--json",
+    ],
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+)
+if completed.returncode == 1:
+    raise RuntimeError(completed.stderr.strip())
+result = json.loads(completed.stdout)   # 返回码 0 或 2 都有 JSON
+if completed.returncode == 2:
+    print("未确认身份：", result["status"], result["reason"])
+```
+
+常用命令的 `--json` 输出：
+
+| 命令 | stdout JSON |
+| --- | --- |
+| `bvr decompose AUDIO --out DIR --json` | 完整时间线：`schema_version`、`duration_ms`、`tracks`、`warnings`、`models`、`metadata` |
+| `bvr diarize AUDIO --json` | `speakers`、`segments`（`start`、`end`、`speaker`、`confidence`）、可选 `clustering` |
+| `bvr transcribe AUDIO --json` | `{"utterances": [...]}` |
+| `bvr transcribe PROJECT --json` | 补全后的时间线（`tracks[].utterances`、`metadata.asr`），同时写 `timeline.asr.json` |
+| `bvr analyze AUDIO --json` | `status`、`reason`、`duration_seconds`、`speech_seconds`、`speech_ratio`、`quality`、`regions`、`model_id`、`warnings` |
+| `bvr enroll ... --json` | `profile_id`、`display_name`、`accepted_seconds`、`sample_count`、`quality_score`、`consistency`、`replaced`、`warnings` |
+| `bvr identify ... --json` | `status`、`speaker_id`、`display_name`、`score`、`threshold`、`margin`、`candidates`、`region_matches`、`analysis` |
+| `bvr verify ... --json` | `status`、`verified`、`speaker_id`、`display_name`、`score`、`threshold`、`analysis` |
+| `bvr models status --json` | 模型状态数组，每项含 `key`、`path`、`present`、`valid`、`size`、`sha256`、`license`、`source` |
+| `bvr profiles list --json` | 声纹档案数组，每项含 `profile_id`、`display_name`、`threshold`、`sample_count` 等 |
+
+`bvr evaluate stems` 固定输出 JSON 并可用 `--out` 落文件。`bvr gui` 和 `bvr evaluate wsj0mix` 没有 `--json`。
+
+时间线中的 `Utterance` 结构固定为：
+
+```json
+{
+  "track_id": "speech.speaker_01",
+  "speaker_id": "alice",
+  "start_ms": 546,
+  "end_ms": 4934,
+  "text": "为环境保护提供更加完备有效的法治保障",
+  "language": "zh",
+  "tokens": [{"text": "为", "time_ms": 610}]
+}
+```
+
+时间都是母带毫秒。`start_ms`、`end_ms` 是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。
+
+## 4. 方式三：常驻 worker（跨语言、实时）
+
+非 Python 宿主或实时场景建议启动一个常驻 Python 进程。模型只加载一次，宿主通过 stdin/stdout 每行一个 JSON 请求通信。也可以把同样的处理函数包成本地 HTTP 或 gRPC 服务，BVR 本身不内置 HTTP 服务。
+
+下面是一个可直接运行的最小 worker，支持整段转写和麦克风分块转写：
+
+```python
+# bvr_worker.py：宿主作为子进程启动，stdin/stdout 每行一个 JSON
+import base64
+import json
+import sys
+
+import numpy as np
+
+from bvr.asr import Transcriber
+
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+asr = Transcriber(auto_download=False)
+streams = {}
+
+for line in sys.stdin:
+    request = json.loads(line)
+    request_id = request.get("id")
+    try:
+        method = request["method"]
+        if method == "transcribe":
+            source = request["audio"]
+            if request.get("encoding") == "base64":
+                source = base64.b64decode(source)
+            utterances = asr.transcribe(
+                source,
+                track_id=request.get("track_id", "speech"),
+                speaker_id=request.get("speaker_id"),
+            )
+            result = [item.to_dict() for item in utterances]
+        elif method == "stream_open":
+            streams[request["stream_id"]] = asr.open_stream(
+                track_id=request.get("track_id", "mic"),
+                speaker_id=request.get("speaker_id"),
+                offset_ms=request.get("offset_ms", 0),
+            )
+            result = []
+        elif method == "stream_accept":
+            pcm = np.frombuffer(base64.b64decode(request["pcm"]), dtype=np.int16)
+            stream = streams[request["stream_id"]]
+            result = [item.to_dict() for item in stream.accept(pcm)]
+        elif method == "stream_flush":
+            stream = streams.pop(request["stream_id"])
+            result = [item.to_dict() for item in stream.flush()]
+        elif method == "shutdown":
+            emit({"id": request_id, "ok": True})
+            break
+        else:
+            raise ValueError(f"unknown method: {method}")
+        emit({"id": request_id, "ok": True, "result": result})
+    except Exception as exc:
+        emit({"id": request_id, "ok": False, "error": str(exc)})
+```
+
+宿主侧协议：
+
+```text
+-> {"id": 1, "method": "transcribe", "audio": "/data/in/call.wav"}
+<- {"id": 1, "ok": true, "result": [{"track_id": "speech", "text": "...", ...}]}
+
+-> {"id": 2, "method": "stream_open", "stream_id": "mic-1", "speaker_id": "alice"}
+<- {"id": 2, "ok": true, "result": []}
+-> {"id": 3, "method": "stream_accept", "stream_id": "mic-1", "pcm": "<base64 int16>"}
+<- {"id": 3, "ok": true, "result": [{"text": "...", "start_ms": 120, "end_ms": 1840, ...}]}
+-> {"id": 4, "method": "stream_flush", "stream_id": "mic-1"}
+<- {"id": 4, "ok": true, "result": [...]}
+```
+
+约定：
+
+- `audio` 可以是宿主与 worker 共享文件系统上的路径，也可以把编码后的音频字节做 base64 放进 `audio` 并设 `"encoding": "base64"`。
+- 流式 PCM 需要 16 kHz 单声道。示例按 `int16` 处理，`float32` 可把 `dtype` 改成 `np.float32`。块长任意，宿主按采集顺序发送即可。
+- 每个 `stream_id` 对应一条录音或麦克风，`stream_flush` 后该流结束，不能继续 `stream_accept`。
+- worker 的 stdout 只写协议 JSON，日志写 stderr。示例单线程顺序处理请求，需要并行时启动多个 worker 进程。
+- 模型目录用环境变量 `BVR_MODELS_DIR` 指定，并设 `auto_download=False` 保持离线。
+
+## 5. 部署与依赖隔离
+
+- 分发物是 wheel、模型目录和可选的声纹库文件。目标机不需要 clone 仓库，也不需要源码目录。
+- 固定版本：Git 安装写提交哈希，wheel 保留版本号；模型由 BVR 按清单 SHA-256 校验。`bvr --version` 可确认运行时版本。
+- 目标机自检：
+
+  ```bash
+  bvr --version
+  bvr models status --models-dir /opt/bvr/models --json
+  bvr transcribe sample.wav --models-dir /opt/bvr/models --offline --json
+  ```
+
+- BVR 核心依赖 sherpa-onnx 和 onnxruntime，只有 `.[sepformer]` 引入 PyTorch。宿主系统（例如使用 FunASR/PyTorch 的 Bines）依赖冲突时，给 BVR 单独建 venv 或 worker 进程，通过 CLI 或 JSON 行通信；依赖不冲突时可直接在 Python 宿主内 import。
+- `--threads` 控制 ONNX Runtime 线程数。多路并发优先用多个 worker 进程，避免在单进程里叠加过多线程。
+- 生产运行统一加 `--offline` 或 `auto_download=False`，避免运行期访问模型源。
+
+以 Bines 为例：如果仍保留 FunASR 做其他任务，优先把 `bvr_worker.py` 作为独立进程运行，Bines 的 ASR 模块按 `stream_open`、`stream_accept`、`stream_flush` 发送 16 kHz 单声道 PCM 并接收定稿字幕；如果 Bines 与 BVR 的 Python 依赖能共存，也可以在 ASR 模块中直接持有一个 `Transcriber`，调用 `transcribe` 或 `open_stream`。
+
+---
+
+相关文档：[快速开始](QUICKSTART.md) · [架构与关键不变量](ARCHITECTURE.md) · [多轨分解](DECOMPOSITION.md) · [外部模型](MODELS.md) · [文档索引](README.md)

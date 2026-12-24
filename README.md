@@ -2,6 +2,8 @@
 
 BVR 是一个本地音频多轨分解与声纹识别模块。输入混合音频，输出与原音频严格对齐的多轨工程：原始母带、说话人轨、背景残差、音乐/伴奏、歌声以及动物/环境事件轨。声纹识别给说话人轨附加身份标签，ASR 可为每条人声轨生成与母带对齐的字幕。
 
+第一次使用请先看 [快速开始](docs/QUICKSTART.md)，完整文档入口见 [docs/README.md](docs/README.md)。
+
 ## 输出结构
 
 ```text
@@ -210,6 +212,9 @@ project = decomposer.decompose("input.wav", "project/")
 
 ## 文档
 
+- [快速开始](docs/QUICKSTART.md)
+- [文档索引](docs/README.md)
+- [接入其他系统](docs/INTEGRATION.md)
 - [架构与关键不变量](docs/ARCHITECTURE.md)
 - [多轨分解流程与输出格式](docs/DECOMPOSITION.md)
 - [基准评测](docs/EVALUATION.md)

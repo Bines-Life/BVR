@@ -82,3 +82,7 @@ PROJECT_DIR/
 - 当前为批处理设计，长时间音频会全部载入内存。
 - `music.vocals` 与 `speech.*` 在说话、说唱、清唱边界附近可能接近；局部伴奏投影不能保证任意混音无串音。
 - 真实音乐视频若只有交替说话，不能替代同时重叠说话人的分离评测。
+
+---
+
+相关文档：[快速开始](QUICKSTART.md) · [接入其他系统](INTEGRATION.md) · [架构与关键不变量](ARCHITECTURE.md) · [基准评测](EVALUATION.md) · [外部模型](MODELS.md) · [文档索引](README.md)
