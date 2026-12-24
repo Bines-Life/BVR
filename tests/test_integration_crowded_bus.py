@@ -1,4 +1,4 @@
-"""Read only the mixture until the unknown-count projects have been exported."""
+"""只读取混音文件，直到未知人数的工程都导出完毕再做对比喵。"""
 
 import os
 from pathlib import Path
@@ -16,6 +16,7 @@ from bvr.separation.variable_count import MODEL_ID
 @pytest.mark.integration
 @pytest.mark.parametrize("case,count", [("a-4-full", 4), ("a-5-full", 5)])
 def test_music_routed_readers_preserve_accompaniment(tmp_path, case, count):
+    """验证音乐优先路线找出全部朗读者时，伴奏轨仍然原封不动。"""
     fixtures = os.environ.get("BVR_CROWD_COUNT_FIXTURES")
     if os.environ.get("BVR_RUN_VARIABLE_COUNT") != "1" or not fixtures:
         pytest.skip(
@@ -24,6 +25,7 @@ def test_music_routed_readers_preserve_accompaniment(tmp_path, case, count):
     folder = Path(fixtures) / case
     paths = {}
     projects = {}
+    # 同一段混音跑两次：关掉与打开 crowded speech refine，好逐字节比对伴奏喵。
     for enabled in (False, True):
         engine = Decomposer(
             DecompositionConfig(
@@ -40,14 +42,17 @@ def test_music_routed_readers_preserve_accompaniment(tmp_path, case, count):
     assert len(tracks) == count and all(
         MODEL_ID in t.models and t.render_mode.value == "separated_stem" for t in tracks
     )
+    # 开关 refine 之后，音乐轨必须一个字节都没变。
     music = lambda p: (p / "tracks/music.wav").read_bytes()
     assert music(dest) == music(paths[False])
     read = lambda p: sf.read(p, dtype="float32")[0]
     waves = np.stack([read(dest / t.file) for t in tracks])
     refs = np.stack([read(f) for f in sorted(folder.glob("speech_*.wav"))])
+    # 用匈牙利算法在 SI-SDR 矩阵上找最佳分轨-参考配对。
     matrix = np.array([[si_sdr(v, r) for v in waves] for r in refs])
     i, j = linear_sum_assignment(-matrix)
     assert min(matrix[i, j]) > 8
+    # 再挑出所有参考同时在响的帧，单独检查这一段的重叠分离能力喵。
     power = (refs.reshape(count, -1, 320) ** 2).mean(-1)
     all_on = np.repeat(
         (
@@ -66,6 +71,7 @@ def test_music_routed_readers_preserve_accompaniment(tmp_path, case, count):
         )
         > 7
     )
+    # 所有分轨加背景要能精确还原 master.wav，加到 1.5e-6 量级。
     np.testing.assert_allclose(
         waves.sum(0) + read(dest / "tracks/background.wav"),
         read(dest / "master.wav"),

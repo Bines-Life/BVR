@@ -1,4 +1,7 @@
-"""Verify the audio kept in meeting tracks, after fades and speech activity cuts."""
+"""在淡入淡出和语音活动裁剪之后，校验最终留在会议轨道里的音频喵。
+
+通过全部检查才返回排序后的轨道和新残差，否则返回 `None` 交给上层放弃。
+"""
 
 from dataclasses import replace
 
@@ -14,18 +17,23 @@ from .guide_coverage import accounted_speech
 from .sung_evidence import consistent_role
 from .turn_sources import check_pairs
 
+# 写进候选 origins 的来源标记，表示这是经重叠对话验证的会议轮次导出。
 ORIGIN = "mono:verified_overlap_turns"
 
 
 def render_turns(engine, signals):
+    """把每个估计信号做成候选轨，按帧活动重算 clip 并加淡入淡出，返回轨道列表喵。
+
+    任一信号分析失败、或完全找不到活动区间时返回 `None`。
+    """
     rate = engine.sample_rate
     tracks = []
     for signal in signals:
         c = engine._analyze_candidate(signal, ORIGIN)
         if c is None:
             return None
-        # The detectors have heard these same voices on solo and overlapping
-        # words. VAD on an individual quiet estimate may omit a whole phrase.
+        # 检测器已经在独白和重叠词上听过这些声音；单条偏轻的估计上跑 VAD
+        # 可能会漏掉一整句话，所以这里放宽门限重算活动区间。
         spans = _frame_activity_intervals(
             signal,
             rate,
@@ -36,6 +44,7 @@ def render_turns(engine, signals):
             min_duration_seconds=0.06,
             merge_gap_seconds=0.14,
         )
+        # 没有任何活动区间说明这条估计压根没声音，整批放弃。
         if not spans:
             return None
         tracks.append(
@@ -49,8 +58,13 @@ def render_turns(engine, signals):
 
 
 def isolated(engine, tracks):
+    """确认每条导出轨在同一时刻都只含一个说话人，且 identity 检查通过喵。
+
+    两个 diarizer 偏移下都要过；任一不一致或 `holds_identity` 失败就返回 `False`。
+    """
     rate = engine.sample_rate
     y = np.stack([c.audio for c in tracks])
+    # 以约 20 ms 为半窗的滑动功率，判断某一帧这条轨是否真的有声音。
     power = uniform_filter1d(y * y, size=2 * round(0.02 * rate) + 1, axis=1)
     audible = power > 0.005 * power.max(axis=1, keepdims=True)
     for offset in (0, round(0.8 * rate)):
@@ -61,16 +75,20 @@ def isolated(engine, tracks):
             return False
         rows, centers, hop = result
         on = audible[:, centers]
+        # 有声音的帧上若被判出 >= 2 个说话人，累计超过 0.10 s 就判失败。
         if np.any(((rows.sum(2) >= 2) & on).sum(1) * hop > 0.10):
             return False
-        # Use the same held-out identity test and thresholds, only enrolling
-        # voiced frames with audible energy on that actual exported channel.
+        # 沿用同一套留出身份的检查与阈值，只是仅登记该导出通道上真有能量的浊音帧。
         if not holds_identity(engine, tracks, rows * on[:, :, None], centers, hop):
             return False
     return True
 
 
 def eligible(engine, mix, old):
+    """判断当前配置与输入是否满足走「重叠轮次恢复」的全部前提喵。
+
+    只要有一条不满足（例如已有身份、时长超出 2～8.5 s、所需模型缺失）就返回 `False`。
+    """
     cfg, rate = engine.config, engine.sample_rate
     return not (
         engine._music_first_state is not None
@@ -94,7 +112,12 @@ def eligible(engine, mix, old):
 
 
 def verified_export(engine, mix, old, tracks, support):
+    """依次检查解释度、语音覆盖、角色一致、单声源与两两配对，通过后返回结果喵。
+
+    返回 `(与旧候选对齐的顺序, 新残差)`；任一项检查不过返回 `None`。
+    """
     z = np.stack([c.audio for c in tracks])
+    # 比对「已解释语音」时没有额外背景/残差轨道可传，所以用两个空数组占位。
     empty = np.zeros_like(mix)
     if (
         not explains(mix, z, engine.sample_rate)

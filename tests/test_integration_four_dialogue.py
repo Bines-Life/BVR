@@ -1,4 +1,4 @@
-"""End-to-end four-speaker regressions; references never enter decomposition."""
+"""四人对话的端到端回归；参考素材全程都不会进入分解流程喵。"""
 
 import os
 from pathlib import Path
@@ -17,6 +17,7 @@ from bvr.evaluation.separation import si_sdr
     "scene", ["four-short", "four-full", "four-quiet", "three-fragmented"]
 )
 def test_unknown_count_four_dialogue(tmp_path, scene):
+    """验证未知人数的四人对话能正确选定路线并还原每路说话。"""
     root = os.environ.get("BVR_REMIX_TRIPLET_FIXTURES")
     if os.environ.get("BVR_RUN_INTEGRATION") != "1" or not root:
         pytest.skip(
@@ -34,9 +35,10 @@ def test_unknown_count_four_dialogue(tmp_path, scene):
     ]
     route = tl.metadata["separation_route"]
     if scene == "four-quiet":
+        # 太弱的候选互相矛盾，只能认定有一个声音对不上，不该走四人路线喵。
         assert (
             route != "mono:verified_four_speakers"
-        )  # Weak proposals disagree about one voice.
+        )  # 弱候选对某一个声音的判断不一致。
         return
     if scene == "three-fragmented":
         assert route == "mono:verified_fragment_remix" and len(tracks) == 3
@@ -48,7 +50,7 @@ def test_unknown_count_four_dialogue(tmp_path, scene):
     ids, slots = linear_sum_assignment(-matrix)
     assert np.min(matrix[ids, slots]) > 8 and np.min(matrix[ids[:3], slots[:3]]) > 10
     if scene == "four-short":
-        # No loud output carrying somebody else's speech before or after the interjection.
+        # 插话前后的输出里不许夹带别人的声音，短句的能量要几乎全落在自己的区间。
         active = np.flatnonzero(refs[3])
         span = slice(active[0], active[-1] + 1)
         short = waves[slots[3]]

@@ -1,4 +1,4 @@
-"""Music-first vocal activity detection and semantic region classification."""
+"""Music-first 路线的人声活动检测与语义区域分类喵。"""
 
 from __future__ import annotations
 
@@ -31,9 +31,10 @@ def _fit_music_stems(
     vocals: np.ndarray,
     accompaniment: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, float] | None:
-    """Fit Spleeter stems back to the mixture without changing their masks."""
+    """把 Spleeter 的两条 stem 线性拟合回原 mixture，但不改它们各自的 mask 喵。"""
     if len(mixture) == 0 or not (len(mixture) == len(vocals) == len(accompaniment)):
         return None
+    # 两列最小二乘求系数，先去掉 DC 免得偏置干扰拟合结果。
     matrix = np.stack(
         (
             remove_dc(vocals).astype(np.float64),
@@ -45,11 +46,13 @@ def _fit_music_stems(
     coefficients, *_ = np.linalg.lstsq(matrix, target, rcond=None)
     if coefficients.shape != (2,) or not np.all(np.isfinite(coefficients)):
         return None
+    # 系数太小等于没在重建，太大则说明拟合在乱放大，都直接判失败喵。
     if np.any((np.abs(coefficients) < 0.10) | (np.abs(coefficients) > 10.0)):
         return None
     fitted_vocals = (vocals * float(coefficients[0])).astype(np.float32)
     fitted_accompaniment = (accompaniment * float(coefficients[1])).astype(np.float32)
     reconstructed = fitted_vocals.astype(np.float64) + fitted_accompaniment
+    # 相对重建误差，用 target 的范数归一化，分母留 1e-12 防除零。
     error = float(
         np.linalg.norm(target - reconstructed)
         / max(1e-12, float(np.linalg.norm(target)))
@@ -69,15 +72,17 @@ def _detect_vocal_activity(
     min_raw_duration_seconds: float = _MUSIC_FIRST_RAW_ACTIVITY_SECONDS,
     min_duration_seconds: float = _MUSIC_FIRST_MIN_ACTIVITY_SECONDS,
 ) -> list[tuple[float, float]]:
-    """Find coarse vocal runs before semantic speech/singing classification."""
+    """在语义分类之前先粗检人声段，返回合并并过滤后的时间区间列表喵。"""
     if len(vocals) == 0 or len(vocals) != len(accompaniment):
         return []
+    # 窗口和 hop 都至少一个采样点，录音太短时下面会直接返回空列表。
     window = max(1, round(_MUSIC_FIRST_VOCAL_WINDOW_SECONDS * sample_rate))
     hop = max(1, round(_MUSIC_FIRST_VOCAL_HOP_SECONDS * sample_rate))
     if len(vocals) < window:
         return []
     vocal64 = vocals.astype(np.float64)
     accompaniment64 = accompaniment.astype(np.float64)
+    # 用累积平方和做 O(1) 的滑动能量查询，别每帧从头再算一遍喵。
     vocal_energy = np.concatenate(([0.0], np.cumsum(vocal64 * vocal64)))
     accompaniment_energy = np.concatenate(
         ([0.0], np.cumsum(accompaniment64 * accompaniment64))
@@ -100,10 +105,12 @@ def _detect_vocal_activity(
                 / window
             )
         )
+        # 绝对电平低于 -120 dBFS 当作静音，避免对 0 取对数。
         vocal_db = 20.0 * np.log10(vocal_rms) if vocal_rms > 1e-12 else -120.0
         accompaniment_db = (
             20.0 * np.log10(accompaniment_rms) if accompaniment_rms > 1e-12 else -120.0
         )
+        # 两个条件都要满足：绝对电平够响，而且明显比伴奏高出一截，才算是人声活动喵。
         is_active = bool(
             vocal_db >= _MUSIC_FIRST_VOCAL_MIN_DBFS
             and vocal_db - accompaniment_db >= relative_threshold_db
@@ -116,6 +123,7 @@ def _detect_vocal_activity(
     if run_start is not None:
         active.append((run_start, len(vocals)))
 
+    # 先扔掉太短的原始段，再把间隔不超过 max_gap 的相邻段拼起来，最后按最小时长过滤喵。
     merged: list[list[int]] = []
     max_gap = round(merge_gap_seconds * sample_rate)
     min_raw_duration = round(min_raw_duration_seconds * sample_rate)
@@ -141,15 +149,15 @@ def _add_isolated_quiet_speech_activity(
     frames: Sequence[SoundscapeFrame],
     sample_rate: int,
 ) -> list[tuple[float, float]]:
-    """Recover short, quiet speech islands without bridging known turns.
+    """捞回又短又轻的孤立语音小岛，但绝不把已有的 turn 桥接起来喵。
 
-    The main activity detector deliberately favors precision around loud
-    music. A short reply can satisfy the same relative level threshold while
-    falling below the duration minima; recover only isolated islands whose
-    semantic speech evidence is strong so low-level breaths, music artifacts,
-    and the gap between two existing turns cannot fuse speakers together.
+    主活动检测在响亮的音乐旁边故意偏向精确率，于是一个简短的回答即使满足同样
+    的相对电平门槛，也会因为时长不够被丢掉。这里只恢复语义 speech 证据足够强的
+    孤立小岛，这样轻呼吸、音乐残留以及两个已有 turn 之间的空隙都没法把说话人
+    粘在一起。
     """
     primary = list(activity)
+    # 放宽时长门槛再检一遍，但合并间隔设成 0，保证每段都是独立的原始活动喵。
     relaxed = _detect_vocal_activity(
         vocals,
         accompaniment,
@@ -160,6 +168,7 @@ def _add_isolated_quiet_speech_activity(
     )
     additions: list[tuple[float, float]] = []
     for start, end in relaxed:
+        # 离任何已有区间不到 guard 时间就放弃，不然会把相邻 turn 连起来，杂鱼。
         if any(
             start < existing_end + _MUSIC_FIRST_ISOLATED_GUARD_SECONDS
             and end > existing_start - _MUSIC_FIRST_ISOLATED_GUARD_SECONDS
@@ -178,6 +187,7 @@ def _add_isolated_quiet_speech_activity(
 def _weighted_frame_scores(
     frames: Sequence[SoundscapeFrame], start: float, end: float
 ) -> tuple[float, float, float]:
+    """按与区间重叠的时长加权，返回 speech、music、singing 三个概率喵。"""
     speech = music = singing = total = 0.0
     for frame in frames:
         overlap = min(end, frame.end) - max(start, frame.start)
@@ -188,6 +198,7 @@ def _weighted_frame_scores(
         music += scores.get("music", 0.0) * overlap
         singing += scores.get("singing", 0.0) * overlap
         total += overlap
+    # 完全没和任何帧重叠时返回全零，别除出 NaN 来。
     if total <= 0.0:
         return 0.0, 0.0, 0.0
     return speech / total, music / total, singing / total
@@ -200,9 +211,11 @@ def _classify_vocal_regions(
     speech_threshold: float,
     event_threshold: float,
 ) -> list[_ClassifiedVocalRegion]:
+    """把每个活动区间按加权语义概率标成 speech、vocal_music 或 other 喵。"""
     classified: list[_ClassifiedVocalRegion] = []
     for start, end in intervals:
         speech, music, singing = _weighted_frame_scores(frames, start, end)
+        # 判定顺序有讲究：先认 speech，再认 vocal_music，剩下的才归到 other。
         if speech >= speech_threshold:
             kind = "speech"
             confidence = speech
@@ -210,6 +223,7 @@ def _classify_vocal_regions(
             kind = "vocal_music"
             confidence = max(music, singing)
         else:
+            # other 的置信度取「离任意一类有多远」，三个概率都很低时反而更确定喵。
             kind = "other"
             confidence = max(0.0, 1.0 - max(speech, music, singing))
         classified.append(
@@ -229,8 +243,10 @@ def _classify_vocal_regions(
 def _merge_classified_vocal_regions(
     regions: Sequence[_ClassifiedVocalRegion],
 ) -> list[_ClassifiedVocalRegion]:
+    """合并同类且间隔够近的相邻区间，概率按各自时长加权平均喵。"""
     merged: list[_ClassifiedVocalRegion] = []
     for region in sorted(regions, key=lambda item: item.start):
+        # 每类有自己的合并间隔上限：speech、vocal_music、other 各用各自常量。
         if (
             merged
             and merged[-1].kind == region.kind
@@ -244,6 +260,7 @@ def _merge_classified_vocal_regions(
             )
         ):
             previous = merged[-1]
+            # duration 之和留 1e-9 下限，防止两段都是零时长时除零。
             total = max(1e-9, previous.duration + region.duration)
             merged[-1] = _ClassifiedVocalRegion(
                 start=previous.start,
@@ -281,12 +298,14 @@ def _pad_classified_vocal_regions(
     padding: float,
     duration: float,
 ) -> list[tuple[_ClassifiedVocalRegion, float, float]]:
-    """Pad each region without allowing opposite classes to overlap."""
+    """给每个区间做 padding，同时不允许类别不同的区间互相重叠喵。"""
     ordered = sorted(regions, key=lambda item: item.start)
+    # 先把每段向两边各扩 padding 秒，并夹在 [0, duration] 范围内。
     bounds = [
         [max(0.0, item.start - padding), min(duration, item.end + padding)]
         for item in ordered
     ]
+    # 扩完后撞上了、并且原区间本来不重叠，就在原边界的中点切开，谁也不许多占喵。
     for index in range(len(ordered) - 1):
         left, right = ordered[index], ordered[index + 1]
         if bounds[index][1] <= bounds[index + 1][0]:
@@ -298,5 +317,6 @@ def _pad_classified_vocal_regions(
     return [
         (region, start, end)
         for region, (start, end) in zip(ordered, bounds, strict=True)
+        # 撞完之后被压成零长甚至负长的区间直接丢掉。
         if end > start
     ]

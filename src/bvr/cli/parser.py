@@ -1,10 +1,11 @@
-"""Argument parser construction for the BVR command-line interface."""
+"""构建 BVR 命令行参数解析器，所有子命令和选项都在这棵树上喵。"""
 
 from __future__ import annotations
 
 import argparse
 
 from .. import __version__
+from ..asr.service import LANGUAGES
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .common import _add_context_options, _add_runtime_options
@@ -20,6 +21,7 @@ from .evaluate import (
 from .gui import _cmd_gui
 from .models import _cmd_analyze, _cmd_models
 from .profiles import _cmd_profiles
+from .transcribe import _cmd_transcribe
 from .voiceprint import (
     _cmd_calibrate,
     _cmd_enroll,
@@ -29,6 +31,7 @@ from .voiceprint import (
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """返回配置好的顶层解析器；每个子命令通过 `set_defaults(func=...)` 绑定处理函数喵。"""
     parser = argparse.ArgumentParser(
         prog="bvr",
         description="本地音频多轨分解与声纹识别：时间线、说话人轨、音乐与环境轨",
@@ -36,11 +39,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"BVR {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    # gui：懒加载桌面窗口，不安装 GUI 依赖时也不会影响其他子命令。
     gui = subparsers.add_parser("gui", help="打开多轨试听窗口")
     gui.add_argument("path", nargs="?", help="音频文件、工程目录或 timeline.json")
     gui.add_argument("--models-dir", metavar="DIR", help="本地模型缓存目录")
     gui.set_defaults(func=_cmd_gui)
 
+    # models：二级子命令 status / download，互斥选择下载范围。
     models = subparsers.add_parser("models", help="查看或下载并校验 ONNX 模型")
     models_sub = models.add_subparsers(dest="models_command", required=True)
     status = models_sub.add_parser("status")
@@ -54,7 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument(
         "--titanet", action="store_true", help="同时下载 NVIDIA TitaNet-Large 声纹模型"
     )
-    download.add_argument(
+    selection = download.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--asr-only", action="store_true", help="只下载语音转写所需模型"
+    )
+    selection.add_argument(
         "--voiceprint-only",
         action="store_true",
         help="只下载声纹验证所需模型，不下载日志/目标人声提取/音乐分离模型",
@@ -65,12 +74,26 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--json", action="store_true")
     download.set_defaults(func=_cmd_models)
 
+    transcribe = subparsers.add_parser(
+        "transcribe", help="转写音频或生成逐轨字幕时间线"
+    )
+    transcribe.add_argument("source", help="音频文件、BVR 工程目录或 timeline.json")
+    transcribe.add_argument("--models-dir", metavar="DIR")
+    transcribe.add_argument("--offline", action="store_true", help="禁止自动下载模型")
+    transcribe.add_argument("--language", choices=LANGUAGES, default="auto")
+    transcribe.add_argument("--threads", type=int, default=4, help="CPU 推理线程数")
+    transcribe.add_argument(
+        "--json", action="store_true", help="将完整转写结果打印为 JSON"
+    )
+    transcribe.set_defaults(func=_cmd_transcribe)
+
     analyze = subparsers.add_parser("analyze", help="检查人声、环境音污染和质量")
     analyze.add_argument("audio")
     analyze.add_argument("--json", action="store_true")
     _add_runtime_options(analyze)
     analyze.set_defaults(func=_cmd_analyze)
 
+    # decompose：选项最多的一项，默认值同时也是分解配置的默认阈值。
     decompose = subparsers.add_parser(
         "decompose", help="把混合音频分解为带标签、时间对齐的多轨工程"
     )
@@ -199,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument("--json", action="store_true")
     diarize.set_defaults(func=_cmd_diarize)
 
+    # evaluate：挂五个互不相同的评测子命令，结果大多可写成 JSON。
     evaluate = subparsers.add_parser(
         "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
     )
@@ -281,6 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     diarization.add_argument("--json", action="store_true")
     diarization.set_defaults(func=_cmd_evaluate_diarization)
 
+    # 声纹库相关：enroll / identify / verify 共用 `--add_runtime_options`。
     enroll = subparsers.add_parser("enroll", help="注册说话人声纹")
     enroll.add_argument("speaker")
     enroll.add_argument("audio", nargs="+")
@@ -307,6 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_runtime_options(verify)
     verify.set_defaults(func=_cmd_verify)
 
+    # profiles：五个二级子命令共用同一个 `_cmd_profiles`，由 `profiles_command` 区分。
     profiles = subparsers.add_parser("profiles", help="管理已注册说话人")
     profiles_sub = profiles.add_subparsers(dest="profiles_command", required=True)
     profile_list = profiles_sub.add_parser("list")
@@ -341,6 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_runtime_options(profile_threshold)
     profile_threshold.set_defaults(func=_cmd_profiles)
 
+    # calibrate：用带标签配对直接校准，不写入声纹库，只输出报告。
     calibrate = subparsers.add_parser(
         "calibrate", help="用带标签的同人/不同人配对校准阈值"
     )

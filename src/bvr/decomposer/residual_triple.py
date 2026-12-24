@@ -1,4 +1,4 @@
-"""Attempt one verified subtraction; never count a separator's fixed slots as people."""
+"""试着做一次有验证的三路减法；绝不把分离器固定的槽位数当成说话人个数喵。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from .speech_projection import project_speech
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 
+# 依托 residual 验证出来的三路候选的来源标记
 ORIGIN = "sepformer:verified_residual_triple"
 
 
@@ -27,7 +28,10 @@ def residual_triple(
     guides: list[_SpeechCandidate],
     initial: list[_SpeechCandidate] | None,
 ):
+    """从已有 anchor 出发做一次减除再分离，能凑出并验证三人就返回候选列表，否则 None 喵。"""
     rate = engine.sample_rate
+    # 需要至少一个三路原始观测、允许 3 人以上、人数未固定、有 diarizer，
+    # 且 guide 和 preliminary 候选都不到 3 个，时长限制在 [2, 8] 秒
     if (
         len(raw) < 3
         or engine.config.max_speakers < 3
@@ -39,21 +43,21 @@ def residual_triple(
     ):
         return None
     try:
-        # No source in a three-way observation may be just numerical residue.
+        # 三路观测里任何一路都不能只是数值残渣（能量 <= 混音的 10%）
         if any(
             np.min(np.linalg.norm(v, axis=1)) <= 0.10 * np.linalg.norm(x) for v in raw
         ):
             return None
         views = [np.stack(project_speech(x, list(v), rate)) for v in raw]
-        # Prefer already exported guides if they explain a unique stream in
-        # every original observation. A verified preliminary speaker is also a
-        # possible anchor when the old tracks were mixtures. Avoid retrying it twice.
+        # 优先用已经导出的 guide，前提是它在每个原始观测里都能唯一解释某一路；
+        # 当旧 track 本身是混音时，验证过的 preliminary 说话人也可以当 anchor。避免重复尝试同一个。
         seen: list[np.ndarray] = []
         for pool in (guides, initial or []):
             for score, g in sorted(
                 ((anchor_strength(c.audio, views), c) for c in pool),
                 key=lambda z: -z[0],
             ):
+                # score <= 0 表示它在某个视图里没有唯一匹配，或者跟已试过的 anchor 太像
                 if (
                     score <= 0
                     or not g.clips
@@ -64,6 +68,7 @@ def residual_triple(
                 seen.append(g.audio)
                 rem = x - g.audio
                 rv = separation_views(engine, rem)
+                # 先试独立分离，凑不出两路再用 prompted_dialogue 兜底
                 parts = independent_window(engine, rem, views=rv)
                 if parts is None or len(parts) < 2:
                     parts = prompted_dialogue(engine, rem, [], views=rv)
@@ -72,6 +77,8 @@ def residual_triple(
                 candidates = [g, *parts]
                 signals = [c.audio for c in candidates]
                 ids = [c.speaker_id for c in candidates if c.speaker_id]
+                # 一次过完所有校验：身份不重复不模糊、三路能被原始观测佐证、
+                # 角色都是 speech、activity 证据也确认
                 if (
                     len(ids) != len(set(ids))
                     or any(c.identity_ambiguous for c in candidates)
@@ -82,5 +89,6 @@ def residual_triple(
                     continue
                 return [replace(c, origins=(*c.origins, ORIGIN)) for c in candidates]
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+        # 任何数值/音频异常都当作这次尝试失败，不往外抛
         pass
     return None

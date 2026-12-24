@@ -1,4 +1,4 @@
-"""Residual background classification, music/vocal separation, and rendering."""
+"""残差背景的分类、音乐/人声分离与轨道渲染喵。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from .types import (
 
 
 class BackgroundRenderingMixin(_DecomposerContext):
-    """Residual background classification, music/vocal separation, and rendering."""
+    """负责残差背景分类、音乐/人声分离以及生成各条背景轨道的混入类喵。"""
 
     def _background_tracks(
         self,
@@ -42,22 +42,24 @@ class BackgroundRenderingMixin(_DecomposerContext):
         *,
         reconstruction_dc: float | None = None,
     ) -> tuple[list[_RenderedTrack], list[str]]:
+        """根据残差和语义帧生成背景、音乐、动物、环境等轨道，返回轨道列表与告警喵。"""
         cfg = self.config
         warnings: list[str] = []
         music_first = getattr(self, "_music_first_state", None)
         residual_level = rms_dbfs(residual_scaled)
+        # 残差电平低于 -55 dBFS 基本就是底噪，不算真的有背景
         has_background = residual_level is not None and residual_level >= -55.0
         if not has_background and music_first is None and reconstruction_dc is None:
             return [], warnings
         rendered: list[_RenderedTrack] = []
+        # 把缩放过的残差还原回原始电平，方便让 gain 在渲染时统一再乘一次
         background_original = np.ascontiguousarray(
             residual_scaled / gain, dtype=np.float32
         )
         if reconstruction_dc is not None:
             background_original += reconstruction_dc
-            # An independently rebuilt speech bus can leave a quiet but
-            # measurable remainder. Keep it for additive playback without
-            # classifying an almost-silent signal as another sound event.
+            # 独立重建的语音总线可能留下安静但可测量的残余。这里保留它用于
+            # 加性回放，又不会把几乎静音的信号硬分类成另一种声音事件
             if not has_background and music_first is None:
                 if np.linalg.norm(background_original) * gain > 1e-4 * np.linalg.norm(
                     mixture_scaled
@@ -90,6 +92,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 hop_seconds=cfg.event_hop_seconds,
                 confidence_threshold=cfg.event_threshold,
             )
+            # music-first 路线已经算过混音帧，直接复用，省一次推理
             mixture_frames = (
                 list(music_first.mixture_frames)
                 if music_first is not None
@@ -100,6 +103,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 if has_background
                 else []
             )
+            # 残差事件的置信度门限比原混音放松一些，但下限保底 0.20
             threshold = max(0.20, cfg.event_threshold * 0.8)
             regions = supported_regions(frames, mixture_frames, threshold)
             if (
@@ -117,6 +121,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             else:
                 music_regions = regions
         if music_first is not None:
+            # 已有 music-first 结果时直接用现成的 split，不再重跑分离
             vocals_scaled = music_first.vocals_scaled
             accompaniment_scaled = music_first.accompaniment_scaled
         elif self._music is not None:
@@ -132,6 +137,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             except (ModelError, OSError, RuntimeError, ValueError) as exc:
                 warnings.append(f"music_separation_failed:{type(exc).__name__}")
         full_duration_ms = round(duration * 1000)
+        # 有分类区域就按区域切 clip，没有就退化成覆盖全长的 background clip
         background_clips = (
             tuple(
                 TimelineClip(
@@ -149,8 +155,8 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 ),
             )
         )
-        # The music track is a parallel view. Even a quiet bed left by the
-        # verified dialogue must occur once in the additive background sum.
+        # 音乐轨是平行视图；即便只是已核验对话留下的低电平铺底，
+        # 也必须在加性背景总和中出现一次
         keep_quiet_bed = (
             music_first is not None
             and music_first.route
@@ -196,6 +202,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             )
 
         def intervals_for(*families: str, source=regions) -> list[tuple[float, float]]:
+            """筛出指定类别且时长达到阈值的区域时间区间喵。"""
             return [
                 (region.start, region.end)
                 for region in source
@@ -204,6 +211,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             ]
 
         def region_conf(families: set[str], source=regions) -> float:
+            """取指定类别中够长区域的平均置信度，没有则返回 0.0 喵。"""
             values = [
                 region.confidence
                 for region in source
@@ -213,6 +221,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             return float(sum(values) / len(values)) if values else 0.0
 
         def labels_for(families: set[str], source=regions) -> tuple[str, ...]:
+            """按出现顺序去重收集区域事件标签，最多保留 5 个喵。"""
             values: list[str] = []
             for region in source:
                 if region.family in families:
@@ -221,6 +230,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
 
         music_intervals = intervals_for("music", "singing", source=music_regions)
         if music_first is not None:
+            # 合并语义区域与 music-first 给出的音乐区间，缝隙不超过一个 hop
             music_intervals = merge_intervals(
                 [*music_intervals, *music_first.music_intervals],
                 max_gap_seconds=max(0.0, cfg.event_hop_seconds),
@@ -246,10 +256,12 @@ class BackgroundRenderingMixin(_DecomposerContext):
             label_names: tuple[str, ...] | None = None,
             confidence_override: float | None = None,
         ) -> None:
+            """按给定区间遮罩出一个轨道并追加到 `rendered`，能量太低时直接跳过喵。"""
             if not intervals:
                 return
             source = source_scaled if source_scaled is not None else residual_scaled
             merged = merge_intervals(intervals)
+            # music-first 路线已渲染好的人声轨优先复用，避免二次淡入淡出
             if (
                 track_id == "music.vocals"
                 and music_first is not None
@@ -268,6 +280,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             keep_subtracted_vocal_music = (
                 music_first is not None and track_id == "music.vocals"
             )
+            # -52 dBFS 以下当作空轨丢掉；但已从背景里减掉的人声轨例外要保留
             if (
                 masked_level is None or masked_level < -52.0
             ) and not keep_subtracted_vocal_music:
@@ -311,6 +324,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 )
             )
 
+        # 伴奏已分离出来时模型标为 audio-tagger + spleeter，否则按语义模型降级
         music_models = (
             ("audio-tagger", "spleeter")
             if accompaniment_scaled is not None
@@ -408,9 +422,11 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 "region-isolated from background residual; not separated from overlapping sounds",
             ),
         )
+        # 安全除数，gain 极小也保护一下
         safe_gain = gain if gain > 1e-12 else 1.0
         speech_evidence_seconds = 0.0
         for frame in frames:
+            # 只认「语音概率高且明显压过当前类别置信度」的帧，防止背景音乐误报
             if not (
                 frame.speech_probability >= 0.65
                 and frame.speech_probability > frame.confidence + 0.10
@@ -423,8 +439,10 @@ class BackgroundRenderingMixin(_DecomposerContext):
             )
             if frame_level is not None and frame_level >= -55.0:
                 speech_evidence_seconds += frame.end - frame.start
+        # 背景里漏掉的语音证据超过 1.5 秒且达到单轨最短时长，就发告警
         if speech_evidence_seconds >= max(1.5, cfg.min_speaker_track_seconds):
             warnings.append("possible_unresolved_speech_in_background")
+        # music-first 还有未归类的人声区间，也提醒一下
         if music_first is not None and any(
             end - start > 0.0 for start, end in music_first.unclassified_intervals
         ):

@@ -1,4 +1,4 @@
-"""Compare an offline two-output WHAMR checkpoint to each audible room reference."""
+"""把离线的两输出 WHAMR 权重和每条能听到的房间参考比比看喵。"""
 
 from __future__ import annotations
 
@@ -15,10 +15,13 @@ from bvr.separation import SepFormerSeparator
 
 
 class RoomSeparator(SepFormerSeparator):
+    """固定为两路输出的房间分离器子类，只是把 num_sources 钉死喵。"""
+
     num_sources = 2
 
 
 def main():
+    """加载 WHAMR 权重，对每个用例分别评原始分离和混音投影两路结果喵。"""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "model_dir", type=Path, help="pinned speechbrain/sepformer-whamr checkpoint"
@@ -40,6 +43,7 @@ def main():
             p.error(f"expected a two-speaker reference case: {case}")
         mix = load_audio(case / "mix.wav").samples
         z = np.stack(model.separate(mix))
+        # 先对两路输出做最小二乘缩放让它们能重建混音，再分别按“原样”和“投影到说话人”打分喵。
         gain = np.linalg.lstsq(z.T, mix, rcond=None)[0]
         raw = list(z * gain[:, None])
         wet = project_speech(mix, raw, 16000)

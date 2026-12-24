@@ -1,3 +1,5 @@
+"""全上下文嵌入开关、拒绝容忍度限制和配方后缀的测试喵。"""
+
 from __future__ import annotations
 
 import threading
@@ -27,6 +29,7 @@ def _region(
     start: float = 0.0,
     end: float = 2.0,
 ) -> _RegionInternal:
+    """造一个带报告和窗口的内部区域；accepted=False 时没有嵌入、原因记为噪声主导。"""
     report = RegionReport(
         index=index,
         start_seconds=start,
@@ -59,6 +62,7 @@ def _region(
 
 
 def test_full_context_eligibility_requires_gate_consistency_and_limits() -> None:
+    """验证全上下文嵌入要求所有区域都被接受、语音占比够高且时长和区域数不超标。"""
     engine = object.__new__(VoiceprintEngine)
     engine.config = EngineConfig()
     accepted = (_region(),)
@@ -69,6 +73,7 @@ def test_full_context_eligibility_requires_gate_consistency_and_limits() -> None
         "speech_ratio": 0.80,
     }
     assert engine._can_use_full_context_embedding(**kwargs)
+    # 只要有一块区域被拒、语音占比掉到 0.39、时长超 60 秒或原始区域数变成 2，都不行喵。
     assert not engine._can_use_full_context_embedding(
         **{**kwargs, "regions": (_region(accepted=False),)}
     )
@@ -87,9 +92,11 @@ def test_full_context_eligibility_requires_gate_consistency_and_limits() -> None
 
 
 def test_wespeaker_full_context_tolerates_minor_rejected_vad_region() -> None:
+    """验证 wespeaker 英文模型允许少量被拒区域，但比例、单块时长和纯被拒仍要卡住。"""
     engine = object.__new__(VoiceprintEngine)
     engine.config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
     accepted = _region(index=0, start=0.0, end=4.0)
+    # 被拒的只有 0.5 秒，占比也低，属于可以容忍的小瑕疵喵。
     short_rejected = _region(accepted=False, index=1, start=4.0, end=4.5)
     kwargs = {
         "duration_seconds": 8.0,
@@ -129,6 +136,7 @@ def test_wespeaker_full_context_tolerates_minor_rejected_vad_region() -> None:
 
 
 def test_rejection_tolerance_is_model_preset_and_explicitly_configurable() -> None:
+    """验证拒绝容忍度按模型给预设（中文 0/0，英文 0.15/0.6），显式配置能覆盖且校验范围。"""
     default_chinese = EngineConfig()
     assert default_chinese.full_context_rejection_limits == (0.0, 0.0)
     english = EngineConfig(embedding_model="wespeaker_en_r34_lm")
@@ -144,7 +152,9 @@ def test_rejection_tolerance_is_model_preset_and_explicitly_configurable() -> No
         full_context_max_rejected_region_seconds=0.0,
     )
     assert disabled.full_context_rejection_limits == (0.0, 0.0)
+    # 关掉容忍度不应改变配方后缀，后缀只跟开关本身有关。
     assert disabled.embedding_recipe_suffix == default_chinese.embedding_recipe_suffix
+    # 比例超过 1 或者单块时长超过 10 秒都属于非法配置喵。
     with pytest.raises(ValueError, match="ratio"):
         EngineConfig(full_context_max_rejected_ratio=1.1)
     with pytest.raises(ValueError, match="region_seconds"):
@@ -152,6 +162,7 @@ def test_rejection_tolerance_is_model_preset_and_explicitly_configurable() -> No
 
 
 def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
+    """验证旧版配方关闭后再开启全上下文时会带新后缀，关掉 gated 时追加以避免混库。"""
     legacy = EngineConfig(use_full_context_embedding=False)
     assert legacy.embedding_recipe_suffix == ":w2.000:h1.000:rms-20.0:peak-1.0"
     current = EngineConfig(legacy_raw_context=True)
@@ -164,6 +175,7 @@ def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
         ":ctx60.0:cr0.40:rr0.15:rs0.60:agg3"
     )
     assert english.embedding_recipe_suffix != current.embedding_recipe_suffix
+    # 把 legacy_raw_context 关掉，就相当于多套一层 gated-enhancement，后缀继续加长。
     for previous in (current, english):
         assert replace(previous, legacy_raw_context=False).embedding_recipe_suffix == (
             previous.embedding_recipe_suffix + ":gated-enhancement"
@@ -171,6 +183,7 @@ def test_recipe_suffix_preserves_legacy_gallery_when_disabled() -> None:
 
 
 def test_match_threshold_uses_model_preset_unless_explicitly_overridden() -> None:
+    """验证匹配阈值按模型给预设，显式传入的值优先。"""
     assert EngineConfig(embedding_model="campplus").match_threshold == 0.50
     assert EngineConfig(embedding_model="eres2net_base").match_threshold == 0.525
     assert EngineConfig(embedding_model="wespeaker_en_r34_lm").match_threshold == 0.42
@@ -183,7 +196,10 @@ def test_match_threshold_uses_model_preset_unless_explicitly_overridden() -> Non
 
 
 class _FakeGallery:
+    """假声纹库：只把最近一次注册的嵌入和元数据记下来，永远返回未替换。"""
+
     def __init__(self) -> None:
+        """初始化两个空槽位，等着 `upsert_profile` 往里填。"""
         self.embedding: np.ndarray | None = None
         self.metadata: dict | None = None
 
@@ -198,12 +214,14 @@ class _FakeGallery:
         enrollments: list[dict] | None = None,
         replace: bool = False,
     ) -> bool:
+        """记下嵌入（转成 float32）和元数据，返回 False 表示这次不是覆盖写入。"""
         self.embedding = np.asarray(embedding, dtype=np.float32)
         self.metadata = metadata
         return False
 
 
 def _sample_analysis() -> _AnalysisInternal:
+    """造一份分析结果：一个被接受的 2 秒区域，嵌入指向 [1, 0] 方向喵。"""
     region = _region()
     report = AnalysisReport(
         status=AnalysisStatus.READY,
@@ -234,6 +252,7 @@ def _sample_analysis() -> _AnalysisInternal:
 def test_enrollment_aggregates_sample_embeddings_only_with_full_context(
     enabled: bool, expected: list[float]
 ) -> None:
+    """验证注册聚合只在开启全上下文时采用样本嵌入，否则走门控窗口聚合，元数据也跟着变。"""
     gallery = _FakeGallery()
     engine = object.__new__(VoiceprintEngine)
     engine.config = EngineConfig(use_full_context_embedding=enabled)
@@ -246,6 +265,7 @@ def test_enrollment_aggregates_sample_embeddings_only_with_full_context(
     assert gallery.embedding is not None
     np.testing.assert_allclose(gallery.embedding, expected, atol=1e-6)
     assert gallery.metadata is not None
+    # 两种聚合方式的标签和注册版本号都不同，方便以后区分旧声纹喵。
     assert gallery.metadata["embedding_aggregation"] == (
         "full_context_v1" if enabled else "gated_windows_v1"
     )
@@ -253,17 +273,23 @@ def test_enrollment_aggregates_sample_embeddings_only_with_full_context(
 
 
 class _WholeSegmenter:
+    """假 VAD：把整段输入都当成一个语音段。"""
+
     def segments(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> list[SpeechSegment]:
+        """返回覆盖全部样本的单个 `SpeechSegment`。"""
         return [SpeechSegment(0, len(samples))]
 
 
 class _LengthEmbedder:
+    """假嵌入器：按输入长度决定返回哪个方向，超过 40000 点才给 [1, 0]。"""
+
     model_id = "fake-embedder"
     dim = 2
 
     def embed(self, samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        """输入够长（超过 2.5 秒）返回 [1, 0]，否则返回 [0, 1]，用来辨认可走全上下文喵。"""
         if len(samples) > 40000:
             return np.array([1.0, 0.0], dtype=np.float32)
         return np.array([0.0, 1.0], dtype=np.float32)
@@ -273,6 +299,7 @@ class _LengthEmbedder:
 def test_analyze_uses_recording_embedding_only_when_enabled(
     tmp_path: Path, enabled: bool
 ) -> None:
+    """验证整段录音嵌入只在开启全上下文时被使用，关闭时退回窗口嵌入。"""
     seconds = 4
     samples = (0.1 * np.sin(np.linspace(0.0, 100.0, seconds * 16000))).astype(
         np.float32
@@ -297,12 +324,14 @@ def test_analyze_uses_recording_embedding_only_when_enabled(
 
     assert internal.report.status is AnalysisStatus.READY
     assert internal.embedding is not None
+    # 4 秒共 64000 点，仅开启全上下文时才会把整段交给假嵌入器拿到 [1, 0]。
     np.testing.assert_allclose(
         internal.embedding, [1.0, 0.0] if enabled else [0.0, 1.0], atol=1e-6
     )
 
 
 def test_decomposer_track_embedding_uses_shared_context_policy() -> None:
+    """验证分解器给轨道做嵌入时沿用同一套全上下文策略：区间够长才用整段。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig()
     decomposer._engine_config = EngineConfig(use_full_context_embedding=True)
@@ -310,6 +339,7 @@ def test_decomposer_track_embedding_uses_shared_context_policy() -> None:
     decomposer._embedder = _LengthEmbedder()  # type: ignore[assignment]
     audio = np.ones(4 * 16000, dtype=np.float32) * 0.1
 
+    # 0～2 秒覆盖 32000 点，会走全上下文给 [1, 0]；0～1 秒只有 16000 点，走窗口给 [0, 1]。
     full = decomposer._embed_track(audio, [(0.0, 2.0)])
     gated = decomposer._embed_track(audio, [(0.0, 1.0)])
 

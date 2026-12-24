@@ -1,4 +1,4 @@
-"""Test four or five sources by independently recovering all of their three-person subsets."""
+"""想要四人或五人分离时，把每种三人子集独立恢复一遍再互相验证喵。"""
 
 from __future__ import annotations
 
@@ -15,15 +15,18 @@ from .shift_consensus import disputed_tiles
 
 
 def affinity(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """逐行算两组向量的余弦相似度矩阵；分母夹了 1e-12 防零除喵。"""
     norm = np.linalg.norm
     return (a @ b.T) / np.maximum(1e-12, np.outer(norm(a, axis=1), norm(b, axis=1)))
 
 
 def _narrow(separator: SepFormerSeparator, audio: np.ndarray) -> np.ndarray | None:
+    """用窄带 SepFormer 分出三路，输出形状必须是 (3, 样本) 且有限，否则 None 喵。"""
     raw = np.asarray(separator.separate(audio))
     if raw.shape != (3, len(audio)) or not np.isfinite(raw).all():
         return None
     gains, _, rank, _ = np.linalg.lstsq(raw.T.astype(float), audio, rcond=None)
+    # rank 必须满 3，否则三路线性相关，混出来的结果不可信
     return (raw * gains[:, None]).astype("float32") if rank == 3 else None
 
 
@@ -35,11 +38,14 @@ def aligned_subset(
     compare: Callable,
     minimum: float,
 ) -> np.ndarray | None:
+    """从 mix 里减掉 `ids` 以外的源，只分离剩下这几个，再按最佳排列对齐回去喵。"""
     outside = [i for i in range(len(sources)) if i not in ids]
     raw = separate(x - sources[outside].sum(axis=0))
     if raw is None or raw.shape != (len(ids), len(x)) or not np.isfinite(raw).all():
         return None
+    # compare 可以把波形映到别的空间再比，例如只比低频部分
     corr = affinity(compare(sources[ids]), compare(raw))
+    # 最小化负相关矩阵 → 最大化总相似度的排列
     rows, slots = linear_sum_assignment(-corr)
     return raw[slots] if np.min(corr[rows, slots]) >= minimum else None
 
@@ -53,9 +59,10 @@ def _exclusions(
     *,
     size: int = 3,
 ) -> np.ndarray | None:
-    """Re-estimate each subset from the original mixture minus its competitors."""
+    """轮流排除其他源、只从原混音减去竞争者来重估每个 size 人子集，返回形状 (源数, 子集数, 样本)喵。"""
     rows: list[list[np.ndarray]] = [[] for _ in sources]
     count = len(sources)
+    # 枚举“去掉哪些源”，剩下的就是这次要重估的子集
     for excluded in combinations(range(count), count - size):
         others = [k for k in range(count) if k not in excluded]
         aligned = aligned_subset(x, sources, others, separate, compare, minimum)
@@ -75,31 +82,40 @@ def recursive_images(
     *,
     count: int = 4,
 ) -> np.ndarray | None:
+    """递归地给 count 个（4 或 5）声源找锚点并验证，成功返回 (count, 样本) 波形，否则 None喵。"""
+    # 5 阶 3300 Hz 低通，只保留窄带模型可信的频段来做交叉验证
     sos = butter(5, 3300, fs=rate, output="sos")
 
     def low(a: np.ndarray) -> np.ndarray:
+        """把波形低通到 3300 Hz 以下喵。"""
         return sosfiltfilt(sos, a).astype("float32")
 
     def independent(a: np.ndarray) -> np.ndarray | None:
+        """只走窄带模型的独立分离视图喵。"""
         return _narrow(narrow, a)
 
     if count not in (4, 5):
         return None
     remaining = x
     seeds: list[np.ndarray] = []
+    # 要比 3 人多出几个，就先逐个扣掉几个锚点源
     for k in range(count - 3):
         primary, witness = wide.separate(remaining), independent(remaining)
         if primary is None or witness is None:
             return None
+        # 第一轮只看 guide，之后把宽带分离结果也加进候选池
         pool = guides if not seeds else np.concatenate((guides, primary))
         if seeds:
+            # 跟已有 seed 太像（相关 >= 0.28）的候选要剔掉，不然会重复扣同一个源
             pool = pool[abs(affinity(pool, np.stack(seeds))).max(1) < 0.28]
         if not len(pool):
             return None
         old = low(pool)
+        # 必须在宽带和窄带两个视图里都够强，取两者的较小值当 strength
         strength = np.minimum(
             affinity(old, low(primary)).max(1), affinity(old, low(witness)).max(1)
         )
+        # 五人假设的第一轮放宽到 0.80，其余都要 >= 0.85
         if strength.max() < (0.80 if count == 5 and k == 0 else 0.85):
             return None
         anchor = pool[int(np.argmax(strength))]
@@ -110,10 +126,11 @@ def recursive_images(
         return None
     y = np.stack([*seeds, *rest])
     norm = np.linalg.norm
-    # A silent spare slot or a badly matched residual is not another speaker.
-    # Require progressively stronger waveform matches as the estimates settle.
+    # 空着的多余槽位或者没对上的残差可不是新的说话人。
+    # 估计越收敛，要求的波形匹配就越严，所以门槛逐级抬高。
     minima = (0.50, 0.75, 0.88, 0.93) if count == 4 else (0.30, 0.55, 0.80, 0.85)
     for minimum in minima:
+        # 任何一路能量不到原始混音 8% 就当作空槽，直接放弃
         if np.min(norm(y, axis=1)) < 0.08 * norm(x):
             return None
         views = _exclusions(x, y, wide.separate, lambda a: a, minimum)
@@ -121,17 +138,16 @@ def recursive_images(
             return None
         y = np.median(views, axis=1)
 
-    # The separate model never sees the proposed target in isolation. It must
-    # recover that target alongside every combination of two competitors.
+    # 窄带模型从没见过孤立的目标，它必须在任意两个竞争者都在场的情况下也能把目标找回来。
     views = _exclusions(x, y, independent, low, 0.90)
     if views is None:
         return None
     base = low(y)
     disputes = [disputed_tiles(base, low(v), rate) for v in views.transpose(1, 0, 2)]
-    # Six different triples contain each voice in the five-person hypothesis.
-    # Repeated disagreement on even one local tile vetoes it.
+    # 五人假设里有 6 个不同的三元组包含每个声音，四人则是 4 个；
+    # 只要某个局部 tile 反复有分歧就否决这套假设。
     if np.any(np.sum(disputes, axis=0) > (1 if count == 5 else 0)):
         return None
-    # Use the independent median only in its measured band. All higher frequencies
-    # come from the 16 kHz separator. Unaccounted energy remains in the background.
+    # 只在测过的低频频段使用独立中位数视图，更高频率全来自 16 kHz 分离器。
+    # 没被解释的能量继续留在 background 里。
     return y + low(np.median(views, axis=1) - y)

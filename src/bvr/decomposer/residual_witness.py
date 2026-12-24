@@ -1,4 +1,4 @@
-"""Corroborate a residual separation against the unmodified three-way mixture."""
+"""拿未经改动的三路混音去佐证残差分离出来的结果喵。"""
 
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ from .sung_evidence import correlation
 
 
 def anchor_strength(anchor: np.ndarray, views: list[np.ndarray]) -> float:
-    """A retained voice must have a unique, positive waveform match in every view."""
+    """anchor 必须在每个视图里都有唯一且明显的波形匹配，返回最差视图的相关系数，不合格为 0.0 喵。"""
     score = 1.0
     for view in views:
         aff = [correlation(anchor, z) for z in view]
         k = int(np.argmax(aff))
+        # 最佳匹配 >= 0.90、其他路串扰 <= 0.18、波形偏差 <= 42%，缺一不可
         if (
             aff[k] < 0.90
             or max(abs(v) for i, v in enumerate(aff) if i != k) > 0.18
@@ -29,6 +30,7 @@ def anchor_strength(anchor: np.ndarray, views: list[np.ndarray]) -> float:
 def corroborated(
     x: np.ndarray, sources: np.ndarray, views: list[np.ndarray], rate: int
 ) -> bool:
+    """三路来源同时在视图里对齐成功、又能解释原始混音，才算被佐证喵。"""
     return aligned_observations(sources, views, rate) is not None and explains_mixture(
         x, sources, rate
     )
@@ -37,21 +39,23 @@ def corroborated(
 def aligned_observations(
     sources: np.ndarray, views: list[np.ndarray], rate: int
 ) -> list[np.ndarray] | None:
+    """把每个视图排列对齐到三路 sources，返回对齐后的视图列表；有视图明显对不上就 None 喵。"""
     if len(views) < 3 or len(sources) != 3:
         return None
-    # One fixed assignment per view for the whole excerpt. Two shifted runs
-    # must agree with the independent estimate on every active tile. A single
-    # run bleeding a word into a silent slot need not erase a verified speaker.
+    # 每个视图整段只用一个固定排列。两个错位的运行必须在每个活跃 tile 上都跟独立估计一致。
+    # 单次运行把某个字词漏进空槽位，倒不一定要把已经验证的说话人否定掉。
     aligned = []
     disputes = []
     for view in views:
         norm = np.outer(np.linalg.norm(sources, axis=1), np.linalg.norm(view, axis=1))
         corr = (sources @ view.T) / np.maximum(1e-12, norm)
+        # 挑让三路里最差那路也最高的排列
         order = max(
             permutations(range(3)),
             key=lambda o: min(corr[i, j] for i, j in enumerate(o)),
         )
         match = corr[:, list(order)]
+        # 对角线（自身匹配）都 >= 0.90，非对角线（互相串扰）都 <= 0.20
         if (
             np.min(np.diag(match)) < 0.90
             or np.max(abs(match[~np.eye(3, dtype=bool)])) > 0.20
@@ -60,19 +64,23 @@ def aligned_observations(
         ordered = view[list(order)]
         aligned.append(ordered)
         disputes.append(disputed_tiles(sources, ordered, rate))
+    # 超过一半视图在同一 tile 上有分歧就否决
     if np.any(np.sum(disputes, axis=0) * 2 >= len(views)):
         return None
     return aligned
 
 
 def explains_mixture(x: np.ndarray, sources: np.ndarray, rate: int) -> bool:
+    """检查 sources 之和能否解释混音 x：残差总能量 <= 4%，且逐帧残差 <= 混音帧功率的 9% 喵。"""
     width = round(0.32 * rate)
 
     def energy(z):
+        """按 0.32 秒分帧求每帧能量，末尾补零喵。"""
         return (np.pad(z, (0, -len(z) % width)).reshape(-1, width) ** 2).sum(axis=1)
 
     power = energy(x)
     rem = energy(x - sources.sum(axis=0))
+    # 混音功率下限取 1% 峰值，避免安静帧上相对误差被放大
     return bool(
         rem.sum() <= 0.04 * power.sum()
         and np.all(rem <= 0.09 * np.maximum(power, 0.01 * power.max()))

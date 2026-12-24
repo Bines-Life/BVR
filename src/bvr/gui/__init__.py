@@ -1,1 +1,1 @@
-"""Optional desktop interface for multitrack decomposition and audition."""
+"""可选的桌面界面，用来做多轨分解和试听喵。"""

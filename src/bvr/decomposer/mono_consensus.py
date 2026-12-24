@@ -1,4 +1,8 @@
-"""Retry unresolved single-channel speech only when independently verified sources explain it."""
+"""只有当独立验证过的源能解释掉残留时，才重试未解决的单声道语音喵。
+
+先走常规的源恢复，成功后再尝试拆“两条 guide 其实挤了一个人”的情况；
+常规恢复失败且允许的话，再走子集恢复兜底。
+"""
 
 from __future__ import annotations
 
@@ -38,11 +42,14 @@ def recover_mono(
     old: list[_SpeechCandidate],
     residual: np.ndarray,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """单声道重试的入口：常规恢复 → 拆分已证实的一对 guide → 子集恢复喵。
+
+    返回 (新候选列表, 残差) 或 None；拆分分支的异常只记录、不向外抛。
+    """
     normal = _recover_sources(engine, x, old, residual)
     guides, rem = normal if normal is not None else (old, residual)
-    # A small residual can mean two true voices share an output. Only split
-    # that guide after the ordinary recovery has finished and the other WAV
-    # can be kept exactly as it was.
+    # 残差很小可能意味着两个真实声音共用了一条输出。要等常规恢复跑完、
+    # 另一路 WAV 能原样保留之后，才去拆那条 guide。
     if len(guides) == 2 and (
         normal is not None or np.linalg.norm(rem) < 0.30 * np.linalg.norm(x)
     ):
@@ -63,8 +70,14 @@ def _recover_sources(
     old: list[_SpeechCandidate],
     residual: np.ndarray,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """按各条独立恢复链路依次找新源，第一条通过 `_accept` 的结果胜出。
+
+    配置不满足、音频太短或缺模型时直接 None；否则依次试源提案、片段重混、
+    上下文对话、宽带对话、四人恢复和拥挤对话喵。
+    """
     cfg = engine.config
     rate = engine.sample_rate
+    # 音乐优先模式、指定人数、连续 stem 等特殊配置不归这条路管
     if (
         engine._music_first_state is not None
         or cfg.num_speakers != -1
@@ -80,6 +93,7 @@ def _recover_sources(
         return None
     norm = float(np.linalg.norm(x))
     old_ratio = float(np.linalg.norm(residual)) / max(1e-12, norm)
+    # 残差还占三成以上且旧候选不超过 3 条，才算“常规重试”场景
     usual_retry = old_ratio >= 0.30 and len(old) <= 3
     if norm < 1e-7:
         return None
@@ -118,6 +132,7 @@ def _recover_sources(
                     continue
                 if accepted is not None:
                     return accepted
+                # 两条候选 + 多于两条旧 guide 时，试试片段重混
                 if views and len(candidates) == 2 and len(old) > 2:
                     joined = verified_fragment_remix(engine, x, old, views)
                     if joined is not None:
@@ -139,6 +154,7 @@ def _recover_sources(
                 accepted = _accept(
                     engine, x, old, candidates, old_ratio, usual_retry, norm
                 )
+                # 宽带对话还得过一遍渲染级验证才放行
                 if accepted is not None and verified_render(
                     engine, x, accepted[0], old
                 ):
@@ -150,19 +166,25 @@ def _recover_sources(
 
 
 def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
+    """校验候选能否替换旧 guide：覆盖、顺序、残差比例和来源标记都要过关喵。
+
+    候选数少于旧 guide 时转交 `reassemble`；否则保持旧的命名和槽位顺序，
+    必要时逐条保留已隔离好的旧波形，最后返回 (结果列表, 残差) 或 None。
+    """
     rate = engine.sample_rate
     if len(candidates) < len(old):
         return reassemble(engine, x, old, candidates, old_ratio)
     recovered_triple = len(candidates) == 3 and any(
         RESIDUAL_ORIGIN in c.origins or PHRASE_ORIGIN in c.origins for c in candidates
     )
+    # 非“常规重试”场景下，只有确实救回了三人的情况才继续
     if not usual_retry and not recovered_triple:
         return None
     empty = np.zeros_like(x)
     if not accounted_speech(old, candidates, empty, empty, rate):
         return None
-    # Keep gallery IDs and a reliable existing slot order. An old mixed
-    # guide is only an ordering preference, never a vote for source count.
+    # 保留 gallery 身份和可靠的旧槽位顺序。旧的混合 guide 只用来排顺序，
+    # 绝不能拿它当“谁是源、有几个源”的投票依据喵。
     affinity = np.array(
         [[correlation(g.audio, c.audio) for c in candidates] for g in old]
     )
@@ -181,9 +203,8 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
         candidates[i]
         for i in (*order, *(k for k in range(len(candidates)) if k not in order))
     ]
-    # Keep a well-isolated old speaker byte-for-byte when the two estimates
-    # agree on the isolated waveform. This matters when only a second
-    # (or third) person was missing.
+    # 只缺第二、第三个人时，已经隔离得很干净的旧说话人可以逐字节保留，
+    # 前提是两份估计在这条隔离波形上一致喵。
     if not recovered_triple:
         for j, i in enumerate(order):
             g, c = old[j], result[j]
@@ -193,7 +214,7 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
                 if k != j
             ]
             if (
-                # Keep the actual waveforms that jointly passed the contextual check.
+                # 留下的要是真正通过上下文检查的那批波形，别换掉它们
                 CONTEXT_ORIGIN not in c.origins
                 and EDGE_ORIGIN not in c.origins
                 and affinity[j, i] > 0.955
@@ -209,6 +230,8 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
                 )
     rem = x - sum((c.audio for c in result), start=np.zeros_like(x))
     ratio = float(np.linalg.norm(rem)) / norm
+    # 残差比例上限：三人恢复放宽到 min(0.18, 旧比例+0.025)，普通场景是
+    # 旧比例的 62%；而且结果里至少要有条带独立来源标记的候选。
     if (
         ratio > 0.25
         or ratio

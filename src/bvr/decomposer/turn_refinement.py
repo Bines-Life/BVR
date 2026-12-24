@@ -1,4 +1,7 @@
-"""Recover recurrent voices that diarization assigned to one extracted track."""
+"""把 diarization 错误归到同一条轨道上的反复出现的不同嗓音拆开喵。
+
+只有当两个声纹都能独立复现时，才会真的切分现有波形。
+"""
 
 from __future__ import annotations
 
@@ -19,10 +22,12 @@ from .types import _SpeechCandidate
 
 @dataclass(frozen=True)
 class _Excerpt:
-    clip: int
-    start: int
+    """一个分析小窗：属于哪条 clip、采样起止点以及它的声纹向量（轻到算不出时为 `None`）喵。"""
+
+    clip: int  # 所属 clip 在候选 clips 里的序号
+    start: int  # 起止采样点（相对候选波形）
     end: int
-    vector: np.ndarray | None
+    vector: np.ndarray | None  # 小窗的 embedding；电平太低或出错时为 None
 
 
 def _supported_centers(
@@ -32,13 +37,18 @@ def _supported_centers(
     match: float,
     margin: float,
 ) -> np.ndarray | None:
+    """尝试把小窗聚成两个说话人中心，只有两边都足够被独立支持时才返回中心矩阵喵。
+
+    每个中心都要在至少两条不同 clip 上被重复证实，且覆盖其大部分时长；否则返回 `None`。
+    """
+    # 只有 embed 成功、且时长不短于 min_samples 的小窗才有资格当锚点。
     anchors = [
         e for e in excerpts if e.vector is not None and e.end - e.start >= min_samples
     ]
+    # 锚点少于 4 个，或全部挤在同一条 clip 上，根本没法交叉验证。
     if len(anchors) < 4 or len({e.clip for e in anchors}) < 2:
         return None
-    # Bound the pairwise distance matrix on long recordings. Other excerpts
-    # are still assigned to the accepted centers at rendering time.
+    # 长录音上给两两距离矩阵设上限；其余小窗在渲染阶段再分配到已接受的中心。
     if len(anchors) > 96:
         anchors = [anchors[i] for i in np.linspace(0, len(anchors) - 1, 96, dtype=int)]
     matrix = np.stack([e.vector for e in anchors if e.vector is not None])
@@ -46,6 +56,7 @@ def _supported_centers(
     result = cluster_speaker_embeddings(
         matrix, weights=weights, max_speakers=2, min_silhouette=0.25
     )
+    # 没聚成恰好两个中心就说明这里其实只有一个人（或者是糊成一团）。
     if result.num_speakers != 2:
         return None
     centers = np.stack(result.centroids)
@@ -57,8 +68,8 @@ def _supported_centers(
         confirmed_clips = 0
         competing = np.stack([centers[1 - label], *rivals])
         for clip in np.unique(clip_ids[own]):
-            # A long turn can supply many nearly identical windows. Require
-            # the identity to match a center built from *other* turns.
+            # 一条长轮次里可能有大量几乎相同的小窗，所以身份必须匹配
+            # 由「其它轮次」建出来的中心，不能自己证明自己。
             other = own & (clip_ids != clip)
             if not np.any(other):
                 return None
@@ -67,11 +78,13 @@ def _supported_centers(
                 return None
             center = l2_normalize(mean)
             test = own & (clip_ids == clip)
+            # lead 是与「另一中心 + 其它对手」里最近者的分差，要同时过 match 和 margin。
             score = matrix[test] @ center
             lead = score - np.max(matrix[test] @ competing.T, axis=1)
             support = int(weights[test][(score >= match) & (lead >= margin)].sum())
             confirmed += support
             confirmed_clips += int(support > 0)
+        # 至少两条 clip 各自有支持，且被证实的时长达到该组总时长的 2/3。
         if confirmed_clips < 2 or confirmed < (2 / 3) * weights[own].sum():
             return None
     return centers
@@ -85,7 +98,10 @@ def _change_sample(
     embed: Callable[[np.ndarray], np.ndarray | None],
     rate: int,
 ) -> int:
-    """Place a change inside adjacent windows using the two identified voices."""
+    """在两个已识别声纹之间确定切换点的采样位置喵。
+
+    先在中间区域粗搜 9 个候选点，再在最佳点附近找一处最安静的波形过零点以免咔哒。
+    """
     edge = right.start
     lo, hi = (left.start + edge) // 2, (edge + right.end) // 2
     context = round(0.75 * rate)
@@ -97,7 +113,7 @@ def _change_sample(
             score = float((before - after) @ direction)
             if score > best:
                 best, boundary = score, int(cut)
-    # Cut at a quiet waveform crossing to avoid a click on either stem.
+    # 在切换点附近切在安静的波形过零点，免得两条 stem 上都留下咔哒声。
     radius = round(0.03 * rate)
     start, end = max(lo, boundary - radius), min(hi, boundary + radius)
     level = np.abs(audio[start - 1 : end])
@@ -115,11 +131,15 @@ def split_recurrent_voices(
     engine: EngineConfig,
     config: DecompositionConfig,
 ) -> list[_SpeechCandidate]:
-    """Partition the existing waveform only when both voices recur independently."""
+    """只有当两个嗓音都能独立复现时，才把现有波形切分成两个候选喵。
+
+    返回拆分后的两条轨；证据不足、或某一边时长不够时原样返回 `[candidate]`。
+    """
     rate = engine.sample_rate
     analysis_window = max(1, round(engine.embedding_window_seconds * rate))
 
     def embed(audio: np.ndarray) -> np.ndarray | None:
+        """对一小段音频做归一化后求声纹，太轻或出错时返回 `None` 喵。"""
         level = rms_dbfs(audio)
         if level is None or level < config.min_track_rms_dbfs:
             return None
@@ -134,6 +154,7 @@ def split_recurrent_voices(
             return None
 
     excerpts: list[_Excerpt] = []
+    # 每条 clip 按 analysis_window 均分成若干小窗，各算一个声纹。
     for clip, (start, end, _) in enumerate(candidate.clips):
         first, last = round(start * rate), round(end * rate)
         count = max(1, round((last - first) / analysis_window))
@@ -152,6 +173,7 @@ def split_recurrent_voices(
     if centers is None:
         return [candidate]
 
+    # parent 是原候选 embedding 最像的那个中心，另一组就是「多出来的嗓音」。
     parent = int(np.argmax(centers @ candidate.embedding))
     mask = np.zeros(len(candidate.audio), dtype=bool)
     clips: list[list[tuple[float, float, float]]] = [[], []]
@@ -163,6 +185,7 @@ def split_recurrent_voices(
             if part.vector is not None:
                 scores = centers @ part.vector
                 extra = 1 - parent
+                # 要同时满足绝对阈值和领先 parent 的 margin，才敢把小窗判给「另一人」。
                 if (
                     scores[extra] >= config.extraction_consistency_threshold
                     and scores[extra] - scores[parent]
@@ -171,6 +194,7 @@ def split_recurrent_voices(
                     label = extra
             labels.append(label)
         start = parts[0].start
+        # 相邻小窗标签不同的位置，用 `_change_sample` 在两个声纹方向上精确定位切点。
         for i, part in enumerate(parts):
             label = labels[i]
             end = part.end
@@ -190,6 +214,7 @@ def split_recurrent_voices(
                 mask[start:end] = True
             start = end
     children = []
+    # 先产出 parent 轨，再产出另一条；任何一条短于 min_speaker_track_seconds 就不拆。
     for label in (parent, 1 - parent):
         duration = sum(end - start for start, end, _ in clips[label])
         if duration < config.min_speaker_track_seconds:
@@ -206,7 +231,7 @@ def split_recurrent_voices(
                 cluster_id=candidate.cluster_id if label == parent else None,
                 cluster_similarity=None,
                 competitor_similarity=None,
-                # The gate ran on the parent before either child existed.
+                # 串扰门控是在拆分前对整个父候选跑的，所以 gate 时长只留给 parent 轨。
                 crosstalk_gated_seconds=candidate.crosstalk_gated_seconds
                 if label == parent
                 else 0.0,

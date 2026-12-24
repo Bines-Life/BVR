@@ -1,4 +1,4 @@
-"""Local diarization, target-speaker extraction, and music separation adapters."""
+"""本地说话人日志、目标说话人提取与音乐分离适配器的统一出口喵。"""
 
 from ..adaptive_diarization import AdaptivePyannoteDiarizer
 from ..diarization_types import (

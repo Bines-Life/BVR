@@ -1,4 +1,8 @@
-"""Verify overlapping voices against the gallery using a rival-speaker estimate."""
+"""用对手说话人的估计波形，去 gallery 里复核重叠的两个声音喵。
+
+短语音段（不超过一个分离窗口）走这条链路：先用盲分离出 mask，再按
+VoxLock / 双采样率 / 锚点人群等分支逐一验证，谁先给出可信结果就用谁。
+"""
 
 from __future__ import annotations
 
@@ -26,11 +30,14 @@ from .gallery_rate import (
 )
 from .types import _SpeechCandidate
 
+# 写进 track.origins 的来源标记
 _ORIGIN = "sepformer:gallery_pair"
+# 模型推理可能抛的异常种类，捕获后当作该分支“没结果”继续走下一步
 _MODEL_ERRORS = (BvrError, OSError, RuntimeError, ValueError, np.linalg.LinAlgError)
 
 
 def _correlation(x: np.ndarray, y: np.ndarray) -> float:
+    """返回两段波形的归一化相关系数，分母带下限防止除零。"""
     return float(x @ y) / max(float(np.linalg.norm(x) * np.linalg.norm(y)), 1e-12)
 
 
@@ -41,6 +48,11 @@ def _confirmed_voice(
     target: _SpeechCandidate,
     rival: _SpeechCandidate,
 ) -> _SpeechCandidate | None:
+    """借对手的估计再算一遍目标波形，确认后再返回带名字的 track。
+
+    先用 gallery 判断这个 mask 像谁；再用 VoxLock 抽出对手并相减得到第二份
+    观测，两份都要能认回同一个人，否则返回 None。
+    """
     extractor = engine._extractor
     assert extractor is not None
     cfg = engine._identity_config
@@ -49,25 +61,26 @@ def _confirmed_voice(
         return None
     rows = profiles.search(vector, top_k=2)
     decision = decide_match(rows, cfg)
+    # 第一名不够分或领先第二名不够，都不值得再花模型算一次
     if rows[0]["score"] < decision.threshold - cfg.match_margin or (
         decision.margin is not None and decision.margin < cfg.match_margin
     ):
         return None
-    # VoxLock estimates the competing speaker at the project sample rate.
-    # Subtracting that estimate gives a second observation of the target,
-    # including frequencies above SepFormer's model bandwidth.
+    # VoxLock 按项目采样率估计对手。减掉对手的估计就得到目标的第二份观测，
+    # 还顺便带上了 SepFormer 模型带宽以上的频率喵。
     other = extractor.extract(speech, rival.audio)
     origin = "voxlock:rival_verification"
     if _correlation(other, rival.audio) ** 2 >= 0.5:
         gain = float(speech @ other) / max(float(other @ other), 1e-12)
         remainder = speech - gain * other
     elif decision.status is RecognitionStatus.IDENTIFIED:
-        # A brief rival can be a poor conditioning sample. A direct target
-        # estimate must confirm both the mask waveform and its existing name.
+        # 对手太短时 conditioning 样本质量差，就改为直接估计目标；
+        # 目标估计必须同时印证 mask 波形和它原本的名字。
         remainder = extractor.extract(speech, target.audio)
         origin = "voxlock:target_verification"
     else:
         return None
+    # 减去对手后的余量必须还和原 mask 高度相关，否则说明减错人了
     if _correlation(remainder, target.audio) < np.sqrt(0.5):
         return None
     check = _analyze_local_track(engine, remainder, _ORIGIN)
@@ -97,7 +110,7 @@ def _verify_unresolved_voice(
     remainder: np.ndarray,
     anchor: _SpeechCandidate,
 ) -> bool:
-    """Check that two estimates agree on the voice even if its name is uncertain."""
+    """确认 mask 和补回来的余量指向同一个声音，哪怕名字还认不准也可以。"""
     check = _analyze_local_track(engine, remainder, _ORIGIN)
     if check is None:
         return False
@@ -111,6 +124,7 @@ def _verify_unresolved_voice(
         engine._assign_known_identities([probe], snapshot=profiles)
         if probe.identity_model is None:
             return False
+    # 两边不能认成两位不同的已注册说话人
     return mask.speaker_id is None or mask.speaker_id != check.speaker_id
 
 
@@ -123,8 +137,14 @@ def recover_short_gallery_tracks(
     allow_turn_merges: bool = False,
     allow_dense: bool = True,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """对短语音段尝试所有重叠恢复分支，返回第一个可信结果或 None。
+
+    三个分支按顺序试探：拥挤人群（`recover_rate_crowd` / 锚点组）、两 mask
+    对决（VoxLock 或双采样率）、gallery 补全；前一个成功就直接返回喵。
+    """
     rate, cfg = engine.sample_rate, engine.config
     separator = engine._blind_separator
+    # 只处理时长在两倍最短语音段到一个分离窗口之间的短语音
     if (
         separator is None
         or not len(profiles)
@@ -135,6 +155,7 @@ def recover_short_gallery_tracks(
         return None
     prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
     limit = cfg.num_speakers if cfg.num_speakers > 0 else cfg.max_speakers
+    # 只有未定人数或明确 2 人时才允许走两两配对分支
     pair_allowed = limit >= 2 and cfg.num_speakers in (-1, 2) and len(prior_names) < 2
     try_pair = (
         pair_allowed
@@ -150,10 +171,12 @@ def recover_short_gallery_tracks(
     try_complement = allow_dense and pair_allowed and 1 <= len(previous) <= 2
     if not (try_pair or try_crowd or try_complement):
         return None
+    # 2.2～3.65 kHz 带通信号，交给 mask 校准和上频带分配使用
     band = butter(4, (2200, 3650), fs=rate, btype="bandpass", output="sos")
     stems = rate_masks(engine, speech, band, alternate=False)
     group_error = None
     if try_crowd and len(stems) == separator.num_sources:
+        # previous 有 3 条以上或含匿名项时才记录剥离状态，供锚点组复用
         states: list[PeelState] | None = (
             []
             if len(previous) >= 3 or any(c.speaker_id is None for c in previous)
@@ -187,11 +210,13 @@ def recover_short_gallery_tracks(
                 engine, profiles, speech, stems, first[0] if first else previous, band
             )
         except _MODEL_ERRORS:
+            # 已经拿到 first 就吞掉异常，没有的话才把错误抛给上层
             if first is None:
                 raise
         else:
             if completed is not None:
                 return completed
+    # 锚点组分支的模型异常只在这里补抛，别让它把 first 也连累没了
     if first is None and group_error is not None:
         raise group_error
     return first
@@ -206,6 +231,7 @@ def _recover_two_masks(
     band: np.ndarray,
     allow_turn_merges: bool,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """两个 mask 时的主流程：先 VoxLock 配对，再双采样率复核兜底。"""
     original = None
     vox_error = None
     if engine._extractor is not None:
@@ -217,9 +243,11 @@ def _recover_two_masks(
             vox_error = exc
     anchors = original[0] if original else previous
     old_names = {c.speaker_id for c in anchors if c.speaker_id is not None}
+    # 锚点里已覆盖 gallery 里最多的名字数时，VoxLock 的结果就够了
     if len(anchors) >= 2 and len(old_names) >= min(2, len(profiles)):
         return original
     minimum = engine._identity_config.min_speech_seconds
+    # 两个 stem 都够长，才值得换 5/4 采样率再分离一次互相验证
     if all(c.duration >= minimum for c in stems):
         try:
             extra = recover_rate_pair(
@@ -250,15 +278,22 @@ def _recover_vox_pair(
     previous: list[_SpeechCandidate],
     allow_turn_merges: bool,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """VoxLock 配对分支：逐个 mask 用对手证据确认，缺的那半用余量补回来。
+
+    只有存在“已确认的那一条”时才继续；最后要求命名互不重复、残差够小、
+    原有语音被覆盖，才返回排好序的 tracks 和残差喵。
+    """
     prior_names = {c.speaker_id for c in previous if c.speaker_id is not None}
     min_probe = engine._engine_config.min_speech_seconds
     short = [track.duration < 2 * min_probe for track in stems]
+    # 太短的 stem 做不了对手 conditioning，任一条短到连 probe 都不够就退出
     if all(short) or any(track.duration < min_probe for track in stems):
         return None
     for index, track in enumerate(stems):
         if short[index]:
             continue
         views = engine._stem_identity_views(track)
+        # 自身双视角的一致性必须先赢过另一条 mask，免得把混叠当成同一个人
         if views is None or (
             float(views[0] @ views[1])
             < float(np.max(views @ stems[1 - index].embedding))
@@ -280,9 +315,8 @@ def _recover_vox_pair(
     tracks = []
     for index, candidate in enumerate(proposed):
         if candidate is None:
-            # The other confirmed track is a second estimate of what to
-            # remove. Restore speech the native mask suppressed, provided
-            # the complement and the mask still describe the same source.
+            # 另一条已确认的 track 可以当作“要减掉什么”的第二份估计。只要补
+            # 集和原 mask 描述的仍是同一个源，就把盲 mask 压掉的语音还原回来。
             anchor = next(iter(named.values()))
             rest = speech - anchor.audio
             if _correlation(rest, stems[index].audio) < np.sqrt(0.5):
@@ -294,6 +328,7 @@ def _recover_vox_pair(
                 return None
             candidate = _attribute_residual(engine, profiles, other, named)
             if candidate is None or candidate.speaker_id is not None:
+                # 归不到名时，至少确认 mask 和余量还是同一个人，再降级成匿名
                 if not _verify_unresolved_voice(
                     engine, profiles, stems[index], rest, anchor
                 ):
@@ -314,6 +349,7 @@ def _recover_vox_pair(
         if track.identity_model is None:
             return None
         if uncertain:
+            # 之前判定为不确定的，重新赋名后也要压回匿名状态
             track.speaker_id = track.display_name = track.identity_score = None
             track.identity_ambiguous = True
         elif track.speaker_id != owner:

@@ -1,4 +1,4 @@
-"""Short dialogue: keep the clean readers, replace one by a singer, or move their turns."""
+"""短对白测试：保留干净朗读者、把其中一位换成歌手，或者把两人的话轮错开喵。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from bvr.audio import load_audio
 
 
 def cases(sources, songs, fetch=False):
+    """以 2mix-27 为底，构造单人、双人、回声、轮流、跨窗重复以及换入歌声/伴奏的对照喵。"""
     _, _, refs = next(
         row for row in recipes(sources, fetch, batch="26-35") if row[0] == "2mix-27"
     )
@@ -24,10 +25,12 @@ def cases(sources, songs, fetch=False):
     yield "original", a + b, [a, b]
     yield "first-alone", a, [a]
     yield "second-alone", b, [b]
+    # 同一个人加 160 ms、0.38 倍的回声，验证不会被误当成第二个人喵。
     e = a + np.pad(0.38 * a, (round(0.16 * rate), 0))[:n]
     yield "one-with-echo", e, [e]
     turns = [np.pad(a, (0, n)), np.pad(b, (n, 0))]
     yield "two-in-turns", sum(turns), turns
+    # 把两条 2.78 秒的轨拼四遍，看跨多个分析窗口时身份能不能保持喵。
     longer = [np.tile(z, 4) for z in (a, b)]
     yield "across-windows", sum(longer), longer
     vx, music = recorded_stems(songs / FALCON)
@@ -36,7 +39,7 @@ def cases(sources, songs, fetch=False):
         ("falcon", vx),
         ("instrument", music),
     ]:
-        # Same length and level as the replaced reader, independent of any model.
+        # 选出的片段长度、电平都和被替换的朗读者一致，而且只按能量挑，不依赖任何模型喵。
         pos = max(
             range(0, len(s) - n + 1, rate // 10),
             key=lambda j: np.linalg.norm(s[j : j + n]),
@@ -46,6 +49,7 @@ def cases(sources, songs, fetch=False):
         yield name + "-alone", z, []
         yield name + "-replaces-speaker", a + z, [a]
         yield name + "-under-two", a + b + 0.6 * z, [a, b]
+        # 1.5 秒之后把 b 的结尾剪掉换成 z 的结尾，检查句尾替换的处理喵。
         cut = round(1.5 * rate)
         speech = b.copy()
         speech[cut:] = 0

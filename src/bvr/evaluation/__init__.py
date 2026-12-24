@@ -1,4 +1,7 @@
-"""Reproducible separation, speaker-trial, and diarization evaluation."""
+"""可复现的音源分离、说话人 trial 和 diarization 评测接口喵。
+
+这里只做聚合导出，真正的实现在各个子模块里，杂鱼主人按需 import 就行。
+"""
 
 from .audio import (
     apply_room_response,

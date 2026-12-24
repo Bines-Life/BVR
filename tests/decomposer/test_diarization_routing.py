@@ -1,3 +1,5 @@
+"""diarization 路由测试：身份映射、参考声提取、SepFormer 路径和 track 元信息都在这喵。"""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from .helpers import (
 
 
 def test_known_identity_mapping_uses_selected_model_threshold() -> None:
+    """验证已知身份映射会采用所选模型自己的阈值，gallery 没给阈值也能认人。"""
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
     engine._identity_config = engine._engine_config
@@ -24,6 +27,7 @@ def test_known_identity_mapping_uses_selected_model_threshold() -> None:
     engine._gallery = SimpleNamespace(
         search=lambda embedding, top_k=1: [
             {
+                # score 0.44 配 wespeaker 的阈值应当算命中
                 "score": 0.44,
                 "threshold": None,
                 "speaker_id": "alice",
@@ -45,7 +49,9 @@ def test_known_identity_mapping_uses_selected_model_threshold() -> None:
 
 
 def test_extraction_uses_only_reliable_diarization_segments() -> None:
+    """验证提取阶段只拿 reliable_segments，负置信度的重指派段被剔除，其余元信息保留。"""
     reliable = DiarizationSegment(0.0, 2.0, 0, confidence=0.8)
+    # 负 confidence 表示这个片段不可靠，提取时不该用
     reassigned = DiarizationSegment(2.0, 2.4, 0, confidence=-2.0)
     raw = DiarizationSegment(0.0, 2.4, 0, confidence=0.8)
     diarization = DiarizationResult(
@@ -68,9 +74,11 @@ def test_extraction_uses_only_reliable_diarization_segments() -> None:
 
 
 def test_long_unknown_two_speaker_prefers_raw_diarization_references() -> None:
+    """验证长音频未知人数双人场景优先用 raw diarization 参考，且不惊动 SepFormer。"""
     sample_rate = 16000
     duration = 30.0
     mixture = np.zeros(round(duration * sample_rate), dtype=np.float32)
+    # 1.0~1.8 秒放 220 Hz，2.0~5.0 秒放 440 Hz，其余是静音
     for start, end, frequency in (
         (1.0, 1.8, 220.0),
         (2.0, 5.0, 440.0),
@@ -78,6 +86,7 @@ def test_long_unknown_two_speaker_prefers_raw_diarization_references() -> None:
         first = round(start * sample_rate)
         last = round(end * sample_rate)
         mixture[first:last] = _tone(frequency, 0.1, (last - first) / sample_rate)
+    # raw 段边界更贴合真实语音，reliable 段则被过度拉长
     raw = (
         DiarizationSegment(1.0, 1.8, 0),
         DiarizationSegment(2.0, 5.0, 1),
@@ -111,6 +120,7 @@ def test_long_unknown_two_speaker_prefers_raw_diarization_references() -> None:
     reference_frequencies: list[float] = []
 
     def extract(samples: np.ndarray, reference=None) -> np.ndarray:
+        """按 reference 的声纹判断该提取 220 还是 440 Hz，并记录选择结果。"""
         assert reference is not None
         embedding = engine._embedder.embed(reference, sample_rate)
         frequency = 220.0 if embedding[0] > embedding[1] else 440.0
@@ -118,6 +128,7 @@ def test_long_unknown_two_speaker_prefers_raw_diarization_references() -> None:
         return _tone(frequency, 0.05, len(samples) / sample_rate)
 
     def analyze(audio: np.ndarray, origin: str) -> _SpeechCandidate:
+        """按提取音频的频率给候选打上对应的时间 clip。"""
         embedding = engine._embedder.embed(audio[:sample_rate], sample_rate)
         frequency = 220.0 if embedding[0] > embedding[1] else 440.0
         clips = ((1.0, 1.8, 0.9),) if frequency == 220.0 else ((2.0, 5.0, 0.9),)
@@ -161,6 +172,7 @@ def test_long_unknown_two_speaker_prefers_raw_diarization_references() -> None:
 def test_sepformer_route_remains_for_short_or_explicit_two_speaker_inputs(
     duration: float, num_speakers: int
 ) -> None:
+    """验证短音频或显式指定双人时仍走 SepFormer 路径，不被 diarization 回退顶替。"""
     sample_rate = 16000
     mixture = np.full(round(duration * sample_rate), 0.05, dtype=np.float32)
     diarization = DiarizationResult(
@@ -198,6 +210,7 @@ def test_sepformer_route_remains_for_short_or_explicit_two_speaker_inputs(
         estimated_target,
         next_cluster_id,
     ):
+        """替身初始分离：返回两路 SepFormer 来源的候选并记录调用次数。"""
         nonlocal initial_calls
         initial_calls += 1
         candidates = [
@@ -225,6 +238,7 @@ def test_sepformer_route_remains_for_short_or_explicit_two_speaker_inputs(
 
 
 def test_known_identity_mapping_withholds_close_candidates() -> None:
+    """验证 gallery 前两名分数太接近时不下结论，标记 identity_ambiguous。"""
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig(embedding_model="wespeaker_en_r34_lm")
     engine._identity_config = engine._engine_config
@@ -232,6 +246,7 @@ def test_known_identity_mapping_withholds_close_candidates() -> None:
     engine._gallery = SimpleNamespace(
         search=lambda embedding, top_k=2: [
             {
+                # 0.58 和 0.55 只差 0.03，谁都不服谁
                 "score": 0.58,
                 "threshold": None,
                 "speaker_id": "alice",
@@ -262,6 +277,7 @@ def test_known_identity_mapping_withholds_close_candidates() -> None:
 
 
 def test_speech_track_models_report_actual_diarization_embedding() -> None:
+    """验证 diarization 来源的 track 上报的是配置里指定的 embedding 模型名。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(diarization_embedding="eres2net_base")
     candidate = _SpeechCandidate(
@@ -282,6 +298,7 @@ def test_speech_track_models_report_actual_diarization_embedding() -> None:
 
 
 def test_sepformer_tracks_are_reported_as_blind_separated_stems() -> None:
+    """验证 SepFormer 来源的 track 标成盲分离 stem，并在 notes 里写明。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig()
     candidate = _SpeechCandidate(
@@ -300,6 +317,7 @@ def test_sepformer_tracks_are_reported_as_blind_separated_stems() -> None:
 
 
 def test_ambiguous_identity_is_visible_in_track_notes() -> None:
+    """验证身份存疑的候选在 track 上保持匿名，并把原因写进 notes。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig()
     decomposer._identity_config = EngineConfig()
@@ -320,6 +338,7 @@ def test_ambiguous_identity_is_visible_in_track_notes() -> None:
 
 
 def test_near_tied_tracks_claiming_one_profile_both_stay_anonymous() -> None:
+    """验证两条 track 抢同一个身份且分数几乎一样时，两条都保持匿名并给出警告。"""
     engine = object.__new__(Decomposer)
     engine._engine_config = EngineConfig()
     engine._identity_config = engine._engine_config
@@ -334,6 +353,7 @@ def test_near_tied_tracks_claiming_one_profile_both_stay_anonymous() -> None:
             }
         ]
     )
+    # 0.87 与 0.89 相差无几，都指向 alice
     candidates = [
         _SpeechCandidate(np.zeros(1600), ((0, 0.1, 0.9),), np.array([score]), 0.9, ())
         for score in (0.87, 0.89)
@@ -345,6 +365,7 @@ def test_near_tied_tracks_claiming_one_profile_both_stay_anonymous() -> None:
 
 
 def test_blind_extraction_records_voiceprint_model_used_for_analysis() -> None:
+    """验证盲提取的 track 会记录分析时实际用的 voiceprint 模型。"""
     decomposer = object.__new__(Decomposer)
     decomposer.config = DecompositionConfig(voiceprint_model="wespeaker_en_r34_lm")
     candidate = _SpeechCandidate(

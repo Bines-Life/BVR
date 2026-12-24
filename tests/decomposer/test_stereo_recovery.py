@@ -1,3 +1,5 @@
+"""立体声恢复场景的回归测试喵：左右声道不同声像就是拆轨的证据。"""
+
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ RATE = 16000
 
 
 def sources():
+    """造两条频率和包络都不同、互不相关的立体声源信号喵。"""
     t = np.arange(3 * RATE) / RATE
     a = (
         0.12
@@ -31,6 +34,7 @@ def sources():
 
 
 def layout(a, b, pa, pb, bed=0):
+    """按给定声像系数把两个源摆成左右声道，外加可选底噪，用来造测试用的立体声母带喵。"""
     return MasterAudio(
         np.column_stack(
             ((1 + pa) * a + (1 + pb) * b + bed, (1 - pa) * a + (1 - pb) * b + bed)
@@ -40,6 +44,7 @@ def layout(a, b, pa, pb, bed=0):
 
 
 def identify(audio, rate):
+    """取 180~300 Hz 和 650~770 Hz 两个频带的峰值并归一化，当作每个源的声纹替身。"""
     spectrum = abs(np.fft.rfft(audio))
     freqs = np.fft.rfftfreq(len(audio), 1 / rate)
     bands = np.asarray(
@@ -52,12 +57,14 @@ def identify(audio, rate):
 
 
 def candidate(audio, origin="old"):
+    """把一个波形包成带单段 clip、声纹向量和来源标签的候选语音片段喵。"""
     return _SpeechCandidate(
         audio, ((0, len(audio) / RATE, 1.0),), identify(audio, RATE), 1.0, (origin,)
     )
 
 
 def engine():
+    """拼一个够用的假引擎：语义模型恒判语音、嵌入器用频带识别、候选工厂指向本文件。"""
     return SimpleNamespace(
         config=DecompositionConfig(),
         sample_rate=RATE,
@@ -78,18 +85,20 @@ def engine():
 def test_unmix_recovers_two_overlapping_waveforms_and_keeps_old_track_identity(
     channels_swapped,
 ):
+    """左右声道甚至整体交换后，都能解混回两条重叠波形并保留旧轨道的身份喵。"""
     a, b = sources()
     master = layout(a, b, -0.65, 0.5)
     if channels_swapped:
         master = MasterAudio(
             resample_poly(master.samples[:, ::-1], 3, 1, axis=0), 48000
         )
-    # The original track contained predominantly B. Preserve its output slot.
+    # 原轨道里主要是 B，要保住它原来的输出槽位不动喵。
     result = recover_stereo_speakers(
         engine(), master, a + b, 1.0, [candidate(b + 0.1 * a)]
     )
     assert result is not None and len(result) == 2
     for got, ref in zip(result, (b, a), strict=True):
+        # 掐头去尾比对中段，避开边界处滤波和重采样的瞬态差异。
         center = slice(RATE // 4, -RATE // 4)
         assert np.linalg.norm((got.audio - ref)[center]) < 0.01 * np.linalg.norm(
             ref[center]
@@ -114,6 +123,7 @@ def test_unmix_recovers_two_overlapping_waveforms_and_keeps_old_track_identity(
     ],
 )
 def test_rejects_unsupported_stereo_replacement(mode):
+    """十二种不该替换立体声轨的情形都要老老实实返回 None，杂鱼主人别想蒙混过关喵。"""
     eng = engine()
     a, b = sources()
     mid = a + b
@@ -126,11 +136,13 @@ def test_rejects_unsupported_stereo_replacement(mode):
     elif mode == "close":
         master = layout(a, b, 0.5, 0.55)
     elif mode == "third-pan":
+        # 再加第三个声像位置，三路声像解不唯一，必须拒绝。
         bed = 0.045 * np.sin(np.arange(len(a)) * 2 * np.pi * 1400 / RATE)
         master = layout(a, b, 0.7, -0.6, bed)
         mid = mid + bed
         assert stereo_pan_pair(master) is None
     elif mode == "one-identity":
+        # 嵌入器只吐出一个方向，说明辨不出两个不同源。
         eng._embedder.embed = lambda *_: np.array([1.0, 0.0])
     elif mode == "one-speaker-limit":
         eng.config = replace(eng.config, max_speakers=1)
@@ -152,6 +164,7 @@ def test_rejects_unsupported_stereo_replacement(mode):
 
 
 def test_panned_alternation_and_shared_background_are_not_evidence_of_two_voices():
+    """左右交替说话和共同的底噪都不算两个人同时发声的证据，哼。"""
     a, b = sources()
     first = a.copy()
     second = b.copy()
@@ -167,6 +180,7 @@ def test_panned_alternation_and_shared_background_are_not_evidence_of_two_voices
 
 
 def test_restores_cut_onset_without_adding_isolated_sound():
+    """被剪掉的起音要补回来，但孤零零的弱音不能顺手加进去喵。"""
     a, _ = sources()
     a[: RATE // 2] = 0
     a[2 * RATE :] = 0
@@ -179,11 +193,13 @@ def test_restores_cut_onset_without_adding_isolated_sound():
 
 
 def test_a_short_edit_cannot_swap_an_established_track():
+    """一小段波形互换不能把已经稳定的轨道身份调包喵。"""
     from bvr.decomposer.stereo_validation import _guide_order
 
     a, b = (np.tile(x, 3) for x in sources())
     lo, hi = round(2.24 * RATE), round(2.56 * RATE)
     new_a, new_b = a.copy(), b.copy()
+    # 只在 2.24~2.56 秒之间把两条轨道的波形对调，其余时间保持不变。
     new_a[lo:hi], new_b[lo:hi] = b[lo:hi], a[lo:hi]
     guides = [candidate(a), candidate(b)]
     assert _guide_order(guides, [candidate(new_a), candidate(new_b)], RATE) is None

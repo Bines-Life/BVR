@@ -1,4 +1,4 @@
-"""Matched controls for weak accompaniment, a cappella, short music and repeated dialogue."""
+"""对弱伴奏、清唱、短暂音乐和重复对白的配对对照测试喵。"""
 
 from __future__ import annotations
 
@@ -15,11 +15,13 @@ from bvr.audio import load_audio
 
 
 def cases(sources, songs, fetch=False, *, singing_controls=False):
+    """以 3mix-05 为底构造各种弱音乐/清唱/立体声对照；开启 singing_controls 时换成真实歌手喵。"""
     _, _, refs = next(v for v in libri_cases(sources, fetch) if v[0] == "3mix-05")
     prepare(songs, download=fetch)
     n = len(refs[0])
 
     def stem(name):
+        """取 hdemucs 分出来的某个 stem，跳过开头 1 秒后截到混音长度喵。"""
         z = load_audio(songs / f"hdemucs_{name}_segment.wav", target_rate=RATE).samples
         return z[RATE : RATE + n]
 
@@ -27,6 +29,7 @@ def cases(sources, songs, fetch=False, *, singing_controls=False):
     band = stem("drums") + stem("bass") + stem("other")
 
     def at_level(z, relative, mixture):
+        """按混音能量的 relative 倍来缩放 z，使干扰源响度可控喵。"""
         return z * (relative * np.linalg.norm(mixture) / np.linalg.norm(z))
 
     mix = sum(refs)
@@ -41,6 +44,7 @@ def cases(sources, songs, fetch=False, *, singing_controls=False):
             raise ValueError("Missing vocal excerpt")
         result = []
         for song_name, vox in (("nightowl", singer), ("falcon", falcon)):
+            # 两位歌手的对照：清唱、加一人朗读、替换三个人中的任意一位、以及三人底下的轻声演唱喵。
             result.append((song_name + "-solo", at_level(vox, 1.0, a), []))
             result.append((song_name + "-one-spoken", a + at_level(vox, 0.70, a), [a]))
             for i, z in enumerate(refs):
@@ -56,6 +60,7 @@ def cases(sources, songs, fetch=False, *, singing_controls=False):
                 (song_name + "-under-three", mix + at_level(vox, 0.12, mix), refs)
             )
         return result
+    # 默认对照：弱伴奏、短伴奏、宽立体声、不同声像、双单声道、清唱、轻声歌手和重复对话喵。
     weak = at_level(band, 0.05, mix)
     brief = at_level(band, 0.65, mix).copy()
     brief[: n // 2] = 0

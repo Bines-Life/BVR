@@ -1,4 +1,4 @@
-"""Shared collaborator and state contract for decomposition mixins."""
+"""分解混入类之间共享的协作者和状态约定喵。"""
 
 from __future__ import annotations
 
@@ -26,13 +26,13 @@ if TYPE_CHECKING:
 
 
 class _DecomposerContext:
-    """Shared state contract for mixins combined into one ``Decomposer``.
+    """组合成 `Decomposer` 的各混入类共享的状态约定喵。
 
-    Collaborators are installed by ``service.Decomposer.__init__``. Cross-mixin
-    stage methods resolve through normal MRO; ``__getattr__`` is only a typing
-    fallback for those methods so the context does not duplicate their signatures.
+    协作者由 `service.Decomposer.__init__` 装配；跨混入的阶段方法按正常 MRO
+    解析，`__getattr__` 只是给这些方法的类型补丁，避免上下文里重复抄一遍签名。
     """
 
+    # 下面这些属性由 `Decomposer.__init__` 注入，这里只声明类型
     sample_rate: int = 16000
     config: DecompositionConfig
     models: ModelPaths
@@ -58,4 +58,5 @@ class _DecomposerContext:
     _gallery_warning: str
 
     def __getattr__(self, name: str) -> Any:
+        """未知属性一律抛出 `AttributeError`，只做类型兜底不兜功能喵。"""
         raise AttributeError(name)

@@ -1,4 +1,7 @@
-"""Unknown speaker count with new utterances and four speakers from the AISHELL-1 test split."""
+"""未知说话人数场景：拿 AISHELL-1 测试集四位说话人的新句拼混合喵。
+
+句子的行偏移和 sha256 都写死在 `SOURCES` 里，换镜像就会当场翻脸。
+"""
 
 from __future__ import annotations
 
@@ -14,7 +17,8 @@ from echo_scenes import align, delay, wet
 from scored_dialogue import score_mixtures
 from stereo_dialogue import RATE, pan, voice
 
-# Original AISHELL-1 utterance IDs, public mirror test row offsets, file hashes.
+# AISHELL-1 原始句 ID、公共镜像 test 集的行偏移、文件 sha256。
+# 三者必须同时对上，少一个本喵都不认。
 SOURCES = (
     (
         100,
@@ -60,11 +64,13 @@ SOURCES = (
 
 
 def check_sources(root, fetch, sources=SOURCES):
+    """确认 AISHELL-1 片段在位且哈希正确；`fetch` 为真时才去 Hugging Face 拉喵。"""
     root.mkdir(parents=True, exist_ok=True)
     for row, name, digest in sources:
         path = root / (name + ".wav")
         if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
             continue
+        # 缺文件又没开 `--fetch`，那就只能报错，别装作没事喵。
         if not fetch:
             raise ValueError(f"missing or invalid {name}; run with --fetch first")
         query = urlencode(
@@ -80,6 +86,7 @@ def check_sources(root, fetch, sources=SOURCES):
             "https://datasets-server.huggingface.co/rows?" + query, timeout=30
         ) as stream:
             record = json.load(stream)["rows"][0]["row"]
+        # 行偏移对上还不够，句名和 WavPath 也得核对，镜像换了顺序就得报错。
         if (
             record["name"] != name
             or record["WavPath"] != f"test/{name[6:11]}/{name}.wav"
@@ -93,6 +100,8 @@ def check_sources(root, fetch, sources=SOURCES):
 
 
 def mandarin_cases(src):
+    """构造普通话混合场景，yield 场景名、混合信号和参考音轨列表喵。"""
+    # 每位说话人两段录音：a/aa 同一个人，b/bb、c/cc、d/dd 同理；增益逐人给定。
     a, aa, b, bb, c, cc, d, dd = [
         voice(src, n + ".wav", 0, g)
         for (_, n, _), g in zip(
@@ -101,15 +110,21 @@ def mandarin_cases(src):
             strict=True,
         )
     ]
+    # 每段先截到 4 秒，太长反而看不清重叠位置。
     a, b, c, d = [x[: 4 * RATE] for x in (a, b, c, d)]
 
     def twice(first, second):
+        """把同一说话人的两段拼起来，中间留 0.32 秒空隙喵。"""
         return np.concatenate(
             (first, np.zeros(round(0.32 * RATE), dtype="float32"), second)
         )
 
+    # 跨句重叠：两人都先说两遍，再把 b 整体推后 0.4 秒；
+    # folded 是同一人自己的两段叠在一起，用来制造 double-take。
     long_a, long_b = align([twice(a, aa), delay(twice(b, bb), 0.4)])
     folded = sum(align([a, delay(aa, 0.57)]))
+    # 九种场景：单人加回声、double-take、双人同步 / 跨句 / 轮次、三人齐说、
+    # 轻声第三人、第三人顶替第二人、两两成对。
     for name, refs in [
         ("one-echo", [wet(c, [(0.084, -0.34), (0.197, 0.21)])]),
         ("one-double-take", [folded]),
@@ -123,11 +138,13 @@ def mandarin_cases(src):
     ]:
         refs = align(refs)
         yield name, sum(refs), refs
+    # 同一条双人对话再各出一份：双声道同内容，和左右声像分开的立体声对照。
     yield "dual-mono-two", np.column_stack([long_a + long_b] * 2), [long_a, long_b]
     yield "stereo-two", pan(long_a, long_b, 0.42, -0.53), [long_a, long_b]
 
 
 def main():
+    """命令行入口：先校验语料，再把用例交给 `score_mixtures` 逐条打分喵。"""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("sources", type=Path)
     p.add_argument("output", type=Path)

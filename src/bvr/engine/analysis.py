@@ -1,4 +1,4 @@
-"""Speech-region analysis and full-context embedding selection."""
+"""语音区域分析与整段上下文嵌入的选择逻辑喵。"""
 
 from __future__ import annotations
 
@@ -38,7 +38,10 @@ from .types import (
 
 
 class _EngineAnalysisMixin(_EngineState):
+    """分析相关能力：上下文嵌入、语音门控和质量评估都在这堆起来喵。"""
+
     def _embed_context(self, samples: np.ndarray) -> np.ndarray:
+        """先做电平归一化再提取整段 embedding，返回 L2 归一化后的向量喵。"""
         normalized = normalize_level(
             samples,
             target_rms_dbfs=self.config.target_rms_dbfs,
@@ -49,11 +52,13 @@ class _EngineAnalysisMixin(_EngineState):
     def _full_context_embedding(
         self, raw: np.ndarray, selected: np.ndarray, regions: list[RegionReport]
     ) -> np.ndarray:
+        """给选中的音频算整段嵌入；条件允许时再混入原声嵌入做平均喵。"""
         embedding = self._embed_context(selected)
+        # 选中音频就是原声时，已经拿到最终结果，不用再算一遍。
         if selected is raw:
             return embedding
-        # Forced enhancement can discard speaker cues. Only consider the raw
-        # view if every raw region independently passed the speech/noise gate.
+        # 强制增强可能丢掉说话人线索，所以只有每个原声区域都单独通过人声/噪声
+        # 门控时，才考虑把原声视角也纳入。
         cfg = self.config
         if all(
             region.accepted
@@ -63,15 +68,18 @@ class _EngineAnalysisMixin(_EngineState):
         ):
             raw_embedding = self._embed_context(raw)
             similarity = float(np.dot(embedding, raw_embedding))
+            # 只有原声嵌入和增强嵌入足够相似才等权平均，差太远说明增强改变了说话人表征。
             if similarity >= SPEAKER_MODEL_MATCH_THRESHOLDS[cfg.embedding_model]:
                 return weighted_aggregate([embedding, raw_embedding], [1.0, 1.0])
         return embedding
 
     def _analyze_internal(self, source: AudioInput) -> _AnalysisInternal:
+        """完整的音频分析流程：基础质量门控、逐区域变体选择、窗口嵌入与整体嵌入聚合喵。"""
         audio: AudioData = load_audio(source, target_rate=self.config.sample_rate)
         cfg = self.config
         raw_segments = self._segmenter.segments(audio.samples, cfg.sample_rate)
         basic_reasons: list[str] = []
+        # 整段音频级别的硬性门控：太短、太长、太安静、削波，任一命中就整体判低质。
         if audio.duration_seconds < cfg.min_audio_seconds:
             basic_reasons.append("too_short")
         if audio.duration_seconds > cfg.max_audio_seconds:
@@ -89,10 +97,12 @@ class _EngineAnalysisMixin(_EngineState):
         warnings: list[str] = []
         rejected_reasons: list[str] = []
         accepted_seconds = 0.0
+        # `context_samples` 在未降噪时直接指向原样本；一旦要写回增强片段才复制一份。
         context_samples = audio.samples
 
         if not basic_reasons:
             for index, vad_segment in enumerate(raw_segments):
+                # VAD 边界可能越界，裁剪到合法样本区间再切片。
                 start = max(0, vad_segment.start_sample)
                 end = min(len(audio.samples), vad_segment.end_sample)
                 raw_audio = audio.samples[start:end].copy()
@@ -102,6 +112,7 @@ class _EngineAnalysisMixin(_EngineState):
                 raw_speech = raw_semantic.speech_probability
                 raw_interference = raw_semantic.interference_probability
 
+                # 区域本身太短（低于 `min_speech_ms`）直接拒掉，不值得提嵌入。
                 if len(raw_audio) / cfg.sample_rate < cfg.min_speech_ms / 1000.0:
                     region_reasons = ("region_too_short",)
                     rejected_reasons.extend(region_reasons)
@@ -128,6 +139,7 @@ class _EngineAnalysisMixin(_EngineState):
                     continue
 
                 selection = self._select_variant(raw_audio, raw_semantic)
+                # 变体选择返回 None：区分“压根不像人声”和“像但被噪声淹没”。
                 if selection is None:
                     rejection_reason = (
                         "non_speech_audio"
@@ -166,6 +178,7 @@ class _EngineAnalysisMixin(_EngineState):
                     selection_reasons,
                     region_warnings,
                 ) = selection
+                # 降噪器可能改变尾部长短；全上下文模式下把片段裁回原来的采样数，保持时间对齐。
                 if (
                     denoised
                     and cfg.use_full_context_embedding
@@ -178,6 +191,7 @@ class _EngineAnalysisMixin(_EngineState):
                     peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
                 )
                 final_segments = self._segmenter.segments(normalized, cfg.sample_rate)
+                # 处理后再跑一次 VAD，只把确实还是人声的时长计入有效语音。
                 used_seconds = (
                     sum(
                         max(0, segment.end_sample - segment.start_sample)
@@ -211,6 +225,7 @@ class _EngineAnalysisMixin(_EngineState):
                     )
                     continue
 
+                # 逐个人声子段提取固定窗口嵌入，再把窗口时间换算成整段音频的绝对时间。
                 region_windows: list[_WindowInternal] = []
                 for speech_segment in final_segments:
                     sub_audio = normalized[
@@ -234,23 +249,24 @@ class _EngineAnalysisMixin(_EngineState):
                                 weight=window.weight,
                             )
                         )
+                # 一个窗口都没抽出来时只记拒绝原因，不生成区域报告（保持原有行为）。
                 if not region_windows:
                     rejected_reasons.append("no_embedding_windows")
                     continue
 
+                # 把降噪片段按原时间位置写回整段副本，供后续整段上下文嵌入使用。
                 if (
                     denoised
                     and cfg.use_full_context_embedding
                     and not cfg.legacy_raw_context
                     and audio.duration_seconds <= cfg.full_context_max_seconds
                 ):
-                    # Preserve pauses and the original time base. Some enhancers
-                    # return a slightly different number of samples at the tail.
+                    # 保留停顿和原始时间基准。有些增强器尾部返回的采样数会略有不同。
                     if context_samples is audio.samples:
                         context_samples = audio.samples.copy()
                     size = min(end - start, len(chosen_audio))
-                    # The enhancer normalizes each region independently. Restore
-                    # its level relative to raw regions before global normalization.
+                    # 增强器是对每个区域独立归一化的，所以在全局归一化之前，
+                    # 先按原区域的 RMS 电平把增强片段的音量还原回去。
                     raw_level = rms_dbfs(raw_audio)
                     context_samples[start : start + size] = normalize_level(
                         chosen_audio[:size],
@@ -272,6 +288,7 @@ class _EngineAnalysisMixin(_EngineState):
                     [window.weight for window in region_windows],
                 )
                 final_warnings = list(region_warnings)
+                # 0.35 是“疑似合成语音”的告警阈值，原声或降噪结果任一达到就记一条。
                 if (
                     max(
                         raw_semantic.synthetic_probability,
@@ -309,6 +326,7 @@ class _EngineAnalysisMixin(_EngineState):
                     if warning not in warnings:
                         warnings.append(warning)
 
+        # 语音占比用通过区域的累计有效时长除以整段时长；零时长直接记 0。
         speech_ratio = (
             accepted_seconds / audio.duration_seconds
             if audio.duration_seconds > 0
@@ -322,6 +340,7 @@ class _EngineAnalysisMixin(_EngineState):
         consistency = 1.0
         level_range_db = None
 
+        # 最终状态判定严格按优先级：基础门控 > 无语音段 > 无可用窗口 > 有效时长不足 > 一致性。
         if basic_reasons:
             status = AnalysisStatus.LOW_QUALITY
             analysis_reason = basic_reasons[0]
@@ -331,6 +350,7 @@ class _EngineAnalysisMixin(_EngineState):
             analysis_reason = "voice_activity_not_detected"
             quality_score = 0.0
         elif not all_windows:
+            # 所有被拒区域都只是因为不像人声/被噪声淹没时，归为 NO_SPEECH 而非低质。
             non_speech_only = rejected_reasons and all(
                 item in {"non_speech_audio", "noise_dominated"}
                 for item in rejected_reasons
@@ -353,6 +373,7 @@ class _EngineAnalysisMixin(_EngineState):
         else:
             embeddings = [window.embedding for window in all_windows]
             consistency = mean_pairwise_cosine(embeddings)
+            # 开了严格一致性检查且窗口够多时，低于阈值就拒绝，防止一段音频里混了多个人。
             if (
                 cfg.reject_inconsistent_input
                 and len(all_windows) >= 2
@@ -362,6 +383,7 @@ class _EngineAnalysisMixin(_EngineState):
                 analysis_reason = "inconsistent_speaker_windows"
                 quality_score = 0.0
             else:
+                # 窗口权重 = 窗口自身权重 × 所属区域质量分，低质量区域自然被压下去。
                 weights: list[float] = []
                 for region in region_internals:
                     if region.report.accepted:
@@ -381,6 +403,7 @@ class _EngineAnalysisMixin(_EngineState):
                     if self._semantic is not None and all(
                         r.accepted and not r.denoised for r in region_reports
                     ):
+                        # 只在全原声情况下测语音电平动态，用来判断是否存在持续底噪。
                         level_range_db = _speech_level_range_db(
                             audio.samples, raw_segments, cfg.sample_rate
                         )
@@ -436,5 +459,5 @@ class _EngineAnalysisMixin(_EngineState):
         )
 
     def analyze(self, source: AudioInput) -> AnalysisReport:
-        """Analyze audio and report speech/noise classification without matching."""
+        """分析音频并返回人声/噪声分类与质量报告，不做声纹匹配喵。"""
         return self._analyze_internal(source).report

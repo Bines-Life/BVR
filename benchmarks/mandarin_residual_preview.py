@@ -1,4 +1,7 @@
-"""Render an offline A/B candidate without changing installed BVR defaults."""
+"""离线渲染 A/B 候选，完全不碰库里装好的 BVR 默认行为喵。
+
+做法是临时替换 `service.repair_soundtrack`，在正式修复结果上再叠一层残差复制候选来对比。
+"""
 
 import argparse
 import json
@@ -18,6 +21,7 @@ from bvr.decomposer.soundtrack_repair import repair_soundtrack
 
 
 def probe(engine, mix, owner, bg, bounds, anchors, index):
+    """对指定 anchor 试算复制估计并过一遍 `verify_copy`，不成立就返回 None 喵。"""
     rate = engine.sample_rate
     interval = lambda span: slice(*(round(t * rate) for t in span))
     sl = interval(anchors[index])
@@ -26,10 +30,13 @@ def probe(engine, mix, owner, bg, bounds, anchors, index):
     if z is None:
         return None
     a, h = bounds
+    # 上下各扩 2.5 秒做上下文，但不许越出给定边界。
     pad = min(2.5, h - a)
     lo, hi = max(0, round((a - pad) * rate)), min(len(mix), round((h + pad) * rate))
+    # 扩窗之后 anchor 坐标整体左移 `lo`。
     refs = [slice(interval(t).start - lo, interval(t).stop - lo) for t in anchors]
     lanes = []
+    # 两个分离器都得在场，缺一个就放弃这次候选。
     for model in (engine._pair_separator, engine._wideband):
         if model is None:
             return None
@@ -37,6 +44,7 @@ def probe(engine, mix, owner, bg, bounds, anchors, index):
         if lane is None:
             return None
         lanes.append(lane[refs[index]])
+    # 其余 anchor 的已所有权音频，当作「不是串音」的对照。
     other = np.concatenate(
         [owner[interval(t)] for i, t in enumerate(anchors) if i != index]
     )
@@ -44,8 +52,10 @@ def probe(engine, mix, owner, bg, bounds, anchors, index):
 
 
 def preview(engine, mix, tracks, bg, *, challenge=None):
+    """把验证通过的片段从背景搬进说话人轨，返回新音轨、剩余背景和改动列表喵。"""
     state = engine._music_first_state
     edits = []
+    # 只有一条轨、状态缺失、关卡没开或没跑 diarizer 时，原样还回去。
     if (
         len(tracks) < 2
         or state is None
@@ -54,6 +64,7 @@ def preview(engine, mix, tracks, bg, *, challenge=None):
     ):
         return tracks, bg, edits
     rate = engine.sample_rate
+    # 用 `soundtrack_completion._gaps` 找可补的缺口，和线上判定保持一致。
     groups = _gaps(
         tracks,
         state.soundtrack_faint_turns,
@@ -84,6 +95,7 @@ def preview(engine, mix, tracks, bg, *, challenge=None):
 
 
 def main():
+    """在真实分解流程里挂上残留拷贝预览，跑完后把被改动的区间写进时间线元数据喵。"""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", type=Path)
     ap.add_argument("output", type=Path)
@@ -109,6 +121,7 @@ def main():
         challenge = CopyChallenges(args.challenge_sources, args.models_dir, probe)
 
     def hooked(engine, mix, candidates, residual):
+        """替换 service.repair_soundtrack：先正常修复，再过一遍实验性拷贝预览并累计改动记录喵。"""
         tracks, bg = repair_soundtrack(engine, mix, candidates, residual)
         out, left, edits = preview(engine, mix, tracks, bg, challenge=challenge)
         moves.extend(edits)

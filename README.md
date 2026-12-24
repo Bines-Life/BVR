@@ -1,6 +1,6 @@
 # BVR — Bines Voiceprint Recognition & Multitrack Decomposition
 
-BVR 是一个本地音频多轨分解与声纹识别模块。输入混合音频，输出与原音频严格对齐的多轨工程：原始母带、说话人轨、背景残差、音乐/伴奏、歌声以及动物/环境事件轨。声纹识别负责给说话人轨附加身份标签，不做语音转文字。
+BVR 是一个本地音频多轨分解与声纹识别模块。输入混合音频，输出与原音频严格对齐的多轨工程：原始母带、说话人轨、背景残差、音乐/伴奏、歌声以及动物/环境事件轨。声纹识别给说话人轨附加身份标签，ASR 可为每条人声轨生成与母带对齐的字幕。
 
 ## 输出结构
 
@@ -78,6 +78,30 @@ bvr decompose video.mp4 --out project/ --overwrite --json
 
 `bvr diarize meeting.wav --json` 只输出说话人日志和聚类诊断。轨道规则、路由与失败语义见 [docs/DECOMPOSITION.md](docs/DECOMPOSITION.md)。
 
+### 本地语音转写
+
+```bash
+bvr models download --asr-only
+bvr transcribe project/ --offline        # 生成 project/timeline.asr.json
+bvr transcribe interview.wav --json      # 输出带时间戳的 utterances
+```
+
+转写使用 SenseVoiceSmall INT8 和 sherpa-onnx CPU，默认自动识别语种，也可指定 `--language zh|en|yue|ja|ko`。单段音频由 Silero 检测发言区间。工程使用原有 `speech` 轨道和片段，仅在派生时间线里添加 `tracks[].utterances` 和 `metadata.asr`。每条字幕含轨道 ID、可选说话人 ID、语种、文本和母带毫秒区间。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。两个人同时说话时，各自的字幕可重叠。
+
+Bines 可以常驻一个 `Transcriber`。整段 PCM 可用 `asr.transcribe((samples, sample_rate))`；麦克风可按任意块长连续传入 16 kHz 单声道浮点或 int16 PCM。每路录音使用独立的流，停顿或达到单段时长时返回定稿字幕，结束时用 `flush()` 取回末句。
+
+```python
+from bvr.asr import Transcriber
+
+asr = Transcriber(auto_download=False)
+stream = asr.open_stream(track_id="mic", offset_ms=0)
+for chunk in microphone_chunks:
+    for caption in stream.accept(chunk):
+        handle_caption(caption.to_dict())
+for caption in stream.flush():
+    handle_caption(caption.to_dict())
+```
+
 ### 基准评测
 
 ```bash
@@ -96,7 +120,7 @@ bvr evaluate diarization --reference meeting.rttm --timeline project/timeline.js
 
 ```bash
 bvr models status
-bvr models download                 # 下载全部模型；--voiceprint-only 只下载声纹模型
+bvr models download                 # 下载默认模型集；--voiceprint-only 只下载声纹模型
 bvr models download --titanet       # 额外下载 NVIDIA TitaNet-Large
 bvr analyze input.wav               # 检查人声、环境音污染和质量
 bvr enroll alice a1.wav a2.wav a3.wav --name "Alice"
@@ -174,12 +198,15 @@ project = decomposer.decompose("input.wav", "project/")
 - [x] 声纹注册
 - [x] 盲声纹归属判断
 - [x] 音声分轨
+- [ ] 流式音声分轨
 - [ ] 相似声纹剥离优化
 - [ ] 重叠人声剥离优化
 - [ ] speech、vocal 分离优化
 - [ ] 分轨正确性优化
+- [x] asr
+- [x] 分轨asr
+- [ ] 流式asr
 - [ ] 外调接口
-- [ ] asr
 
 ## 文档
 

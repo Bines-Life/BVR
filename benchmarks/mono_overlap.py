@@ -1,4 +1,4 @@
-"""Unknown-count, single-channel dialogue: score each speaker including missing outputs."""
+"""未知人数的单声道对话测试：每个人的输出都要打分，漏掉的输出也要算进去喵。"""
 
 from __future__ import annotations
 
@@ -12,10 +12,13 @@ from stereo_sources import verify
 
 
 def scenes(src):
+    """把立体声场景混成单声道，再补上三人组场景，产出 (名字, 混音, 参考轨) 喵。"""
     for name, stereo, refs in cases(src):
+        # 两个特殊场景不适合单声道，直接跳过喵。
         if name in ("single-moving", "dual-mono"):
             continue
         yield name, stereo.mean(axis=1, dtype=np.float64).astype("float32"), refs
+    # 三组固定三人素材，按递减增益混音并截到 8 秒以内，多出来的尾部补零喵。
     for name, names in [
         ("three-libri", (L1, L2, L3)),
         ("three-heldout", (H1, H2, H3)),
@@ -26,11 +29,13 @@ def scenes(src):
             for n, level in zip(names, (0.055, 0.047, 0.042), strict=True)
         ]
         n = min(8 * RATE, max(map(len, refs)))
+        # 长度不足 n 的轨尾部补零，方便直接求和喵。
         refs = [np.pad(x[:n], (0, max(0, n - len(x)))) for x in refs]
         yield name, sum(refs), refs
 
 
 def holdout_scenes(src):
+    """留出场景：独立素材的重叠、错开三人、交替说话和带真实反射的单人录音喵。"""
     a, b, c = [
         voice(src, name, 0, gain)
         for name, gain in (
@@ -44,12 +49,14 @@ def holdout_scenes(src):
         ("fresh-staggered-three", (a, b, c), (0, 0.6, 1.2)),
         ("fresh-alternating", (a, b), (0, len(a) / RATE + 0.25)),
     ]:
+        # 每条轨往后延迟 times 里的秒数，再对齐到最长一条的长度喵。
         delayed = [
             np.pad(x, (round(t * RATE), 0)) for t, x in zip(times, parts, strict=True)
         ]
         n = max(map(len, delayed))
         refs = [np.pad(x, (0, n - len(x))) for x in delayed]
         yield name, sum(refs), refs
+    # 单人多抽头反射：0.04/0.11/0.23 秒三个延迟，增益分别为 0.32/-0.16/0.21 喵。
     room = np.pad(c, (0, round(0.23 * RATE)))
     for t, g in [(0.04, 0.32), (0.11, -0.16), (0.23, 0.21)]:
         i = round(t * RATE)
@@ -58,6 +65,7 @@ def holdout_scenes(src):
 
 
 def main():
+    """校验素材后按是否留出选择场景集合并跑打分喵。"""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("sources", type=Path)
     p.add_argument("output", type=Path)

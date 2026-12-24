@@ -1,4 +1,4 @@
-"""Optional SepFormer-Libri3Mix blind separation adapter."""
+"""可选的 SepFormer-Libri3Mix 盲源分离适配器喵。"""
 
 from __future__ import annotations
 
@@ -13,12 +13,10 @@ from ..errors import ModelError
 
 
 class SepFormerSeparator:
-    """Optional SpeechBrain SepFormer-Libri3Mix blind separator.
+    """可选的 SpeechBrain SepFormer-Libri3Mix 盲分离器喵。
 
-    The pretrained model consumes 8 kHz mono audio and returns a fixed three
-    speaker streams. Outputs are converted back to BVR's 16 kHz analysis rate
-    and aligned exactly to the input length. Torch/SpeechBrain are imported
-    lazily so the core package keeps its lightweight ONNX-only installation.
+    预训练模型吃 8 kHz 单声道音频，固定吐出三路说话人。输出会转回 BVR 的 16 kHz 分析采样率，
+    并精确对齐到输入长度。Torch/SpeechBrain 延迟导入，核心包才能保持只依赖 ONNX 的轻量安装。
     """
 
     sample_rate = 16000
@@ -26,6 +24,7 @@ class SepFormerSeparator:
     num_sources = 3
 
     def __init__(self, model_dir: Path | str):
+        """校验模型文件齐全后加载 SpeechBrain 模型，固定在 CPU 上跑。"""
         import torch
         from speechbrain.inference.separation import SepformerSeparation
 
@@ -50,9 +49,11 @@ class SepFormerSeparator:
         self._lock = threading.RLock()
 
     def separate(self, samples: np.ndarray) -> tuple[np.ndarray, ...]:
+        """对 16 kHz 单声道波形做三路盲分离，返回三个与输入等长且同采样率的数组。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
         if len(audio) == 0:
             return tuple(np.zeros(0, dtype=np.float32) for _ in range(self.num_sources))
+        # 16 kHz 降到 8 kHz 送模型，用 gcd 约分得到最简重采样比。
         downsampled = resample_poly(
             audio,
             self.model_sample_rate // gcd(self.model_sample_rate, self.sample_rate),
@@ -65,11 +66,13 @@ class SepFormerSeparator:
             raise ModelError(f"SepFormer 输出形状异常：{output.shape}")
         separated: list[np.ndarray] = []
         for source in range(self.num_sources):
+            # 每一路单独升回 16 kHz。
             upsampled = resample_poly(
                 output[:, source],
                 self.sample_rate // gcd(self.model_sample_rate, self.sample_rate),
                 self.model_sample_rate // gcd(self.model_sample_rate, self.sample_rate),
             ).astype(np.float32)
+            # 重采样后长度可能差几个点，短了补零、长了裁掉，反正要和输入对齐。
             if len(upsampled) < len(audio):
                 upsampled = np.pad(upsampled, (0, len(audio) - len(upsampled)))
             separated.append(

@@ -1,4 +1,4 @@
-"""Spleeter two-stem music separation adapter."""
+"""Spleeter 两轨音乐分离适配器喵，拆人声和伴奏。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ def _suppress_boundary_outliers(
     neighbor: np.ndarray,
     outlier_pad: int,
 ) -> None:
+    """原地把 `region` 里远超邻近信号水平的异常尖峰清零，连带其左右 `outlier_pad` 个点一起抹掉。
+
+    阈值取邻域 95 分位幅度的 8 倍，且不低于 1.0，避免安静段落被误伤喵。
+    """
     if len(region) == 0 or len(neighbor) == 0:
         return
     neighbor_scale = float(np.percentile(np.abs(neighbor), 95.0))
@@ -26,6 +30,7 @@ def _suppress_boundary_outliers(
         return
     mask = np.zeros(len(region), dtype=bool)
     for index in outliers:
+        # 只清尖峰附近一小段，正常贴近边界的语音要保留。
         mask[
             max(0, int(index) - outlier_pad) : min(
                 len(region),
@@ -36,14 +41,15 @@ def _suppress_boundary_outliers(
 
 
 class SpleeterSeparator:
-    """Spleeter 2-stem ONNX separation: vocals and accompaniment.
+    """Spleeter 两轨 ONNX 分离，输出人声与伴奏喵。
 
-    The ONNX Spleeter graph can emit a large impulse near both ends of each
-    output stem. Short guards locate those graph-boundary artifacts and clear
-    only their immediate neighborhood while retaining the requested audio.
+    ONNX Spleeter 图会在每条输出 stem 的两端冒出很大的脉冲。这里用短保护区定位这些
+    图边界伪影，只清掉它们紧邻的范围，真正需要的音频还是留着。
     """
 
+    # 两端保护区长度 32 ms，图边界脉冲就落在这段里。
     _BOUNDARY_TRANSIENT_SECONDS = 0.032
+    # 每个异常点向两侧各扩 1 ms 一起清零。
     _BOUNDARY_OUTLIER_PAD_SECONDS = 0.001
 
     def __init__(
@@ -54,6 +60,7 @@ class SpleeterSeparator:
         num_threads: int = 2,
         provider: str = "cpu",
     ):
+        """校验两个模型文件存在后构建 sherpa-onnx 的 Spleeter 离线源分离器。"""
         vocals_model = Path(vocals_model)
         accompaniment_model = Path(accompaniment_model)
         if not vocals_model.is_file() or not accompaniment_model.is_file():
@@ -76,15 +83,18 @@ class SpleeterSeparator:
     def separate(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> tuple[np.ndarray, np.ndarray]:
+        """分离单声道波形，返回 `(人声, 伴奏)`，两者都与输入等长同采样率；空输入直接复制两份空数组。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if len(audio) == 0:
             return audio.copy(), audio.copy()
+        # 模型只接受立体声，把单声道复制成两路送进去。
         stereo = np.ascontiguousarray(np.stack([audio, audio]))
         output = self._separator.process(samples=stereo, sample_rate=int(sample_rate))
         if len(output.stems) != 2:
             raise ModelError(f"Spleeter 应返回 2 条 stem，实际返回 {len(output.stems)}")
         result = []
         for stem in output.stems:
+            # 两声道取均值并回单声道，保证输出形状和输入一致。
             mono = np.mean(np.asarray(stem.data, dtype=np.float32), axis=0)
             if output.sample_rate != sample_rate:
                 divisor = gcd(int(output.sample_rate), int(sample_rate))
@@ -96,19 +106,20 @@ class SpleeterSeparator:
             if len(mono) < len(audio):
                 mono = np.pad(mono, (0, len(audio) - len(mono)))
             mono = mono[: len(audio)].copy()
-            # These graph boundary impulses stand far above the adjacent
-            # signal. Remove only detected outlier neighborhoods, so speech
-            # that legitimately starts or ends near a file boundary is retained.
+            # 这些图边界脉冲远高于相邻信号。只清检测出的异常点邻域，
+            # 贴着文件边界正常起止的语音就能保住喵。
             guard_samples = min(
                 len(mono),
                 round(self._BOUNDARY_TRANSIENT_SECONDS * int(sample_rate)),
             )
+            # 太短的音频两端保护区会重叠，这种情况干脆不做处理。
             if guard_samples > 0 and len(mono) > guard_samples * 2:
                 outlier_pad = max(
                     1,
                     round(self._BOUNDARY_OUTLIER_PAD_SECONDS * int(sample_rate)),
                 )
 
+                # 邻域取保护区之后最多 16 倍保护区长度的片段，用它的幅度水平来判断异常。
                 _suppress_boundary_outliers(
                     mono[:guard_samples],
                     mono[guard_samples : min(len(mono), guard_samples * 16)],

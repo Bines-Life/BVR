@@ -1,4 +1,4 @@
-"""Render a portable, audio-backed comparison of paired turn-taking sessions."""
+"""生成可以在浏览器里直接试听的对照报告，普通声纹组和相似声纹组并排看喵。"""
 
 import argparse
 import html
@@ -10,6 +10,7 @@ CONDITION = {"ordinary": "普通声纹对照", "similar": "相似声纹"}
 
 
 def panel(case, record):
+    """渲染一个条件的试听面板：音轨下拉框、话轮表和声纹匹配依据喵。"""
     esc = html.escape
     assign = record["assignment"]
     title = CONDITION[case["condition"]]
@@ -27,6 +28,7 @@ def panel(case, record):
     seen = set()
     for i, t in enumerate(assign["turns"], 1):
         owner = t["owner"]
+        # correct 为真亮绿色，否则标红；同一个人再次发言时在角色字母后加“再发言”喵。
         style = "ok" if t["correct"] else "miss"
         state = (
             "无主轨"
@@ -46,6 +48,7 @@ def panel(case, record):
         rows.append(
             f'<tr><td><button class="turn" data-start="{start}" data-end="{end}" aria-label="播放第 {i} 轮">▶ {start:.1f}s</button></td><th>{label}</th><td>{sentence}</td><td class="{style}">{state}</td></tr>'
         )
+    # 把每对说话人的校准百分位与实测余弦拼成小表，两列顺序固定为 CAM++ / WeSpeaker 喵。
     fingerprints = []
     for p in case["pairs"]:
         rank = p["selection_percentile"]
@@ -64,6 +67,7 @@ def panel(case, record):
 
 
 def render(root):
+    """读取清单和分数，每个 family 生成四张面板对应的两张对照卡（普通组与相似组）喵。"""
     manifest = json.loads((root / "manifest.json").read_text())
     base = json.loads((root / "scores.json").read_text())
     records = {c["id"]: c for c in base["cases"]}
@@ -84,11 +88,13 @@ def render(root):
             + "</div></article>"
         )
     summary = []
+    # 汇总表只对比两种条件：ordinary 与 similar 喵。
     for key, title in CONDITION.items():
         g = base["groups"]["condition"][key]
         summary.append(
             f"<tr><th>{title}</th><td>{g['count_correct']}/{g['clips']}</td><td>{g['correct_turns']}/{g['turns']}</td><td>{g['both_turns_correct']}/{g['speakers']}</td><td>{g['output_pi_wer']:.1%}</td></tr>"
         )
+    # 页面里的脚本负责切换对照卡，并让点击话轮按钮时只播放对应时间段喵。
     page = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BVR · 多人轮流发言</title>
 <style>*{box-sizing:border-box}body{margin:0;background:#f4f6f4;color:#182e29;font:16px/1.55 Inter,"PingFang SC",sans-serif}main{max-width:1280px;padding:28px clamp(16px,3vw,46px) 64px;margin:auto}h1{font-size:clamp(28px,4vw,44px);margin:0 0 8px}h2{font-size:23px;margin:26px 0 4px}h3{font-size:20px;margin:0}p{margin:5px 0 12px}table{width:100%;border-collapse:collapse;text-align:left}th,td{border-bottom:1px solid #d5dfd9;padding:7px 8px;vertical-align:top}.overview{max-width:930px;overflow:auto}.overview table{background:white}.chooser{display:block;margin:20px 0 4px}select,button{font:inherit}select{padding:5px 8px;max-width:100%}.sequence{color:#40564b;letter-spacing:.04em}.panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.panel{background:white;padding:17px;border:1px solid #d1dbd5;border-radius:10px}.metrics{color:#455e52;margin:3px 0 12px}audio{display:block;width:100%;margin:8px 0 10px}.turns{font-size:14px}.turns th,.turns td{padding:8px 4px}.turns td:first-child,.turns td:last-child,.turns th{white-space:nowrap}.turn{border:0;border-radius:5px;background:#e5f1eb;color:#174b35;padding:4px 5px;cursor:pointer;font-size:13px}.ok{color:#17573b}.miss{color:#933c27}details{margin-top:14px;font-size:14px}summary{cursor:pointer}details p{margin:8px 0}small{color:#526359}[hidden]{display:none}@media(max-width:850px){.panels{grid-template-columns:1fr}.overview th,.overview td{font-size:14px}.panel{padding:13px}}</style><main>
 <h1>多人轮流发言</h1><p>20 段真人朗读拼接成 10 组对照。每人发言两次，组内两段的发言顺序和起点相同。</p>

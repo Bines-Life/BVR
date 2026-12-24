@@ -1,4 +1,7 @@
-"""Reference-free rendering with the fixed two- and three-source WSJ0-Mix models."""
+"""用固定的两路/三路 WSJ0-Mix 模型做无参考渲染，顺便产出评测基线工程喵。
+
+模型权重按固定 revision 下载并逐个校验 SHA-256，杂鱼主人别想着换别的版本鱼目混珠。
+"""
 
 import hashlib
 import json
@@ -14,6 +17,7 @@ from ..errors import ModelChecksumError, ModelUnavailableError
 from ..separation.sepformer import SepFormerSeparator
 from ..timeline import RenderMode, TimelineClip, TimelineProject, Track, TrackKind
 
+# 模型路数 → (Hugging Face 固定 revision, 各资产文件的 SHA-256 校验值)
 _MODELS = {
     2: (
         "3a2826343a10e2d2e8a75f79aeab5ff3a2473531",
@@ -37,16 +41,24 @@ _MODELS = {
 
 
 class _TwoSourceSeparator(SepFormerSeparator):
+    """两路输出的 SepFormer，只需把 `num_sources` 固定成 2 喵。"""
+
     num_sources = 2
 
 
 def _separator(sources: int, checkpoint: Path | None) -> SepFormerSeparator:
+    """按 `sources` 取对应模型并做完整性校验，返回可用的分离器实例喵。
+
+    `checkpoint` 为 None 时从 Hugging Face 下载固定 revision；校验失败抛 `ModelChecksumError`，
+    没装 `speechbrain` 时抛 `ModelUnavailableError`。
+    """
     revision, digests = _MODELS[sources]
     if find_spec("speechbrain") is None:
         raise ModelUnavailableError("WSJ0-Mix 需要安装 bvr[sepformer]")
     if checkpoint is None:
         from huggingface_hub import snapshot_download
 
+        # 只拉校验清单里列出的文件，顺便把 revision 钉死
         checkpoint = Path(
             snapshot_download(
                 f"speechbrain/sepformer-wsj0{sources}mix",
@@ -54,6 +66,7 @@ def _separator(sources: int, checkpoint: Path | None) -> SepFormerSeparator:
                 allow_patterns=list(digests),
             )
         )
+    # 逐个文件核对 SHA-256，内容对不上就拒绝加载
     for name, expected in digests.items():
         with (checkpoint / name).open("rb") as asset:
             if hashlib.file_digest(asset, "sha256").hexdigest() != expected:
@@ -64,8 +77,14 @@ def _separator(sources: int, checkpoint: Path | None) -> SepFormerSeparator:
 def export_wsj0mix(
     source: Path, output: Path, *, sources: int, checkpoint: Path | None = None
 ) -> TimelineProject:
+    """用 WSJ0-Mix 模型把 `source` 拆成 2/3 路，写成 BVR 工程目录到 `output` 并返回 timeline 喵。
+
+    `output` 必须是空目录或不存在；母带轨保持原始混合，其余为 `speech.speaker_xx` 分离轨。
+    写入先落临时目录再整体 rename，避免留下半成品工程。
+    """
     if sources not in _MODELS:
         raise ValueError("WSJ0-Mix 需要指定 2 或 3 路输出")
+    # 目标已存在且非空（或不是目录）就不覆盖，别乱动别人的东西
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"请选择空的工程目录：{output}")
     model_name = f"sepformer-wsj0{sources}mix"
@@ -73,23 +92,28 @@ def export_wsj0mix(
     mix = load_audio(source, target_rate=rate).samples
     separator = _separator(sources, checkpoint)
     channels = np.stack(separator.separate(mix))
-    # Fit model gains and polarity against the mixture alone.
+    # 只用混合信号自身拟合模型输出的增益和极性，不依赖任何干净参考
     gains = np.linalg.lstsq(channels.T.astype(np.float64), mix, rcond=1e-5)[0]
     channels *= gains[:, None]
+    # 整体缩放到不超过 0.99，给写入留出峰值余量
     channels *= min(1.0, 0.99 / max(1e-12, float(np.max(np.abs(channels)))))
     duration = round(1000 * len(mix) / rate)
     output.parent.mkdir(parents=True, exist_ok=True)
+    # 先在 output 同级的临时目录里写完整工程，最后再 rename 到目标位置
     with TemporaryDirectory(dir=output.parent) as staging:
         project = Path(staging) / "project"
         project.mkdir()
         tracks = []
+        # index 0 是原始混合母带，后面依次是各路分离结果
         for index, samples in enumerate((mix, *channels)):
             master = index == 0
             key = "master" if master else f"speech.speaker_{index:02}"
             path = key + ".wav"
+            # 母带用 24-bit PCM，分离轨用浮点，省得量化损失又被算进评测
             sf.write(
                 project / path, samples, rate, subtype="PCM_24" if master else "FLOAT"
             )
+            # 母带记作 ORIGINAL_MASTER 且不挂模型；分离轨记作 SEPARATED_STEM 并登记来源模型
             tracks.append(
                 Track(
                     track_id=key,
@@ -114,13 +138,14 @@ def export_wsj0mix(
             models=(model_name,),
             metadata={
                 "model_revision": _MODELS[sources][0],
+                # 打个标记，方便下游认出这是无参考的评测基线工程
                 "evaluation_baseline": True,
             },
         )
         (project / "timeline.json").write_text(
             json.dumps(timeline.to_dict(), indent=2) + "\n", encoding="utf-8"
         )
-        # Windows cannot rename a directory onto an existing empty directory.
+        # Windows 上无法把目录 rename 到一个已存在的空目录，所以先删空目录
         if output.is_dir():
             output.rmdir()
         project.rename(output)

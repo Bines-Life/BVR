@@ -1,7 +1,6 @@
-"""Compare the unknown-count decomposer on a stereo mix and its exact downmix.
+"""在立体声混音和它的精确下混上对比未知人数分解器喵。
 
-Use public source clips from the stereo evaluation setup. Never feed
-reference stems or pan coefficients to the decomposer.
+用的都是公开的立体声评测素材；绝对不能把参考轨或者声像系数喂给分解器喵。
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ E1, E2, E3 = "6930-75918-0000.flac", "4446-2275-0005.flac", "8555-284447-0001.fl
 H1, H2, H3 = "2094-142345-0042.flac", "1089-134686-0017.flac", "237-134493-0012.flac"
 Z1, Z2, Z3 = "fangjun-sr-1.wav", "leijun-sr-1.wav", "liudehua-sr-1.wav"
 MUSIC = "147793__setuniman__sweet-waltz-0i-22mi.ogg"
-# Name, two source files, source offsets, delay of B, left/right positions.
+# 每行依次是：名字、两个源文件、两个源的起始偏移、B 的延迟秒数、左右声像系数喵。
 CASES = [
     ("full", L2, L3, 0, 1, 0, 0.55, -0.55),
     ("partial", L1, L2, 0, 0, 3, 0.65, -0.65),
@@ -40,6 +39,7 @@ CASES = [
 
 
 def voice(root: Path, name: str, offset: float, level: float):
+    """从素材里截取 [offset, offset+10) 秒并做 RMS 归一化，得到固定响度的单条源喵。"""
     samples = (
         load_audio(root / name, target_rate=RATE)
         .samples[round(offset * RATE) : round((offset + 10) * RATE)]
@@ -49,13 +49,16 @@ def voice(root: Path, name: str, offset: float, level: float):
 
 
 def pan(a, b, pa, pb):
+    """按声像系数 (pa, pb) 把两条源摆成左右声道；系数为 0 就是居中喵。"""
     return np.column_stack(((1 + pa) * a + (1 + pb) * b, (1 - pa) * a + (1 - pb) * b))
 
 
 def cases(root: Path):
+    """生成各声像组合、单人移动、回声、同人叠录和带音乐等场景，产出 (名字, 立体声, 参考轨) 喵。"""
     for name, one, two, lo, hi, delay, pa, pb in CASES:
         a, b = voice(root, one, lo, 0.065), voice(root, two, hi, 0.05)
         start = round(RATE * delay)
+        # 第二条源延迟 start 个采样，两条对齐到同一长度后按声像叠加喵。
         n = max(len(a), len(b) + start)
         a = np.pad(a, (0, n - len(a)))
         b = np.pad(b, (start, n - len(b) - start))
@@ -68,7 +71,7 @@ def cases(root: Path):
     yield "single-moving", pan(a, zero, np.where(t % 2 < 1, 0.8, -0.6), 0), [a]
     echo = np.pad(0.40 * a, (round(0.18 * RATE), 0))[:n]
     yield "single-echo", pan(a, echo, 0.7, -0.65), [a + echo]
-    # Two distinct passages spoken by the same individual, with no repeated waveform.
+    # 同一个人的两段不同话叠录，波形不重复，不应该被拆成两个人喵。
     n = 5 * RATE
     a = a[:n]
     other = voice(root, L1, 6, 0.05)[:n]
@@ -81,14 +84,14 @@ def cases(root: Path):
 
 
 def run(engine, mix, folder, refs):
+    """跑一次分解并按 SI-SDR 评分；没有参考轨的清唱对照只记“多出了几条说话人轨”喵。"""
     proj = engine.decompose((mix, RATE), folder)
     speech = [t for t in proj.tracks if t.kind is TrackKind.SPEECH]
     est = [load_audio(folder / t.file).samples for t in speech]
     mid = (
         mix if mix.ndim == 1 else mix.mean(axis=1, dtype=np.float64).astype(np.float32)
     )
-    # A cappella controls have human vocals but no spoken reference. Record
-    # false speaker tracks directly rather than inventing a silent speaker.
+    # 清唱对照有人声但没有口语参考轨；直接记录误报的说话人轨数，别硬编一个静音参考喵。
     if not refs:
         return {
             "count": len(speech),
@@ -100,8 +103,7 @@ def run(engine, mix, folder, refs):
     score, _, _, _, _, order = permutation_metrics(
         mid, est, refs, compute_audio_metrics=False
     )
-    # Report missing speakers explicitly instead of treating a placeholder score
-    # as the SDR of a speaker that has an output.
+    # 缺输出就明确写 None，不能把占位分数当成那条说话人的 SDR 喵。
     per_voice = [
         round(si_sdr(est[i], ref), 3) if i < len(est) else None
         for i, ref in zip(order, refs, strict=True)
@@ -116,6 +118,7 @@ def run(engine, mix, folder, refs):
 
 
 def main():
+    """逐个立体声用例跑“下混”和“立体声”两遍分解，对比两者指标并写 report.json 喵。"""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("sources", type=Path)
     p.add_argument("output", type=Path)
@@ -139,6 +142,7 @@ def main():
         sf.write(folder / "mix.wav", stereo, RATE, subtype="FLOAT")
         for i, ref in enumerate(refs):
             sf.write(folder / f"reference_{i + 1}.wav", ref, RATE, subtype="FLOAT")
+        # 同一份参考轨和立体声混音一起写好，下混基线用精确平均得到喵。
         baseline = run(
             engine,
             stereo.mean(axis=1, dtype=np.float64).astype(np.float32),

@@ -1,4 +1,4 @@
-"""Run BVR with unknown speaker count. Only mix.wav is opened from each case."""
+"""用未知说话人数跑 BVR，每个用例只把 mix.wav 喂进去喵，杂鱼主人可不许偷看参考轨。"""
 
 import argparse
 import hashlib
@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 
 def setup(models, threads):
+    """工作进程初始化：建一个不联网下载模型的 Decomposer 并限制 torch 线程数喵。"""
     import torch
 
     from bvr import Decomposer, DecompositionConfig
@@ -23,15 +24,18 @@ def setup(models, threads):
 
 
 def separate(job):
+    """处理一个用例：已有同配置结果就复用缓存，否则在临时目录里运行完后原子改名到目标目录喵。"""
     source, out, settings = job
     stamp = {**settings, "mix_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
     if out.exists():
+        # 已有输出但配置或输入哈希变了，说明不是同一次实验，直接报错让用户换目录。
         if json.loads((out / "run.json").read_text())["inputs"] != stamp:
             raise ValueError(
                 f"Run configuration changed for {out}. Choose a fresh output directory."
             )
         return out.name, "cached"
     started = time.monotonic()
+    # 先写到同级临时目录，结束后整个 rename，避免中途失败留下半成品工程。
     with TemporaryDirectory(dir=out.parent, prefix="pending-") as tmp:
         stage = Path(tmp) / "project"
         result = engine.decompose(source, stage)
@@ -53,6 +57,7 @@ if __name__ == "__main__":
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args()
     repo = Path(bvr.__file__).resolve().parents[2]
+    # 把当前 git 提交号写进配置指纹，换代码后旧缓存自然失效喵。
     revision = subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
     ).strip()
@@ -72,5 +77,6 @@ if __name__ == "__main__":
     with ProcessPoolExecutor(
         args.workers, initializer=setup, initargs=(args.models, args.threads)
     ) as pool:
+        # chunksize=1 让长音频用例尽早派出去，别都挤在一个 worker 上喵。
         for name, summary in pool.map(separate, jobs, chunksize=1):
             print(name, summary, flush=True)

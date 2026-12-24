@@ -1,4 +1,4 @@
-"""Optional three-voice regression against the original two-stem project."""
+"""可选的三声部回归：拿原来的双干声工程当对照基线喵。"""
 
 import json
 import os
@@ -16,6 +16,7 @@ from bvr.speaker_clustering import cluster_speaker_embeddings
 
 @pytest.mark.integration
 def test_two_voices_in_the_old_second_track_get_separate_outputs(tmp_path):
+    """旧双轨里被合并的第二轨含两个声音，现在要拆成两条独立输出，第一轨保持原样。"""
     source = os.environ.get("BVR_MERGED_DIALOGUE_AUDIO")
     baseline = os.environ.get("BVR_MERGED_DIALOGUE_BASELINE")
     if os.environ.get("BVR_RUN_INTEGRATION") != "1" or not source or not baseline:
@@ -28,6 +29,7 @@ def test_two_voices_in_the_old_second_track_get_separate_outputs(tmp_path):
     project = engine.decompose(source, output)
     speech = [t for t in project.tracks if t.kind is TrackKind.SPEECH]
     assert project.metadata["speaker_count_estimated"]
+    # 旧基线两轨，新结果三轨：原来合并的那轨被拆成两份。
     assert len(speech) == 3
 
     original = Path(baseline)
@@ -41,14 +43,14 @@ def test_two_voices_in_the_old_second_track_get_separate_outputs(tmp_path):
     assert len(old) == 2
     first, mixed = [load_audio(original / t["file"]).samples for t in old]
     preserved, *children = [load_audio(output / t.file).samples for t in speech]
+    # 旧的第一轨要原封不动保留；两个子轨相加要能还原旧的第二轨，误差都小于 1%。
     assert np.linalg.norm(preserved - first) / np.linalg.norm(first) < 0.01
     assert (
         np.linalg.norm(children[0] + children[1] - mixed) / np.linalg.norm(mixed) < 0.01
     )
 
-    # The listener identified two voices on the old second track but supplied
-    # no timed labels. Use a different model and window size on the baseline
-    # only; compare its partition to which actual output carries the signal.
+    # 听审确认旧第二轨里有两个声音，但没给带时间戳的标注。
+    # 所以只在基线上换另一个模型和窗长重新聚类，再看它的划分是否和实际输出承载的信号一致。
     model_path, model_id, _ = engine.models.speaker_model("campplus")
     validator = CamPlusEmbedder(
         model_path,
@@ -60,6 +62,7 @@ def test_two_voices_in_the_old_second_track_get_separate_outputs(tmp_path):
     for clip in old[1]["clips"]:
         start = round(clip["start_ms"] * rate / 1000)
         end = round(clip["end_ms"] * rate / 1000)
+        # 按 1.6 秒左右切窗，短于 0.72 秒的尾窗直接丢掉，太短的 embedding 不可靠。
         count = max(1, round((end - start) / (rate * 1.6)))
         for lo, hi in pairwise(np.linspace(start, end, count + 1).round().astype(int)):
             if hi - lo < 0.72 * rate:
@@ -73,7 +76,7 @@ def test_two_voices_in_the_old_second_track_get_separate_outputs(tmp_path):
         cluster_speaker_embeddings(vectors, weights=weights, num_speakers=2).labels
     )
     energy = np.asarray(energy)
-    # Require both voices to be retained, independent of exported track order.
+    # 两个声音都得留住，且与导出轨的先后顺序无关：两种映射取较好的那种。
     best = max(
         min(
             energy[labels == g, mapping[g]].sum() / energy[labels == g].sum()

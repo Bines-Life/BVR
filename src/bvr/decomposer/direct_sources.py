@@ -1,4 +1,4 @@
-"""Reuse a single set of shifted separator runs for the independent speech checks."""
+"""复用同一组带偏移的分离结果，给独立语音检查用喵。"""
 
 from __future__ import annotations
 
@@ -25,10 +25,13 @@ def direct_sources(
     *,
     allow_fragments: bool = False,
 ):
+    """按音频长度选路线拿到直接分离结果，返回候选列表与 separation views 元组喵。"""
     views = None
+    # 8 秒以内直接整段分离；超长音频交给分窗独立对话流程
     if len(x) <= _WINDOWED_SEPARATION_WINDOW_SECONDS * engine.sample_rate:
         views = separation_views(engine, x)
         stems = independent_window(engine, x, views=views, check_activity=False)
+        # 两路不够时，尝试用已有引导者扩成三路
         if stems is None or len(stems) < 3:
             triple = anchored_three(engine, x, guides, views)
             if triple:
@@ -37,8 +40,7 @@ def direct_sources(
         stems = independent_dialogue(
             engine, x, minimum=minimum, allow_pair=allow_fragments
         )
-    # Keep seeking the original count first. Only a separate ownership check
-    # may later accept a smaller, independently verified set of stems.
+    # 优先追求原定人数；只有单独的归属检查才可能接受更少但独立核验过的 stem
     if stems is None or len(stems) < minimum:
         prompted = prompted_dialogue(engine, x, guides, views=views)
         if (
@@ -61,14 +63,13 @@ def direct_sources(
 
 
 def source_proposals(engine, x, guides, minimum, *, allow_fragments=False):
-    """Keep the ordinary proposal if a later renderer vetoes the extra speaker."""
+    """逐个产出候选提案；后面的渲染器否决了额外说话人时，普通提案仍会保留喵。"""
     previous, views = direct_sources(
         engine, x, guides, minimum, allow_fragments=allow_fragments
     )
     full = len(previous or []) >= 3
     if full:
-        # Do not redo an already usable three-way result. A caller rejecting
-        # it (for example, for losing an old phrase) can request another one.
+        # 已经可用的三路结果不重做；调用方不要它时（比如丢了老句子）可以再要一份
         yield previous, views
     if len(guides) <= 2:
         initial = None if full else previous
@@ -79,5 +80,6 @@ def source_proposals(engine, x, guides, minimum, *, allow_fragments=False):
         )
         if checked:
             yield checked, views
+    # 三路不成立时最后再兜底给出普通提案
     if not full:
         yield previous, views

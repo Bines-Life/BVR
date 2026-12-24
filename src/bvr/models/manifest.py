@@ -1,4 +1,8 @@
-"""Pinned model manifest, checksums, and installed model paths."""
+"""锁定版本的模型清单、校验和与本地安装路径喵。
+
+所有外部权重的 URL、SHA-256、大小和 license 都集中写在这，下载前必须逐项对上；
+本喵可不允许随便换个来源文件就混进来。
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,8 @@ from ..errors import ModelUnavailableError
 
 @dataclass(frozen=True)
 class ModelAsset:
+    """单个不可变模型文件的描述：键名、落盘相对路径、来源与校验信息喵。"""
+
     key: str
     filename: str
     url: str
@@ -20,6 +26,8 @@ class ModelAsset:
 
 @dataclass(frozen=True)
 class ArchiveAsset:
+    """打包分发的模型压缩包描述，`members` 记录压缩包内成员名到落盘 `ModelAsset` 的映射喵。"""
+
     key: str
     filename: str
     url: str
@@ -29,6 +37,7 @@ class ArchiveAsset:
     members: tuple[tuple[str, ModelAsset], ...]
 
 
+# 说话人 embedding 模型均来自 sherpa-onnx 的 speaker-recongition-models 发布页，按需启用。
 CAMPPUS_MODEL = ModelAsset(
     key="campplus",
     filename="campplus_zh-cn_16k.onnx",
@@ -80,6 +89,7 @@ TITANET_LARGE_MODEL = ModelAsset(
     license="CC-BY-4.0",
 )
 
+# 对外暴露的说话人模型标识；最后一个 `eres2net_wespeaker` 是融合方案，不是单个文件。
 SPEAKER_MODEL_IDS = {
     "campplus": "3dspeaker-campplus-zh-cn-16k-common-v1",
     "eres2net_base": "3dspeaker-eres2net-base-200k-zh-cn-16k-v1",
@@ -90,11 +100,16 @@ SPEAKER_MODEL_IDS = {
 
 
 def speaker_model_components(name: str) -> tuple[str, ...]:
+    """把说话人模型名解析成实际需要的权重键元组喵。
+
+    融合模型 `eres2net_wespeaker` 需要同时加载两个子模型，其它名字原样返回单元素元组。
+    """
     if name == "eres2net_wespeaker":
         return ("eres2net_base", "wespeaker_en_r34_lm")
     return (name,)
 
 
+# 以下为 VAD、降噪、音效标签、说话人分段、目标提取、分离、ASR 等辅助模型清单。
 SILERO_VAD_MODEL = ModelAsset(
     key="silero_vad",
     filename="silero_vad.onnx",
@@ -116,6 +131,7 @@ GTCRN_MODEL = ModelAsset(
     license="MIT",
 )
 
+# 音效标签模型以 tar.bz2 分发；`AUDIO_TAGGER_LABELS` 复用同一 URL，只是记录解包后的 CSV。
 _AUDIO_TAGGER_PREFIX = "sherpa-onnx-zipformer-small-audio-tagging-2024-04-15"
 AUDIO_TAGGER_MODEL = ModelAsset(
     key="audio_tagger_model",
@@ -150,6 +166,7 @@ AUDIO_TAGGER_ARCHIVE = ArchiveAsset(
     ),
 )
 
+# 说话人分段（pyannote）压缩包；`_VOXLOCK_PREFIX` 下是目标说话人提取的一对模型。
 _PYANNOTE_PREFIX = "sherpa-onnx-pyannote-segmentation-3-0"
 PYANNOTE_SEGMENTATION_MODEL = ModelAsset(
     key="pyannote_segmentation",
@@ -207,6 +224,7 @@ VOXLOCK_ARCHIVE = ArchiveAsset(
     ),
 )
 
+# SepFormer 三模型盲分离的四个权重，统一从 Hugging Face 的 sepformer-libri3mix 仓库拉取。
 _SEPFORMER_BASE_URL = (
     "https://huggingface.co/speechbrain/sepformer-libri3mix/resolve/main"
 )
@@ -243,6 +261,7 @@ SEPFORMER_MASKNET = ModelAsset(
     license="Apache-2.0",
 )
 
+# ConvTasNet 宽带分离权重，URL 里的 revision 是写死的提交哈希，别手滑改掉啦。
 CONVTASNET_LIBRI2MIX = ModelAsset(
     key="convtasnet_libri2mix_16k",
     filename="convtasnet_libri2mix_16k/pytorch_model.bin",
@@ -267,6 +286,7 @@ CONVTASNET_LIBRI3MIX = ModelAsset(
     license="CC-BY-SA-4.0",
 )
 
+# Spleeter 两轨（vocals + accompaniment）音乐分离，同样用压缩包分发。
 _SPLEETER_PREFIX = "sherpa-onnx-spleeter-2stems-int8"
 SPLEETER_VOCALS_MODEL = ModelAsset(
     key="spleeter_vocals",
@@ -301,6 +321,7 @@ SPLEETER_ARCHIVE = ArchiveAsset(
     ),
 )
 
+# 电影感处理用的 Bandit v2 模型，以及 SenseVoice ASR 的模型与词表。
 CINEMATIC_MODEL = ModelAsset(
     key="bandit-v2-multilingual",
     filename="bandit_v2/bandit-v2-fp16.bin",
@@ -310,7 +331,33 @@ CINEMATIC_MODEL = ModelAsset(
     license="CC-BY-SA-4.0",
 )
 
+SENSE_VOICE_REVISION = "2365baeacb507f821a0c8120fcee3d484dba7a07"
+_SENSE_VOICE_URL = (
+    "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+    f"/resolve/{SENSE_VOICE_REVISION}"
+)
+SENSE_VOICE_MODEL = ModelAsset(
+    key="sense_voice_small_int8",
+    filename="sensevoice/model.int8.onnx",
+    url=f"{_SENSE_VOICE_URL}/model.int8.onnx",
+    sha256="c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    size=239_233_841,
+    license="FunASR Model License",
+)
+SENSE_VOICE_TOKENS = ModelAsset(
+    key="sense_voice_tokens",
+    filename="sensevoice/tokens.txt",
+    url=f"{_SENSE_VOICE_URL}/tokens.txt",
+    sha256="f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+    size=315_894,
+    license="FunASR Model License",
+)
+# 单独的 ASR 资产集合（不做降噪/分离时也能只下载这几个）；`MODEL_ASSETS` 是全量状态清单。
+ASR_ASSETS = (SENSE_VOICE_MODEL, SENSE_VOICE_TOKENS, SILERO_VAD_MODEL)
+
 MODEL_ASSETS = (
+    SENSE_VOICE_MODEL,
+    SENSE_VOICE_TOKENS,
     CINEMATIC_MODEL,
     CAMPPUS_MODEL,
     ERES2NET_BASE_MODEL,
@@ -336,6 +383,11 @@ MODEL_ASSETS = (
 
 @dataclass(frozen=True)
 class ModelPaths:
+    """一次解析得到的本地模型路径集合喵。
+
+    必填的只有 `campplus` 与 `silero_vad`，其余可选模型未启用时对应字段为 `None`。
+    """
+
     campplus: Path
     silero_vad: Path
     gtcrn: Path | None
@@ -356,13 +408,19 @@ class ModelPaths:
 
     @property
     def speaker_model_id(self) -> str:
+        """默认说话人模型的版本标识，固定指向 CAM++ zh-cn 16k 喵。"""
         return "3dspeaker-campplus-zh-cn-16k-common-v1"
 
     @property
     def speaker_model_sha256(self) -> str:
+        """默认说话人模型（CAM++）的期望 SHA-256。"""
         return CAMPPUS_MODEL.sha256
 
     def speaker_model(self, name: str) -> tuple[Path, str, str]:
+        """按名字取 `(权重路径, 模型标识, 期望 SHA-256)` 三元组喵。
+
+        可选模型未启用时抛 `ModelUnavailableError`，名字不认识则抛 `ValueError`。
+        """
         if name == "campplus":
             return self.campplus, SPEAKER_MODEL_IDS[name], CAMPPUS_MODEL.sha256
         if name == "eres2net_base":

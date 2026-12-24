@@ -1,4 +1,4 @@
-"""CLI commands for enrollment, identification, verification, and calibration."""
+"""声纹注册、辨认、验证与阈值校准子命令的实现喵。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .common import _emit, _engine
 
 
 def _cmd_enroll(args: argparse.Namespace) -> int:
+    """执行 `bvr enroll`，把若干段音频注册成声纹并打印摘要喵。"""
     engine = _engine(args)
     result = engine.enroll(
         args.speaker,
@@ -38,6 +39,7 @@ def _cmd_enroll(args: argparse.Namespace) -> int:
 
 
 def _cmd_identify(args: argparse.Namespace) -> int:
+    """执行 `bvr identify`（开放集辨认）；只有 IDENTIFIED 才返回退出码 0 喵。"""
     result = _engine(args).identify(
         args.audio, top_k=args.top_k, threshold=args.threshold
     )
@@ -61,10 +63,12 @@ def _cmd_identify(args: argparse.Namespace) -> int:
             print(
                 f"  region {match.start_seconds:.2f}-{match.end_seconds:.2f}s: {who} {score}"
             )
+    # 未识别出声纹时返回 2，方便脚本按退出码区分“没匹配上”。
     return 0 if result.status is RecognitionStatus.IDENTIFIED else 2
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
+    """执行 `bvr verify`，判断音频是否属于指定说话人喵。"""
     result = _engine(args).verify(args.speaker, args.audio, threshold=args.threshold)
     if args.json:
         _emit(result, json_mode=True)
@@ -75,15 +79,19 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 f"{args.speaker}: score={result.score:.4f} threshold={result.threshold:.4f} "
                 f"verified={str(result.verified).lower()}"
             )
+    # 验证未通过同样用退出码 2，别和程序异常混淆。
     return 0 if result.status is VerificationStatus.MATCH else 2
 
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
+    """执行 `bvr calibrate`：读 CSV 配对、算嵌入相似度，再用 `compute_calibration` 出报告喵。"""
     source = Path(args.pairs).expanduser().resolve()
     engine = _engine(args)
+    # 同一文件可能出现在多条配对里，用缓存避免重复分析。
     cache: dict[Path, np.ndarray] = {}
 
     def embedding(path_text: str) -> np.ndarray:
+        """取 CSV 中某个路径的 embedding，相对路径按 CSV 所在目录解析喵。"""
         path = Path(path_text)
         if not path.is_absolute():
             path = (source.parent / path).resolve()
@@ -108,6 +116,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         ):
             raise ValueError("校准 CSV 必须包含 file_a,file_b,same 列")
         for row in reader:
+            # `same` 列接受 1/true/yes/same 与 0/false/no/different，其他值直接报错。
             value = str(row["same"]).strip().casefold()
             if value not in {"1", "true", "yes", "same"}:
                 if value not in {"0", "false", "no", "different"}:
@@ -116,6 +125,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             else:
                 same = True
             scores.append(
+                # 相似度就是两个 L2 归一化嵌入的点积。
                 float(np.dot(embedding(row["file_a"]), embedding(row["file_b"])))
             )
             labels.append(same)

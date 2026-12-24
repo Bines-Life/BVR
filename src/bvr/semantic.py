@@ -1,4 +1,4 @@
-"""AudioSet semantic gating for speech versus music, animals, and noise."""
+"""基于 AudioSet 的语义门控：区分语音、音乐、动物与环境噪声喵。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from .config import EngineConfig
 from .errors import ModelError
 from .types import SemanticAssessment, SemanticEvent
 
+# 视为「人声」的 AudioSet 标签，命中这些就计入 speech 概率吖。
 _SPEECH_LABELS = {
     "speech",
     "male speech, man speaking",
@@ -24,12 +25,15 @@ _SPEECH_LABELS = {
     "speech synthesizer",
 }
 
+# 合成语音的概率单独记录下来，后面可以当作不可信人声处理。
 _SYNTHETIC_SPEECH = "speech synthesizer"
 
+# 中性标签既不算语音也不算干扰，比如静音本身。
 _NEUTRAL_LABELS = {
     "silence",
 }
 
+# 场景前缀标签（室内/室外环境底噪）同样按中性处理，不当作干扰。
 _SCENE_PREFIXES = (
     "inside,",
     "outside,",
@@ -37,6 +41,7 @@ _SCENE_PREFIXES = (
 
 
 def _is_neutral(label: str) -> bool:
+    """判断标签是否属于中性类别，中性标签不参与干扰评分喵。"""
     lowered = label.casefold().strip()
     return lowered in _NEUTRAL_LABELS or lowered.startswith(_SCENE_PREFIXES)
 
@@ -44,7 +49,12 @@ def _is_neutral(label: str) -> bool:
 def classify_probabilities(
     probabilities: dict[str, float], *, limit: int = 5
 ) -> SemanticAssessment:
-    """Convert raw AudioSet label scores into speech and interference scores."""
+    """把原始 AudioSet 标签分数整理成语音与干扰两类评估结果喵。
+
+    概率会先裁剪到 [0, 1]；语音类写成 ``speech_events``，其余非中性标签写成
+    ``interference_events``，都按概率从高到低最多保留 ``limit`` 个。顶层分数
+    取对应类别的第一名，没有则记 0.0。
+    """
     speech: list[SemanticEvent] = []
     interference: list[SemanticEvent] = []
     for label, value in probabilities.items():
@@ -56,6 +66,7 @@ def classify_probabilities(
             interference.append(SemanticEvent(label=label, probability=probability))
     speech.sort(key=lambda event: event.probability, reverse=True)
     interference.sort(key=lambda event: event.probability, reverse=True)
+    # 注意这里用的是原始大小写键 "Speech synthesizer"，不是 _SYNTHETIC_SPEECH 的小写形式。
     synthetic = float(probabilities.get("Speech synthesizer", 0.0))
     return SemanticAssessment(
         speech_probability=speech[0].probability if speech else 0.0,
@@ -67,7 +78,7 @@ def classify_probabilities(
 
 
 class SemanticAssessor:
-    """Local AudioSet tagger used as a second line of defense after VAD."""
+    """本地 AudioSet 打标器，作为 VAD 之后的第二道防线喵。"""
 
     def __init__(
         self,
@@ -75,12 +86,14 @@ class SemanticAssessor:
         labels_path: Path | str,
         config: EngineConfig,
     ):
+        """加载打标模型与标签表，标签表为空或文件缺失都会报错喵。"""
         self.model_path = Path(model_path)
         self.labels_path = Path(labels_path)
         if not self.model_path.is_file():
             raise ModelError(f"音效标签模型不存在：{self.model_path}")
         if not self.labels_path.is_file():
             raise ModelError(f"音效标签表不存在：{self.labels_path}")
+        # utf-8-sig 用来吃掉 CSV 开头可能存在的 BOM，不然第一个标签会带怪字符。
         with self.labels_path.open("r", encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
         labels = [row["display_name"].strip().strip('"') for row in rows]
@@ -97,6 +110,7 @@ class SemanticAssessor:
                 debug=False,
             ),
             labels=str(self.labels_path),
+            # top_k 设为标签总数，才能拿全所有类的概率而不是只看前几名。
             top_k=self._label_count,
         )
         if not tagger_config.validate():
@@ -107,6 +121,7 @@ class SemanticAssessor:
     def assess(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> SemanticAssessment:
+        """跑一遍打标并返回语义评估；完全没有结果时返回默认空评估喵。"""
         probabilities = self.probabilities(samples, sample_rate)
         if not probabilities:
             return SemanticAssessment()
@@ -115,6 +130,7 @@ class SemanticAssessor:
     def probabilities(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> dict[str, float]:
+        """返回 ``{标签名: 概率}`` 的原始打分字典，空音频返回空字典喵。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if len(audio) == 0:
             return {}

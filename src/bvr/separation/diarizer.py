@@ -1,4 +1,4 @@
-"""Speaker-diarization adapter."""
+"""说话人日志适配层喵，对上层屏蔽自适应后端和 sherpa 传统后端的差异。"""
 
 from __future__ import annotations
 
@@ -20,12 +20,10 @@ from ..speaker_clustering import SPEAKER_COUNT_MODES
 
 
 class SherpaDiarizer:
-    """Diarization facade with adaptive and legacy threshold modes.
+    """同时支持 adaptive 和传统 threshold 两种模式的说话人日志门面喵。
 
-    ``adaptive`` uses Sherpa-style chunk/speaker-slot embeddings and selects an
-    anonymous speaker count with silhouette model selection. ``threshold``
-    preserves Sherpa's original fixed-threshold fast clustering. A positive
-    ``num_speakers`` always fixes the count.
+    `adaptive` 走 Sherpa 风格的 chunk/说话人 slot 嵌入，用 silhouette 模型选型定匿名说话人数；
+    `threshold` 保留 Sherpa 原来的固定阈值快速聚类。`num_speakers` 为正数时永远固定人数。
     """
 
     def __init__(
@@ -46,6 +44,7 @@ class SherpaDiarizer:
         num_threads: int = 2,
         provider: str = "cpu",
     ):
+        """校验参数并择一初始化自适应后端或 sherpa 离线 diarization 配置。"""
         segmentation_model = Path(segmentation_model)
         embedding_model = Path(embedding_model)
         if not segmentation_model.is_file():
@@ -72,6 +71,7 @@ class SherpaDiarizer:
         self.boundary_padding_seconds = float(boundary_padding_seconds)
         self._adaptive: AdaptivePyannoteDiarizer | None = None
         self._diarizer = None
+        # 只有 adaptive 模式且没指定人数时才用自研后端；否则退回 sherpa 原生实现。
         if speaker_count_mode == "adaptive" and self.num_speakers == -1:
             self.sample_rate = 16000
             self._adaptive = AdaptivePyannoteDiarizer(
@@ -107,6 +107,7 @@ class SherpaDiarizer:
                 debug=False,
             ),
             clustering=sherpa_onnx.FastClusteringConfig(
+                # num_clusters = -1 表示让 sherpa 按 threshold 自己决定人数。
                 num_clusters=int(num_speakers),
                 threshold=float(cluster_threshold),
                 compute_confidence=True,
@@ -122,7 +123,7 @@ class SherpaDiarizer:
     def local_activity(
         self, signals: list[np.ndarray], offset: int
     ) -> tuple[np.ndarray, np.ndarray, float] | None:
-        """Read unclustered local activity when the adaptive backend is available."""
+        """自适应后端可用时返回未聚类的局部活动结果，否则返回 `None`。"""
         return (
             self._adaptive.local_activity(signals, offset) if self._adaptive else None
         )
@@ -130,8 +131,10 @@ class SherpaDiarizer:
     def process(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> DiarizationResult:
+        """对单条波形跑说话人日志，按采样率重采样后分发给当前后端并统一成 `DiarizationResult`。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if sample_rate != self.sample_rate:
+            # gcd 约分后多相重采样，把输入对齐到后端采样率。
             divisor = gcd(int(sample_rate), self.sample_rate)
             audio = np.ascontiguousarray(
                 resample_poly(
@@ -145,6 +148,7 @@ class SherpaDiarizer:
             return self._adaptive.process(audio, self.sample_rate)
         assert self._diarizer is not None
         result = self._diarizer.process(audio)
+        # sherpa 返回的是原生分段对象，按起始时间排序后转成内部 `DiarizationSegment`。
         raw_rows = tuple(
             DiarizationSegment(
                 start=float(segment.start),

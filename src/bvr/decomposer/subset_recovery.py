@@ -1,4 +1,7 @@
-"""Retry voices that a conventional mono export still combines in the same recording."""
+"""对常规单声道导出仍把几个人混在同一条里的情况重试拆分喵。
+
+思路是穷举 4～5 人的子集估计，并逐项验证后才替换原来的候选。
+"""
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -15,10 +18,15 @@ from .subset_refinement import refine_subsets
 from .sung_evidence import consistent_role
 from .types import _SpeechCandidate
 
+# 写进候选 origins 的来源标记，用来区分「子集拆分」和常规导出。
 ORIGIN = "mono:verified_subsets"
 
 
 def _consider(engine, x, old, signals):
+    """校验一组子集估计能否替换旧候选，返回 `(排序后的候选, 新残差)` 或 `None` 喵。
+
+    顺序很重要：先看能不能解释混音，再逐轨分析、恢复边界、做身份与物理校验。
+    """
     rate = engine.sample_rate
     if not explains(x, signals, rate):
         return None
@@ -28,12 +36,13 @@ def _consider(engine, x, old, signals):
         if c is None:
             return None
         tracks.append(_restore_turn_edges(c, v, rate, engine.config.fade_ms))
-    # Keep a reliably isolated output, including its exact waveform and clips.
-    # If that audio fails the same checks, leave the previous export alone.
+    # 已经可靠隔离出来的输出要原样保留，包括它精确的波形和 clips；
+    # 如果那一轨过不了同样的校验，就维持旧导出不动，别乱改。
     corr = affinity(
         np.stack([c.audio for c in old]), np.stack([c.audio for c in tracks])
     )
     ids, order = linear_sum_assignment(-corr)
+    # 相关 > 0.955 且和其他轨都不像（最大干扰 < 0.13）才沿用旧的孤立轨道。
     for i, j in zip(ids, order, strict=True):
         if corr[i, j] > 0.955 and np.max(abs(np.delete(corr[i], j))) < 0.13:
             tracks[j] = old[i]
@@ -48,8 +57,10 @@ def _consider(engine, x, old, signals):
         return None
     engine._assign_known_identities([c for c in tracks if ORIGIN in c.origins])
     known = [c.speaker_id for c in tracks if c.speaker_id]
+    # 身份模糊，或者两条轨被判成了同一个已知说话人，都直接否决。
     if any(c.identity_ambiguous for c in tracks) or len(known) != len(set(known)):
         return None
+    # order 里的位置跟旧候选对齐，其余排在后面。
     rest = [i for i in range(len(z)) if i not in order]
     return [tracks[i] for i in (*order, *rest)], x - z.sum(0)
 
@@ -59,8 +70,13 @@ def recover_subsets(
     x: np.ndarray,
     old: list[_SpeechCandidate],
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """穷举 4～5 人子集拆分，找到第一个通过全部校验的结果就返回喵。
+
+    不满足前提（未知人数、未开盲发现、已有人物身份等）或没有结果时返回 `None`。
+    """
     cfg = engine.config
     rate = engine.sample_rate
+    # 这段逻辑只服务于「短音频、未知人数、无身份标签」的单声道常规导出场景。
     if (
         cfg.num_speakers != -1
         or engine._music_first_state is not None
@@ -85,9 +101,10 @@ def recover_subsets(
     try:
         if not consistent_role(engine, x, "speech") or not observed_overlaps(engine, x):
             return None
-        # A strong residual alone is common with echoes, ambience and fricatives.
+        # 只有带混响、环境声和擦音的残差很大是常态，光看残差说明不了问题。
         if not contains_two_voices(engine, old):
             return None
+        # 人数从 max(4, 现有+1) 试到 min(max_speakers, 5)，逐个子集估计过一遍。
         for count in range(max(4, len(old) + 1), min(cfg.max_speakers, 5) + 1):
             for y in refine_subsets(
                 x, count, engine._blind_separator, engine._pair_separator, rate

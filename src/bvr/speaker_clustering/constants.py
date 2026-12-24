@@ -1,6 +1,10 @@
-"""Configuration constants for anonymous speaker clustering."""
+"""匿名说话人聚类用到的配置常量喵。"""
 
+# 上层对外暴露的说话人数判定模式；`threshold` 走阈值策略，`adaptive` 走自适应。
 SPEAKER_COUNT_MODES = ("adaptive", "threshold")
+# 聚类内部的人数选择模式：`silhouette` 用轮廓系数，`spectral` 看拉普拉斯特征间隙。
 CLUSTERING_COUNT_MODES = ("silhouette", "spectral")
+# 样本数不超过这个值才走带约束的凝聚层次聚类，否则退回带约束的 k-means 近似喵。
 CONSTRAINED_AGGLOMERATIVE_MAX_SAMPLES = 300
+# 谱模式下，较少人数若想翻盘，silhouette 必须比当前最优高出这个余量。
 SPECTRAL_LOWER_COUNT_OVERRIDE_MARGIN = 0.12

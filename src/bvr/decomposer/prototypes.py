@@ -1,4 +1,7 @@
-"""Diarization prototypes, candidate embeddings, and identity mapping."""
+"""diarization 原型、候选 embedding 与身份映射喵。
+
+负责给每个说话人算原型、给 track 抽声纹，以及把 gallery 里认出来的人名分配回去。
+"""
 
 from __future__ import annotations
 
@@ -36,9 +39,10 @@ from .types import (
 
 
 class PrototypeMixin(_DecomposerContext):
-    """Diarization prototypes, candidate embeddings, and identity mapping."""
+    """负责 diarization 原型、候选 embedding 与身份映射这一块的能力喵。"""
 
     def _speech_probability(self, audio: np.ndarray) -> float:
+        """返回这段音频是语音的概率；没装语义模型时就当作 1.0。"""
         if self._semantic is None:
             return 1.0
         return self._semantic.assess(audio, self.sample_rate).speech_probability
@@ -46,6 +50,7 @@ class PrototypeMixin(_DecomposerContext):
     def _embed_track(
         self, audio: np.ndarray, intervals: Sequence[tuple[float, float]]
     ) -> np.ndarray:
+        """按给定区间提取声纹并加权聚合；整段够短且语音占比够高时直接用全上下文一次 embed 喵。"""
         embeddings = []
         weights = []
         normalized = normalize_level(
@@ -62,6 +67,7 @@ class PrototypeMixin(_DecomposerContext):
             )
             for start, end in merged
         )
+        # 先算区间覆盖了多少样本，得到语音占比，再决定走全上下文还是逐窗口
         speech_ratio = covered_samples / len(audio) if len(audio) else 0.0
         if (
             self._engine_config.use_full_context_embedding
@@ -90,8 +96,10 @@ class PrototypeMixin(_DecomposerContext):
         mixture: np.ndarray,
         segments: Sequence[DiarizationSegment],
     ) -> np.ndarray | None:
+        """从最长的片段开始裁，凑满 `reference_seconds` 秒的参考音频；不足 3 秒就循环补齐喵。"""
         chunks = []
         remaining = int(self.config.reference_seconds * self.sample_rate)
+        # 按片段时长降序取，信息量大的优先
         for segment in sorted(segments, key=lambda item: item.duration, reverse=True):
             first = max(0, round(segment.start * self.sample_rate))
             last = min(len(mixture), round(segment.end * self.sample_rate))
@@ -105,6 +113,7 @@ class PrototypeMixin(_DecomposerContext):
         if not chunks:
             return None
         reference = np.concatenate(chunks).astype(np.float32)
+        # VoxLock 需要至少 3 秒的 reference，短了就整段循环拼接到 3 秒
         minimum = int(3.0 * self.sample_rate)
         if len(reference) < minimum:
             reference = np.tile(reference, int(np.ceil(minimum / len(reference))))[
@@ -116,6 +125,7 @@ class PrototypeMixin(_DecomposerContext):
     def _solo_segments(
         segments: Sequence[DiarizationSegment], speaker: int
     ) -> list[DiarizationSegment]:
+        """把某个说话人的片段挖掉所有与其他说话人重叠的部分，只留独占段（>= 0.25 秒）喵。"""
         blockers = [
             (segment.start, segment.end)
             for segment in segments
@@ -126,6 +136,7 @@ class PrototypeMixin(_DecomposerContext):
             if segment.speaker != speaker:
                 continue
             pieces = [(segment.start, segment.end)]
+            # 用每个重叠区间去切当前剩余片段，一段可能被切成左右两截
             for block_start, block_end in blockers:
                 next_pieces: list[tuple[float, float]] = []
                 for start, end in pieces:
@@ -147,9 +158,11 @@ class PrototypeMixin(_DecomposerContext):
     def _diarization_prototypes(
         self, mixture: np.ndarray, diarization: DiarizationResult
     ) -> dict[int, np.ndarray]:
+        """给每个说话人算一个声纹原型；独占时长不足 0.5 秒或电平太低（< -50 dBFS）就跳过喵。"""
         by_speaker = diarization.by_speaker()
         segments = diarization.segments
         prototypes: dict[int, np.ndarray] = {}
+        # 按说话人首次出现的 start 排序，保证原型顺序稳定
         for speaker, rows in sorted(
             by_speaker.items(),
             key=lambda item: min(segment.start for segment in item[1]),
@@ -158,6 +171,7 @@ class PrototypeMixin(_DecomposerContext):
             if sum(item.duration for item in solo) < 0.5:
                 continue
             reference = self._build_reference(mixture, solo)
+            # 电平低于 -50 dBFS 的参考基本是底噪，embed 出来也是垃圾；rms_dbfs 返回 None 时按 -120 算
             if reference is None or (rms_dbfs(reference) or -120.0) < -50.0:
                 continue
             normalized = normalize_level(
@@ -177,10 +191,10 @@ class PrototypeMixin(_DecomposerContext):
     def _extraction_diarization(
         diarization: DiarizationResult | None,
     ) -> DiarizationResult | None:
+        """返回给抽取阶段用的 diarization，只保留可靠片段，不用被重分配的短槽位覆盖锚点喵。"""
         if diarization is None or not diarization.reliable_segments:
             return diarization
-        # Reassigned short slots improve the diarization timeline, but must not
-        # rewrite the higher-quality anchors used to extract tracks.
+        # 重新分配的短槽位能改善 diarization 时间线，但不该改写抽取 track 用的高质量锚点。
         return DiarizationResult(
             segments=diarization.reliable_segments,
             num_speakers=diarization.num_speakers,
@@ -194,8 +208,10 @@ class PrototypeMixin(_DecomposerContext):
     def _match_prototypes(
         embedding: np.ndarray, prototypes: dict[int, np.ndarray]
     ) -> tuple[int, PrototypeMatch, int | None] | None:
+        """把 embedding 匹配到最佳原型，返回 (cluster_id, 匹配结果, 竞争者 cluster_id) 喵。"""
         if not prototypes:
             return None
+        # 先固定排序，再用下标映射回原始 cluster_id
         cluster_ids = sorted(prototypes)
         match = match_to_prototypes(
             embedding, [prototypes[cluster_id] for cluster_id in cluster_ids]
@@ -213,6 +229,7 @@ class PrototypeMixin(_DecomposerContext):
     def _match_passes_consistency(
         self, similarity: float, margin: float | None
     ) -> bool:
+        """检查匹配是否满足抽取一致性：相似度达阈值且领先幅度不小于 margin 喵。"""
         if not self.config.enforce_extraction_consistency:
             return True
         if similarity < self.config.extraction_consistency_threshold:
@@ -222,6 +239,7 @@ class PrototypeMixin(_DecomposerContext):
         )
 
     def _whole_track_matches(self, similarity: float) -> bool:
+        """整条 track 的相似度是否达到抽取一致性阈值；没开这项检查时恒为真喵。"""
         if not self.config.enforce_extraction_consistency:
             return True
         return similarity >= self.config.extraction_consistency_threshold
@@ -232,6 +250,7 @@ class PrototypeMixin(_DecomposerContext):
         target: np.ndarray,
         rivals: Sequence[np.ndarray],
     ) -> tuple[float, float | None, float | None]:
+        """算 embedding 与目标的余弦相似度、与最强竞争者的相似度以及两者差值喵。"""
         vector = l2_normalize(embedding)
         similarity = float(np.dot(vector, l2_normalize(target)))
         if not rivals:
@@ -243,13 +262,17 @@ class PrototypeMixin(_DecomposerContext):
         return similarity, rival_similarity, similarity - rival_similarity
 
     def _stem_identity_views(self, candidate: _SpeechCandidate) -> np.ndarray | None:
-        """Compare separate speech samples, independent of intervening silence."""
+        """分别取 speech 片段的头、尾各拼一段做 embedding，不受中间静音影响喵。
+
+        头尾两次结果相似度低于 `match_threshold` 就认为不稳定，返回 None；成功时返回 2xN 的向量数组。
+        """
         rate = self.sample_rate
         spans = merge_intervals((start, end) for start, end, _ in candidate.clips)
         pieces = [
             candidate.audio[max(0, round(start * rate)) : max(0, round(end * rate))]
             for start, end in spans
         ]
+        # 每段最多取 3 秒，且不超过总时长的一半，保证头尾两段互不重叠
         count = min(3 * rate, sum(len(piece) for piece in pieces) // 2)
         cfg = self._engine_config
         if count < round(cfg.min_speech_seconds * rate):
@@ -258,6 +281,7 @@ class PrototypeMixin(_DecomposerContext):
         for tail in (False, True):
             excerpt_parts = []
             remaining = count
+            # tail=True 时从后往前取每段的尾部，最后再反转回正序
             for piece in reversed(pieces) if tail else pieces:
                 take = min(remaining, len(piece))
                 excerpt_parts.append(
@@ -277,6 +301,7 @@ class PrototypeMixin(_DecomposerContext):
             except (BvrError, RuntimeError, ValueError):
                 return None
         vectors = np.stack(views)
+        # 头尾两次 embedding 自己都对不上，说明这段声纹不稳定，宁可不用
         if float(vectors[0] @ vectors[1]) < cfg.match_threshold:
             return None
         return vectors
@@ -284,9 +309,10 @@ class PrototypeMixin(_DecomposerContext):
     def _track_identity_embedding(
         self, candidate: _SpeechCandidate
     ) -> np.ndarray | None:
-        """Use the audio that will actually be exported, in the gallery's space."""
+        """用真正会被导出的音频，在 gallery 的 embedding 空间里算 track 身份向量喵。"""
         cfg = self._identity_config
         same_model = self._identity_embedder is self._embedder
+        # 两个 embedder 是同一个模型且没启用新式全上下文时，候选自带的 embedding 就能直接用
         if same_model and (
             not cfg.use_full_context_embedding or cfg.legacy_raw_context
         ):
@@ -294,8 +320,8 @@ class PrototypeMixin(_DecomposerContext):
         intervals = merge_intervals((s, e) for s, e, _ in candidate.clips)
         pieces = []
         if candidate.identity_needs_vad:
-            # Continuous estimates include silence and separation artifacts
-            # outside speech. Their rendering clip covers the whole project.
+            # 连续估计里夹杂了语音以外的静音和分离残留，而渲染 clip 覆盖整个项目，
+            # 所以这种候选必须先用 VAD 重新切出真正的语音段。
             normalized = normalize_level(
                 candidate.audio,
                 target_rms_dbfs=cfg.target_rms_dbfs,
@@ -312,12 +338,14 @@ class PrototypeMixin(_DecomposerContext):
                 if last > first:
                     pieces.append(candidate.audio[first:last])
         count = sum(len(piece) for piece in pieces)
+        # 语音太短就不够格；同模型且非 VAD 候选还能退回候选自己的 embedding
         if count < round(cfg.min_speech_seconds * self.sample_rate):
             return (
                 candidate.embedding
                 if same_model and count and not candidate.identity_needs_vad
                 else None
             )
+        # 够短就用全上下文一次 embed，长音频则逐窗口加权聚合
         if cfg.use_full_context_embedding and count <= round(
             cfg.full_context_max_seconds * self.sample_rate
         ):
@@ -327,8 +355,7 @@ class PrototypeMixin(_DecomposerContext):
                 peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
             )
             return self._identity_embedder.embed(speech, self.sample_rate)
-        # Long recordings and window-only galleries retain the individual
-        # clip boundaries. Do not put two unrelated clip edges in one window.
+        # 长录音和只认窗口的 gallery 要保留各自 clip 边界，别把两个无关片段拼进同一个窗口喵。
         windows = [
             win
             for piece in pieces
@@ -344,12 +371,14 @@ class PrototypeMixin(_DecomposerContext):
         *,
         snapshot: GallerySearchSnapshot | None = None,
     ) -> list[str]:
+        """在 gallery 里查候选的说话人身份，成功就写回 `speaker_id` 等字段，返回告警列表喵。"""
         gallery = snapshot if snapshot is not None else self._gallery
         if gallery is None:
             return []
         claims: dict[str, list[tuple[float, str, _SpeechCandidate]]] = {}
         unavailable = 0
         for candidate in candidates:
+            # 先清空旧身份，每次分配都是从头来，避免残留上一次的标注
             candidate.speaker_id = candidate.display_name = None
             candidate.identity_score = None
             candidate.identity_model = None
@@ -366,6 +395,7 @@ class PrototypeMixin(_DecomposerContext):
             rows = gallery.search(embedding, top_k=2)
             candidate.identity_model = self._identity_config.embedding_model
             decision = decide_match(rows, self._identity_config)
+            # 识别成功先记成 claim，等整个循环结束再统一裁决重名冲突
             if decision.status is RecognitionStatus.IDENTIFIED:
                 top = rows[0]
                 claims.setdefault(top["speaker_id"], []).append(
@@ -374,11 +404,11 @@ class PrototypeMixin(_DecomposerContext):
             elif decision.status is RecognitionStatus.AMBIGUOUS:
                 candidate.identity_ambiguous = True
 
-        # Anonymous separation has already finished. Resolve competing names
-        # without discarding any audio or changing the cluster assignments.
+        # 匿名分离已经做完了，这里只裁决竞争的名额，不丢音频也不改 cluster 的分配。
         for speaker_id, matches in claims.items():
             matches.sort(key=lambda item: item[0], reverse=True)
             score, name, best = matches[0]
+            # 只有一个人认领，或者第一名领先第二名不少于 match_margin，才把名字给第一名
             if len(matches) == 1 or (
                 score > matches[1][0]
                 and score - matches[1][0] >= self._identity_config.match_margin
@@ -387,6 +417,7 @@ class PrototypeMixin(_DecomposerContext):
                 best.display_name = name
                 best.identity_score = score
                 matches = matches[1:]
+            # 剩下没抢到名字的都标成 ambiguous
             for _, _, candidate in matches:
                 candidate.identity_ambiguous = True
         ambiguous = sum(candidate.identity_ambiguous for candidate in candidates)

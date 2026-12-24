@@ -1,4 +1,4 @@
-"""Two reserved Mandarin words over independent Chinese karaoke, with matched controls."""
+"""两个预留的普通话词，叠在各自独立的中文卡拉 OK 上，并配同结构的对照喵。"""
 
 import argparse
 import hashlib
@@ -10,7 +10,8 @@ import numpy as np
 from mandarin_fragments import check_sources
 from mandarin_soundtracks import MIR, RATE, _read, _utterance, active, score
 
-# Freeze the intervals in the original (untrimmed) recording, not BVR's transcript.
+# 词窗边界冻结在原始未裁剪录音上，不跟 BVR 的转写走。
+# 每项依次是：英文标签、中文词、词句 ID、前文提示句 ID、起止秒、演唱录音名、sha256。
 WORDS = (
     (
         "research",
@@ -58,10 +59,13 @@ SOURCES = (
 
 
 def word_cases(root, fetch=False, *, words=WORDS, sources=SOURCES):
+    """逐个预留词造用例：yield 名称、三条参考音轨、词起点和同时发声帧号喵。"""
     check_sources(root, fetch, sources)
+    # 各轨按 RMS 归一到同一量级，混音本来就该这么干，才不是偷懒呢。
     rms = lambda x: max(1.0e-8, np.sqrt(np.mean(x * x)))
     for name, _, utterance, cue, lo, hi, singer, digest in words:
         path = root / (singer + ".wav")
+        # 唱段录音按需下载，下载前后都要过一遍 sha256。
         if not path.exists() and fetch:
             with urlopen(MIR + path.name, timeout=30) as response:
                 data = response.read()
@@ -75,11 +79,11 @@ def word_cases(root, fetch=False, *, words=WORDS, sources=SOURCES):
         word = _read(root / (utterance + ".wav"))[
             round(lo * RATE) : round(hi * RATE)
         ].copy()
+        # 词窗两端各做 8 ms 淡入淡出，免得切口变成一声咔哒。
         ramp = np.linspace(0, 1, round(0.008 * RATE))
         word[: len(ramp)] *= ramp
         word[-len(ramp) :] *= ramp[::-1]
-        # Select start from the singer alone so the first two seconds of the song
-        # establish the singer and both people are voiced during the scored word.
+        # 起点只由歌手决定：歌曲前两秒先立住歌声，打分窗口里两个人必须同时发声。
         mask = active(word)
         frames = len(mask)
         k = max(
@@ -87,11 +91,14 @@ def word_cases(root, fetch=False, *, words=WORDS, sources=SOURCES):
             key=lambda k: np.sum(active(singing[k : k + frames]) & mask),
         )
         ix = np.flatnonzero(active(singing[k : k + frames]) & mask)
+        # 同时发声不足 0.12 秒就说明位置选歪了，直接报错。
         if len(ix) < 0.12 * RATE:
             raise ValueError("too little simultaneous voicing")
+        # 前面垫 5 秒提示句，再空 0.5 秒，然后才是正片。
         lead = len(support) + RATE // 2
         start = lead + k
         refs = np.zeros((3, lead + len(singing) + RATE // 2), np.float32)
+        # 三轨电平：对白 0.055、歌声 0.055、伴奏 0.040，前者略高是有意的。
         refs[0, : len(support)] = support * (0.055 / rms(support))
         refs[0, start : start + len(word)] = word * (0.055 / rms(word[ix]))
         refs[1, lead : lead + len(singing)] = singing * (0.055 / rms(singing[k + ix]))
@@ -99,12 +106,14 @@ def word_cases(root, fetch=False, *, words=WORDS, sources=SOURCES):
             0.040 / rms(accompaniment[k + ix])
         )
         yield name, refs, start, ix
+        # 对照：词说完之后把说话人清空，只留歌声和伴奏。
         control = refs.copy()
         control[0, start:] = 0
         yield name + "-control", control, start, ix
 
 
 def main():
+    """命令行入口：逐条用例跑 `decompose`，把打分结果写进 `scores.json` 喵。"""
     from bvr import Decomposer, DecompositionConfig
 
     p = argparse.ArgumentParser(description=__doc__)

@@ -1,4 +1,8 @@
-"""Separate unknown-count dialogue over recorded songs; score singing separately."""
+"""在有原唱人声 stem 的录制歌曲上评测未知人数对话分离，并单独给唱歌打分喵。
+
+`scenes` 把旁白、中文说话人、清唱 stem 和真实摇滚原曲拼成一组场景，
+`main` 逐个跑 BVR、写出参考 wav，并把每个用例的指标存进 `output/report.json`。
+"""
 
 from __future__ import annotations
 
@@ -19,8 +23,12 @@ from bvr.evaluation.separation import permutation_metrics, si_sdr
 
 
 def recorded_stems(path):
-    # Container metadata lists four stems in order: Drums, Bass, Other, Vox.
-    # The separate mastered mix (stream zero) is not part of the reference sum.
+    """从 stempeg 多轨容器里读出原唱与伴奏两路参考，返回 ``(vox, 伴奏和)`` 喵。
+
+    两路都已重采样到 ``RATE``；`vox` 是第 4 条 stem，伴奏是前三条之和。
+    """
+    # 容器元数据里 4 条 stem 按顺序排：Drums、Bass、Other、Vox。
+    # 单独母带混音（stream 0）不算在参考和里，别把它混进来喵。
     stems = []
     for i in range(1, 5):
         with av.open(str(path)) as container:
@@ -33,10 +41,12 @@ def recorded_stems(path):
                     (data, stream.codec_context.sample_rate), target_rate=RATE
                 ).samples
             )
+    # 最后一路是 Vox 原唱，前三路押成伴奏，谁也别想多占一份。
     return stems[-1], sum(stems[:3])
 
 
 def scenes(src, stems):
+    """生成旁白+歌声、双人对白压歌、真实现场录音以及各种反例，产出 (名字, 混音, 参考轨, 歌手, 伴奏) 喵。"""
     n = 5 * RATE
     a = voice(src, L1, 0, 0.065)[:n]
     other = voice(src, L2, 0, 0.050)[:n]
@@ -52,8 +62,7 @@ def scenes(src, stems):
         None,
         voice(src, SONG, 68, 0.065)[:n],
     )
-    # Two different speakers share the dialogue bus of a stereo program; the
-    # stereo cue alone cannot tell how many people are in that bus.
+    # 两位不同的说话人共用立体声节目里的对白总线，光看立体声线索分不出这条总线里有几个人喵。
     yield (
         "two-dialogues-over-song",
         pan(a + other, song, 0.65, -0.25),
@@ -129,6 +138,7 @@ def scenes(src, stems):
 
 
 def main():
+    """逐个场景写盘并跑分解，按语音/歌声/伴奏的 SI-SDR 和重建误差写 report.json 喵。"""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("sources", type=Path)
     p.add_argument("song_sources", type=Path)
@@ -169,6 +179,7 @@ def main():
         mid = mix if mix.ndim == 1 else mix.mean(axis=1)
 
         def read(kind, folder=folder, proj=proj):
+            """按轨道类型读出工程里对应输出轨的波形列表喵。"""
             return [
                 load_audio(folder / "project" / t.file).samples
                 for t in proj.tracks
@@ -182,6 +193,7 @@ def main():
         *_, order = permutation_metrics(mid, sp, refs, compute_audio_metrics=False)
 
         def score(x, y):
+            """算两条波形之间的 SI-SDR，保留两位小数喵。"""
             return round(si_sdr(x, y), 2)
 
         row = {

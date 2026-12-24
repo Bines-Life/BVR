@@ -1,4 +1,4 @@
-"""Score speaker ownership through returns using a single track map throughout each clip."""
+"""按话轮检查声纹归属，每段只有一套从头用到尾的全局轨道映射喵，中途换映射可不算数。"""
 
 import argparse
 import json
@@ -11,13 +11,16 @@ from benchmarks.bvr_dialogue_46.score import audio, score, summarize
 
 
 def power(x):
+    """按 320 点（20 ms）分帧算平均功率，尾部补零对齐整帧喵。"""
     return np.mean(
         np.pad(x, (0, (-len(x)) % 320)).astype(float).reshape(-1, 320) ** 2, axis=1
     )
 
 
 def turn_ownership(ref, outputs):
+    """找出某个话轮里参考说话人的主输出轨，返回各轨占比和唯一主轨下标（不过半就返回 None）喵。"""
     target = power(ref)
+    # 只统计参考轨里真的有声音的帧；阈值取绝对下限 -55 dBFS 和相对最大值 -35 dB 的较大者。
     active = target > max(10**-5.5, target.max() * 10**-3.5)
     if not active.any():
         raise ValueError("turn has no voiced reference frames")
@@ -26,11 +29,13 @@ def turn_ownership(ref, outputs):
     energy = np.stack([power(x)[active] for x in outputs])
     best = np.argmax(energy, axis=0)
     peak = energy[best, np.arange(len(best))]
+    # 每帧第二大声的输出轨能量，用来判断主轨是不是“明显占优”而不是勉强赢一点喵。
     rival = (
         np.partition(energy, -2, axis=0)[-2]
         if len(outputs) > 1
         else np.zeros_like(peak)
     )
+    # 一帧算被“清晰占有”需要同时满足：绝对能量下限、参考能量的 2.5%，以及比次高轨高 4 倍。
     distinct = (peak > np.maximum(10**-5.5, 0.025 * target[active])) & (
         peak > 4 * rival
     )
@@ -40,6 +45,7 @@ def turn_ownership(ref, outputs):
 
 
 def analyze(case, record, root):
+    """对一条用例逐个话轮判定主轨，再用匈牙利算法求全局的一一映射和正确轮数喵。"""
     refs = [
         audio(root / "cases" / case["id"] / s["reference"]) for s in case["speakers"]
     ]
@@ -67,7 +73,7 @@ def analyze(case, record, root):
                 "support": shares,
             }
         )
-    # Lexicographic: correct turns, completely recovered speakers, then frame support.
+    # 字典序权重：先看归对的话轮数，再看“两轮全对”的说话人数，最后才看帧级支持度喵。
     lengths = np.array([len(owners[r]) for r in roles])[:, None]
     weights = (wins * (len(roles) + 1) + (wins == lengths)) * (len(turns) + 1) + support
     index, output = linear_sum_assignment(-weights)
@@ -76,6 +82,7 @@ def analyze(case, record, root):
     for t in turns:
         t["correct"] = t["owner"] is not None and t["owner"] == mapping[t["role"]]
     complete = sum(all(t["correct"] for t in turns if t["role"] == r) for r in roles)
+    # 冲突检查：某个“应当相似/对照”的说话人对如果落到同一条输出轨上，就记为共享轨喵。
     tracks = {r: set(v) - {None} for r, v in owners.items()}
     collision = [
         p["roles"]
@@ -96,6 +103,7 @@ def analyze(case, record, root):
 
 
 def totals(rows):
+    """在基础分数字段上叠加话轮归属相关的累计指标喵。"""
     return {
         **summarize(rows),
         "speakers": sum(c["count"] for c in rows),
@@ -111,6 +119,7 @@ def totals(rows):
 
 
 def evaluate(root):
+    """先跑基础 ASR/分离打分，再逐用例补上话轮归属分析，按条件/人数/语种分组汇总喵。"""
     manifest = json.loads((root / "manifest.json").read_text())
     base = score(root)
     lookup = {c["id"]: c for c in manifest["cases"]}

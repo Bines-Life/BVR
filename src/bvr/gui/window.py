@@ -1,4 +1,4 @@
-"""Local desktop workbench for input audio and BVR timeline projects."""
+"""本地桌面试听工作台，用来打开输入音频或 BVR timeline 工程喵。"""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from .playback import Monitor
 from .session import Session, load_session
 from .timeline import ACCENT, SIDEBAR, TimeAxis, TrackRow, button, clock, icon
 
+# 整个工作台的 Qt 样式表，界面文案和配色都在这儿，别当成注释删了哦
 STYLE = """
 QWidget { color: #e1e8e5; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif; font-size: 13px; }
 QMainWindow, QWidget#workbench, QScrollArea, QWidget#lanes { background: #151a1c; }
@@ -70,21 +71,32 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 
 class Loader(QThread):
+    """后台线程：读取音频或工程并构建 `Session`，失败时把错误信息存在 `error` 里喵。"""
+
     def __init__(self, path: Path, rate: int):
+        """记录要加载的 `path` 和目标监听采样率 `rate`，结果初始为空喵。"""
         super().__init__()
         self.path, self.rate = path, rate
         self.result: Session | None = None
         self.error = ""
 
     def run(self) -> None:
+        """线程入口：调用 `load_session`，捕获常见异常并转成人类可读的错误字符串喵。"""
         try:
             self.result = load_session(self.path, self.rate)
         except (BvrError, OSError, ValueError, KeyError, TypeError, MemoryError) as exc:
+            # 某些异常 str() 为空，退而用异常类名兜底
             self.error = str(exc) or type(exc).__name__
 
 
 class Window(QMainWindow):
+    """主窗口：负责打开文件、展示频谱轨道、试听控制和后台分解工程喵。"""
+
     def __init__(self, models_dir: str | None = None):
+        """搭好顶部栏、轨道区、底部播放条，并初始化监听器、子进程和定时器喵。
+
+        `models_dir` 非空时会在分解命令里追加 `--models-dir`。
+        """
         super().__init__()
         self.models_dir = models_dir
         self.monitor = Monitor()
@@ -96,7 +108,7 @@ class Window(QMainWindow):
         self.process.errorOccurred.connect(self._process_error)
         self.rows: list[TrackRow] = []
         self.axis: TimeAxis | None = None
-        self.closing = False
+        self.closing = False  # 置 True 后所有异步回调都直接返回，避免关窗后还动控件
         self.setWindowTitle("BVR")
         self.setWindowIcon(icon("wave", ACCENT))
         self.setAcceptDrops(True)
@@ -110,6 +122,7 @@ class Window(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        # 顶部栏：品牌、文件名、格式信息和两个操作按钮
         header = QFrame()
         header.setObjectName("top")
         bar = QHBoxLayout(header)
@@ -146,6 +159,7 @@ class Window(QMainWindow):
         self.message.setWordWrap(True)
         self.message.hide()
         layout.addWidget(self.message)
+        # 页面栈：第 0 页是空白拖放卡片，第 1 页是加载后的音轨列表
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         empty = QWidget()
@@ -172,6 +186,7 @@ class Window(QMainWindow):
         self.track_scroll.setWidgetResizable(True)
         self.stack.addWidget(self.track_scroll)
 
+        # 底部播放条：回到开头、输入/输出播放切换以及时间显示
         self.footer = QFrame()
         self.footer.setObjectName("transport")
         foot = QHBoxLayout(self.footer)
@@ -197,8 +212,10 @@ class Window(QMainWindow):
 
         self._transport_state: tuple[bool, int | None] | None = None
         self.timer = QTimer(self)
+        # 33 ms 约等于 30 fps，只在播放时刷新界面
         self.timer.setInterval(33)
         self.timer.timeout.connect(self.refresh)
+        # 空格键切换当前独奏轨的播放，Home 回开头，Ctrl+O 打开文件
         QShortcut(
             QKeySequence("Space"),
             self,
@@ -209,7 +226,9 @@ class Window(QMainWindow):
         self._controls()
 
     def _controls(self) -> None:
+        """根据是否已加载会话、是否有后台任务，统一刷新各按钮的可见与可用状态喵。"""
         loaded = self.session is not None
+        # 加载线程或分解子进程在跑时，禁止再触发新的打开/分解
         free = self.loader is None and self.stage is None
         self.open_button.setVisible(loaded)
         self.open_button.setEnabled(free)
@@ -217,15 +236,19 @@ class Window(QMainWindow):
         self.action.setVisible(loaded)
         self.action.setEnabled(free)
         self.footer.setVisible(loaded)
+        # 只有分离出多条轨时“播放输出”才有意义
         self.mix.setEnabled(len(self.rows) > 1)
 
     def status(self, value: str = "", *, error: bool = False) -> None:
+        """在顶部信息栏显示 `value`，`error=True` 时套用错误样式，空字符串则隐藏喵。"""
         self.message.setObjectName("error" if error else "message")
+        # 改了 objectName 后要重新 polish，样式表才会生效
         self.message.style().polish(self.message)
         self.message.setText(value)
         self.message.setVisible(bool(value))
 
     def choose_file(self) -> None:
+        """弹出文件选择框，选中后交给 `open_path`；后台忙时直接忽略喵。"""
         if self.loader or self.stage:
             return
         path, _ = QFileDialog.getOpenFileName(
@@ -238,6 +261,7 @@ class Window(QMainWindow):
             self.open_path(Path(path))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        """只在空闲且拖入单个本地文件时接受拖放，其他情况让事件作废喵。"""
         urls = event.mimeData().urls()
         if (
             not self.stage
@@ -248,10 +272,12 @@ class Window(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
+        """把拖入文件转成路径打开，事件直接接受喵。"""
         self.open_path(Path(event.mimeData().urls()[0].toLocalFile()))
         event.acceptProposedAction()
 
     def open_path(self, path: Path, *, keep_input: bool = False) -> None:
+        """启动后台 `Loader` 读取 `path`；`keep_input` 会一路传给 `_loaded` 决定是否保留输入轨状态喵。"""
         if self.loader or self.stage:
             return
         self.status("正在读取音轨…")
@@ -261,13 +287,16 @@ class Window(QMainWindow):
         self.loader.start()
 
     def _loaded(self, keep_input: bool) -> None:
+        """加载线程结束后的回调：成功就构建轨道视图，失败则显示错误喵。"""
         loader = self.loader
+        # 关窗途中或状态已被清掉，就别再碰控件
         if loader is None or self.closing:
             return
         self.loader = None
         loader.deleteLater()
         session = loader.result
         if session is None:
+            # 分解后重载失败时提示工程已经保存到哪儿，避免用户以为白干了
             detail = (
                 f"工程已保存至 {loader.path}。{loader.error}"
                 if keep_input
@@ -282,6 +311,7 @@ class Window(QMainWindow):
         self.title.setToolTip(str(session.source))
         self.setWindowTitle(session.name + " · BVR")
         self.meta.setText(f"{session.rate / 1000:g} kHz  ·  {session.channels} ch")
+        # 已经打开工程时，主按钮变成“打开输出目录”；否则还是“分解音轨”
         self.action.setText("打开输出目录" if session.project else "分解音轨")
         self.action.setAccessibleName(self.action.text())
         self.action.setToolTip(str(session.project) if session.project else "分解音轨")
@@ -294,6 +324,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def _build_lanes(self) -> None:
+        """根据当前 `session` 重建顶部标尺和每一条 `TrackRow`，并接好定位/试听/静音信号喵。"""
         assert self.session is not None
         seconds = self.monitor.length / self.monitor.rate
         pane = QWidget()
@@ -301,6 +332,7 @@ class Window(QMainWindow):
         layout = QVBoxLayout(pane)
         layout.setSpacing(4)
         layout.setContentsMargins(20, 6, 20, 16)
+        # 第一行是“音轨”标题 + 纯标尺，左侧宽度与 TrackRow 侧栏一致
         ruler = QHBoxLayout()
         ruler.setSpacing(0)
         label = QLabel("音轨")
@@ -316,6 +348,7 @@ class Window(QMainWindow):
         for index, lane in enumerate(self.session.lanes):
             row = TrackRow(lane, index, seconds)
             row.axis.seek.connect(self.seek)
+            # 用默认参数把 index 绑进 lambda，免得闭包全指向最后一个 index
             row.audition.clicked.connect(
                 lambda _, i=index: self.toggle(i, audition=True)
             )
@@ -327,6 +360,10 @@ class Window(QMainWindow):
         self.duration.setText("/ " + clock(seconds, True))
 
     def toggle(self, solo: int | None, *, audition: bool = False) -> None:
+        """切换某条轨道的播放/暂停；同一目标正在播就暂停，否则切过去播喵。
+
+        `audition=True` 表示点了单轨试听，会先解除该轨静音。播放失败只提示不崩溃。
+        """
         if self.session is None:
             return
         try:
@@ -341,20 +378,26 @@ class Window(QMainWindow):
         self.refresh()
 
     def _mute(self, index: int, muted: bool) -> None:
+        """切换指定轨道的静音状态并立刻刷新界面喵。"""
         self.monitor.mute(index, muted)
         self.refresh()
 
     def seek(self, fraction: float) -> None:
+        """按比例定位监听播放位置并刷新界面喵。"""
         self.monitor.seek(fraction)
         self.refresh()
 
     def refresh(self) -> None:
+        """定时刷新播放位置、各轨道高亮以及播放条按钮文字与图标喵。
+
+        播放中会启动 33 ms 定时器；检测到已停止时停表并释放输出流。
+        """
         playing, solo = self.monitor.playing, self.monitor.solo
         if playing and not self.timer.isActive():
             self.timer.start()
         elif not playing:
             self.timer.stop()
-            self.monitor.pause()  # release the output device once playback drains
+            self.monitor.pause()  # 播放耗尽后释放输出设备
         if not self.axis:
             return
         frame = self.monitor.frame
@@ -363,6 +406,7 @@ class Window(QMainWindow):
         self.axis.fraction = fraction
         self.axis.update()
         for index, row in enumerate(self.rows):
+            # active 只有在“正在播且该轨有声”时才为真
             row.refresh(
                 fraction,
                 playing,
@@ -370,6 +414,7 @@ class Window(QMainWindow):
                 index in self.monitor.muted,
                 index == solo,
             )
+        # 播放状态或独奏目标变了才重设按钮文字和图标
         if self._transport_state != (playing, solo):
             self._transport_state = playing, solo
             for control, target, name in (
@@ -388,11 +433,13 @@ class Window(QMainWindow):
                 )
 
     def _action(self) -> None:
+        """主操作按钮：已打开工程时打开输出目录，否则选个父目录开始分解喵。"""
         if self.session is None or self.loader or self.stage:
             return
         if self.session.project:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.project)))
             return
+        # 默认定位到源文件所在目录，省得用户自己找
         parent = QFileDialog.getExistingDirectory(
             self, "选择工程保存位置", str(self.session.source.parent)
         )
@@ -400,6 +447,10 @@ class Window(QMainWindow):
             self.decompose(Path(parent))
 
     def decompose(self, parent: Path) -> None:
+        """在 `parent` 下建隐藏的临时目录，起子进程跑 `bvr decompose` 喵。
+
+        临时目录前缀 `.bvr-`，分解产物先写到其中的 `project` 子目录，完成后再改名为正式工程。
+        """
         if self.session is None or self.stage or self.loader:
             return
         try:
@@ -419,23 +470,28 @@ class Window(QMainWindow):
             args.extend(["--models-dir", self.models_dir])
         self.status("正在分解音轨…")
         self._controls()
+        # 用当前解释器跑模块入口，确保和界面同一套依赖
         self.process.start(sys.executable, args)
 
     def _process_error(self, error: QProcess.ProcessError) -> None:
+        """子进程启动失败时清理临时目录并提示错误喵。"""
         if error == QProcess.ProcessError.FailedToStart:
             self._clear_stage()
             self.status(self.process.errorString(), error=True)
 
     def _clear_stage(self) -> None:
+        """清理并置空临时暂存目录，同时刷新按钮状态喵。"""
         if self.stage:
             self.stage.cleanup()
             self.stage = None
         self._controls()
 
     def _decomposed(self, code: int, exit_status: QProcess.ExitStatus) -> None:
+        """分解子进程结束的回调：成功就把工程改名到最终位置并重新加载，失败则报错清场喵。"""
         if self.closing or self.stage is None or self.session is None:
             return
         if code or exit_status != QProcess.ExitStatus.NormalExit:
+            # 只取 stderr 最后一行当提示，前面的堆栈太长了
             details = (
                 bytes(self.process.readAllStandardError().data())
                 .decode(errors="replace")
@@ -448,6 +504,7 @@ class Window(QMainWindow):
         base = self.session.source.stem + ".bvr"
         parent = staged.parent.parent
         try:
+            # 从 <name>.bvr 开始递增后缀，找一个还不存在的名字
             for suffix in count(1):
                 target = parent / (base if suffix == 1 else f"{base}-{suffix}")
                 if target.exists() or target.is_symlink():
@@ -456,7 +513,7 @@ class Window(QMainWindow):
                     staged.rename(target)
                 except OSError as exc:
                     if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
-                        continue  # another instance just published this name
+                        continue  # 别的实例刚好抢先占了这个名字
                     raise
                 break
         except OSError as exc:
@@ -464,9 +521,11 @@ class Window(QMainWindow):
             self._clear_stage()
             return
         self._clear_stage()
+        # keep_input=True 让重载后保留原输入轨的静音和播放位置
         self.open_path(target, keep_input=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        """关窗时停定时器、停播放、杀子进程、清临时目录，并等加载线程收尾喵。"""
         self.closing = True
         self.timer.stop()
         self.monitor.pause()
@@ -480,6 +539,8 @@ class Window(QMainWindow):
 
 
 def run(path: Path | None, models_dir: str | None) -> int:
+    """创建 QApplication 和主窗口，可选地直接打开 `path`，返回事件循环退出码喵。"""
+    # 只传程序名，避免 Qt 去解析界面自己用不到的命令行参数
     app = QApplication(sys.argv[:1])
     app.setApplicationName("BVR")
     app.setStyle("Fusion")

@@ -1,4 +1,4 @@
-"""Metadata assembly for a rendered decomposition project."""
+"""给渲染好的分解项目组装对外输出的 metadata 字典喵。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
 
 class ProjectMetadataMixin(_DecomposerContext):
-    """Assemble the public timeline metadata from actual runtime collaborators."""
+    """根据运行时真正参与协作的对象，拼出对外的 timeline metadata 喵。"""
 
     def _build_project_metadata(
         self,
@@ -31,7 +31,9 @@ class ProjectMetadataMixin(_DecomposerContext):
         music_first: _MusicFirstState | None,
         gain: float,
     ) -> dict[str, object]:
+        """返回写进结果的 metadata 字典；`music_first` 为 None 时相关字段降级成空值喵。"""
         cfg = self.config
+        # speaker_count_estimated 为真表示 num_speakers == -1，即说话人数由算法估计
         return {
             "analysis_sample_rate": self.sample_rate,
             "max_speakers": cfg.max_speakers,
@@ -70,6 +72,8 @@ class ProjectMetadataMixin(_DecomposerContext):
             "soundtrack_background_turns": list(music_first.soundtrack_background_turns)
             if music_first
             else [],
+            # 路由判定按固定优先级从高到低匹配：music_first 优先，其次看候选的 origins 里
+            # 有没有更“强”的来源标记，最后兜底 conventional。
             "separation_route": (
                 f"music_first:{music_first.route}"
                 if music_first is not None
@@ -110,6 +114,7 @@ class ProjectMetadataMixin(_DecomposerContext):
                 else "conventional"
             ),
             "music_first_reconstruction_error": (
+                # 重建成 6 位小数就够了，太详细反而显得心虚喵
                 round(music_first.reconstruction_error, 6)
                 if music_first is not None
                 else None
@@ -147,6 +152,7 @@ class ProjectMetadataMixin(_DecomposerContext):
                 and music_first.overlap_residual_ratio is not None
                 else None
             ),
+            # 只有真的存在 overlap 记录时才把这些字段展开进字典，空列表就不占位置
             **(
                 {
                     "music_first_verified_overlap_intervals": list(
@@ -159,6 +165,7 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if music_first and music_first.verified_overlap_intervals
                 else {}
             ),
+            # 把被搬走的 singing 区间也一起报出来，有才报，没有就算了
             **(
                 {
                     "music_first_transferred_singing_intervals": list(
@@ -208,6 +215,7 @@ class ProjectMetadataMixin(_DecomposerContext):
             ),
             "extraction_consistency_enabled": cfg.enforce_extraction_consistency,
             "crosstalk_gating_enabled": cfg.enable_crosstalk_gating,
+            # 所有候选累计被 crosstalk gating 压掉的秒数，保留 3 位小数
             "crosstalk_gated_seconds": round(
                 sum(candidate.crosstalk_gated_seconds for candidate in candidates),
                 3,
@@ -215,6 +223,7 @@ class ProjectMetadataMixin(_DecomposerContext):
             "voiceprint_model": cfg.voiceprint_model,
             "gallery_guided_requested": cfg.gallery_guided,
             "gallery_recursive_separation": any(
+                # 这三个 origin 都算递归式 gallery 分离；命中任一即可
                 origin
                 in (
                     "sepformer:gallery_recursive",

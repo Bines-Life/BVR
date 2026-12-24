@@ -1,8 +1,7 @@
-"""Unsupervised speaker clustering and speaker-count estimation.
+"""无监督说话人聚类与说话人数估计喵。
 
-The package operates on speaker embeddings only. It deliberately has no
-dependency on the voiceprint gallery: the goal is to partition one recording
-into distinct anonymous speakers, not to recognize enrolled identities.
+本包只吃 speaker embedding，故意不依赖声纹库：目标是把一段录音切成若干个匿名说话人，
+而不是认出某个已注册的身份，杂鱼别搞混啦。
 """
 
 from __future__ import annotations
@@ -50,6 +49,7 @@ __all__ = [
 def _weighted_silhouette(
     distance: np.ndarray, labels: np.ndarray, weights: np.ndarray
 ) -> tuple[float, np.ndarray]:
+    """按样本权重计算平均轮廓系数，返回 `(总分, 逐点轮廓值)` 喵。"""
     return _weighted_silhouette_impl(distance, labels, weights)
 
 
@@ -60,6 +60,7 @@ def _partition(
     tree: np.ndarray,
     count: int,
 ) -> tuple[np.ndarray, tuple[np.ndarray, ...], float, np.ndarray] | None:
+    """按给定簇数切 AHC 树并返回 `(labels, centroids, score, components)`，簇数凑不齐返回 `None`。"""
     return _partition_impl(
         matrix,
         distance,
@@ -76,6 +77,7 @@ def _spectral_embedding(
     *,
     neighbors: int = 30,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """把相似度矩阵转成归一化拉普拉斯最小特征对，返回按特征值降序排列的 `(特征值, 特征向量)`。"""
     return spectral_embedding(matrix, max_speakers, neighbors=neighbors)
 
 
@@ -85,6 +87,7 @@ def _spectral_partition(
     distance: np.ndarray,
     weights: np.ndarray,
 ) -> tuple[np.ndarray, float, np.ndarray] | None:
+    """在谱嵌入向量上做 k-means，返回最佳一次运行的 `(labels, silhouette, components)`。"""
     return spectral_partition(
         eigenvectors,
         count,
@@ -111,22 +114,16 @@ def cluster_speaker_embeddings(
     spectral_neighbors: int = 30,
     complete_linkage: bool = True,
 ) -> SpeakerClusteringResult:
-    """Cluster anonymous speaker embeddings and estimate the speaker count.
+    """对匿名说话人 embedding 聚类并估计说话人数喵。
 
-    Complete-linkage agglomerative clustering is evaluated for every candidate
-    cluster count. A duration-weighted cosine silhouette selects the partition;
-    ``min_silhouette`` acts as the evidence barrier for choosing more than one
-    speaker, and ``min_cluster_weight_ratio`` rejects tiny outlier clusters.
-    A small-sample complexity penalty discourages isolated transition units
-    from inflating the speaker count in short recordings.
-    In ``spectral`` mode, a local-scaling k-nearest-neighbor affinity graph
-    estimates the count from the largest normalized-Laplacian eigengap. AHC
-    and spectral k-means partitions are then compared at that count using
-    weighted silhouette, keeping whichever partition is cleaner. When the
-    graph supplies no usable multi-speaker gap, representative evaluation
-    falls back to duration-weighted silhouette selection instead of forcing
-    one speaker. When ``num_speakers`` is positive, model selection is skipped
-    and that count is forced.
+    会在每个候选簇数上评估全连接（complete-linkage）层次聚类，用按时长加权的
+    cosine silhouette 选划分：`min_silhouette` 是判定“不止一个说话人”的证据门槛，
+    `min_cluster_weight_ratio` 用来否决极小的离群簇；小样本时还会施加复杂度惩罚，
+    免得短录音里零星的过渡片段把人数撑大。
+    `spectral` 模式下，先用局部缩放 kNN 亲和图和归一化拉普拉斯的最大特征间隙
+    估计人数，再在该人数上用加权 silhouette 比较 AHC 与谱 k-means 两种划分并留更干净的那个；
+    如果图给不出可用的多说话人间隙，就退回按时长加权 silhouette 选代表，
+    而不是硬凑成单人。`num_speakers` 为正数时跳过模型选择，直接强制该人数。
     """
     if max_speakers < 1:
         raise ValueError("max_speakers must be positive")
@@ -146,12 +143,14 @@ def cluster_speaker_embeddings(
         raise ValueError("spectral_neighbors must be at least 2")
     if max_eigengap_candidates < 1:
         raise ValueError("max_eigengap_candidates must be positive")
+    # `-1` 是“让算法自己猜人数”的哨兵值，其余非正数或 0 都算非法输入。
     known_count = int(num_speakers)
     if known_count != -1 and known_count < 1:
         raise ValueError("num_speakers must be -1 or positive")
 
     matrix, weight_vector = _normalize_embeddings(embeddings, weights)
     sample_count = len(matrix)
+    # 退化情况：没有样本，或只有一个样本，下面单独短路，不进入聚类流程。
     if sample_count == 0:
         return SpeakerClusteringResult(
             labels=(),
@@ -178,6 +177,7 @@ def cluster_speaker_embeddings(
             method="complete-linkage+silhouette" if complete_linkage else "centroid",
         )
 
+    # 只有两个样本时层次聚类退化，直接按 cosine 距离、时长占比和人数上限人工判定能否拆分。
     linkage_method = "complete" if complete_linkage else "average"
     distance = _cosine_distance(matrix)
     if known_count == -1 and sample_count == 2:
@@ -218,6 +218,7 @@ def cluster_speaker_embeddings(
     tree = linkage(squareform(distance, checks=False), method=linkage_method)
 
     if known_count > 0:
+        # 指定了人数就跳过模型选择，但受样本数和 `max_speakers` 上限约束。
         forced = min(known_count, sample_count, max_speakers)
         partition = _partition(matrix, distance, weight_vector, tree, forced)
         if partition is None:
@@ -235,7 +236,9 @@ def cluster_speaker_embeddings(
             method=f"{linkage_method}-linkage",
         )
 
+    # 谱模式至少要 32 个样本，图上的 kNN 结构与特征间隙才稍微靠得住。
     if count_mode == "spectral" and sample_count >= 32:
+        # 给“单样本簇”留出余地，簇数最多到 `sample_count - 2`。
         max_count = min(max_speakers, sample_count - 2)
         if max_count >= 1:
             spectral_result = select_spectral_result(
@@ -263,11 +266,13 @@ def cluster_speaker_embeddings(
             if spectral_result is not None:
                 return spectral_result
 
+    # 兜底路径：逐个候选簇数（2..maximum）切树，用加权 silhouette 减复杂度惩罚打分。
     maximum = min(max_speakers, sample_count - 1)
     scores_by_count: dict[int, float] = {}
     best: tuple[int, np.ndarray, tuple[np.ndarray, ...], float, np.ndarray] | None = (
         None
     )
+    # silhouette 理论下限是 -1，取 -2 作为“还没有任何候选”的初值。
     best_score = -2.0
     for count in range(2, maximum + 1):
         partition = _partition(matrix, distance, weight_vector, tree, count)
@@ -277,13 +282,16 @@ def cluster_speaker_embeddings(
         totals = [
             float(np.sum(weight_vector[labels == label])) for label in range(count)
         ]
+        # 任何一簇的权重占比低于阈值就整组否决，防止孤立片段自成一类。
         if min(totals) / float(np.sum(weight_vector)) < min_cluster_weight_ratio:
             continue
+        # 复杂度惩罚随人数线性增长、按样本数归一化，簇越多扣得越狠。
         selection_score = score - complexity_penalty * ((count - 1) / sample_count)
         scores_by_count[count] = selection_score
         if selection_score > best_score + 1e-9:
             best_score = selection_score
             best = (count, labels, centroids, score, components)
+        # 分数打平时选更少的人数，别问，问就是奥卡姆剃刀喵。
         elif (
             abs(selection_score - best_score) <= 1e-9
             and best is not None
@@ -292,6 +300,7 @@ def cluster_speaker_embeddings(
             best = (count, labels, centroids, score, components)
 
     candidate_scores = sorted(scores_by_count.items())
+    # 没有任何候选过线，或者最好成绩还够不到 `min_silhouette`，就老老实实退回单人。
     if best is None or best_score < min_silhouette:
         partition = _partition(matrix, distance, weight_vector, tree, 1)
         assert partition is not None

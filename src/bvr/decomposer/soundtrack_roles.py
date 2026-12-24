@@ -1,4 +1,4 @@
-"""Apply verified local transfers between the speech stems and the singing stem."""
+"""在 speech stem 与 singing stem 之间执行已验证的局部搬运喵。"""
 
 from dataclasses import replace
 from itertools import pairwise
@@ -21,6 +21,8 @@ from .sung_evidence import correlation, scores
 
 
 def _regions(song, tracks, length, rate):
+    """把 song 区间向两侧扩 2.5 秒后切成不超过 8 秒的小窗，逐个 yield 样本范围与当前角色。"""
+    # 在边界处并入所有 song 与 clip 的起止点，保证小窗不跨过任何角色变化。
     near = merge_intervals(
         [(max(0, s - 2.5), min(length / rate, e + 2.5)) for s, e in song]
     )
@@ -29,8 +31,10 @@ def _regions(song, tracks, length, rate):
         for s, e in [*song, *[(s, e) for t in tracks for s, e, _ in t.clips]]:
             edges.update(k for k in (s, e) if a < k < b)
         for s, e in pairwise(sorted(edges)):
+            # 短于 0.6 秒的碎片窗口没有统计意义，跳过。
             if e - s < 0.6:
                 continue
+            # 每窗不超过 8 秒，取中点判断该窗是否在 song 里、覆盖哪些 track。
             for lo, hi in pairwise(np.linspace(s, e, ceil((e - s) / 8) + 1)):
                 mid = (lo + hi) / 2
                 yield (
@@ -46,8 +50,10 @@ def _regions(song, tracks, length, rate):
 
 
 def correct_roles(engine, state, mix, tracks, song):
+    """逐窗判断说话人与歌手的归属，只在证据充分时搬运音频；返回新 tracks、song、编辑区间和歌唱区间。"""
     rate = engine.sample_rate
     cues = spoken_cues(engine, tracks)
+    # 先给已知歌唱区间建立参考：至少 0.8 秒、非静音，记录 embedding 与 singing 分数。
     song_refs = []
     for a, b in state.vocal_music_intervals:
         if b - a < 0.8:
@@ -72,13 +78,16 @@ def correct_roles(engine, state, mix, tracks, song):
         sl = slice(lo, hi)
         v = state.vocals_scaled[sl]
         x = mix[sl]
+        # 静音窗（均方 < 1e-8）没有可判定的内容。
         if np.mean(v * v) < 1e-8:
             continue
+        # 只保留在这个窗里能量不低于 vocal stem 16% 的 track。
         active = [
             i
             for i in active
             if np.linalg.norm(tracks[i].audio[sl]) > 0.16 * np.linalg.norm(v)
         ]
+        # 已知歌曲区间里还活跃的 track 已超过两个、或 song 与 speech 同时活跃，太乱不处理。
         if len(active) > 2 or (in_song and active):
             continue
         proposals = {}
@@ -92,6 +101,7 @@ def correct_roles(engine, state, mix, tracks, song):
         else:
             if len(active) > 1:
                 continue
+            # 没有成对分离结果时退回到 prompt 提取；在已知歌曲区间还可试共识 turn 和短插话。
             answer = prompted_part(engine, x, v, cues, lo, hi)
             if answer is None and in_song and not active:
                 extra = consensus_turn(
@@ -116,6 +126,7 @@ def correct_roles(engine, state, mix, tracks, song):
             idx, y = answer
         if active and idx not in active:
             continue
+        # 两个说话人同时活跃时，要求成对分离确认了歌手，再把另一人的歌声成分搬进 song。
         if len(active) > 1:
             if pair is None or not has_singer:
                 continue
@@ -155,24 +166,23 @@ def correct_roles(engine, state, mix, tracks, song):
             continue
         new = _fade_regions(y, rate, spans, fade_ms=engine.config.fade_ms)
         repeated = None
+        # prompt 估计可能词对但电平不对，于是 song 里会留下一条变小的副本。
         if in_song and pair is None and not consensus:
-            # The prompted estimate can have the correct words at the wrong
-            # level. Otherwise an attenuated copy remains audible in the song.
+            # 先做残差投影补电平，再检查是否还有重复词可以回收。
             delta = restore_projection(v, x, new, rate)
             if delta is not None:
                 new += delta
             try:
                 repeated = remaining_words(engine, x, v, new, cues, idx, lo, hi)
             except (BvrError, RuntimeError, ValueError, OSError):
-                pass  # Keep the initial, independently supported dialogue estimate.
+                pass  # 保留最初那份独立有依据的对话估计，别把整段回退掉。
             if repeated is not None:
                 new += repeated
         old = tracks[idx].audio[sl]
         t = out[idx]
         clips = list(t.clips)
         if active:
-            # Only transfer a component out of an existing speaker if the
-            # remainder is independently recognizable as sung, not another word.
+            # 只有剩余的波形能独立地被认作歌唱而不是另一个词时，才从已有说话人身上搬走。
             left = old - new
             ds = scores(engine, left)
             if np.linalg.norm(left) < 0.15 * np.linalg.norm(old) or (
@@ -185,6 +195,7 @@ def correct_roles(engine, state, mix, tracks, song):
             song[sl] += left
             sung.append((lo / rate, hi / rate))
         else:
+            # 匿名 track 在已知歌曲区间里，只保留 speech 之外还像本人朗读的爆发段，并从 song 扣除。
             if in_song:
                 refs = [
                     t.audio[c.lo : min(c.hi, c.lo + 5 * rate)]
@@ -197,6 +208,7 @@ def correct_roles(engine, state, mix, tracks, song):
                 song[sl] -= new
             clips.extend(((lo / rate + s, lo / rate + e, 0.85) for s, e in spans))
             clips.sort()
+        # 新增 clip 置信度统一 0.85，排序后写回；来源标签按触发路径组合。
         signal = t.audio.copy()
         signal[sl] = new
         out[idx] = replace(

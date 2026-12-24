@@ -1,4 +1,4 @@
-"""Lazy 16 kHz LibriMix witnesses, using the TorchAudio Conv-TasNet masking network."""
+"""惰性加载的 16 kHz LibriMix 参考分离器，基于 TorchAudio 的 Conv-TasNet 掩码网络喵。"""
 
 from __future__ import annotations
 
@@ -13,13 +13,14 @@ from ..models.sync import wideband_checkpoint
 
 
 def _load(checkpoint: Path, sources: int = 3):
+    """加载 Asteroid 训练好的 Conv-TasNet 权重，把参数名映射到 TorchAudio 后返回 eval 模式网络。"""
     import torch
     from torchaudio.models import ConvTasNet
 
     net = ConvTasNet(num_sources=sources, enc_kernel_size=32, msk_activate="relu")
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
-    # Same noncausal architecture. Only the parameter names and the encoder /
-    # decoder padding differ from Asteroid's published training implementation.
+    # 架构一样都是非因果的，只是参数名和 encoder / decoder 的 padding 跟
+    # Asteroid 公开的训练实现不同，所以要按这张表改名喵。
     names = (
         ("encoder.filterbank._filters", "encoder.weight"),
         ("decoder.filterbank._filters", "decoder.weight"),
@@ -36,21 +37,26 @@ def _load(checkpoint: Path, sources: int = 3):
     )
     mapped = {}
     for key, tensor in state.items():
-        # The residual after the last block is unused by both decoders.
+        # 最后一个 block 之后的残差两套 decoder 都用不到，直接跳过不加载。
         if key in {"masker.TCN.23.res_conv.weight", "masker.TCN.23.res_conv.bias"}:
             continue
         for old, new in names:
             key = key.replace(old, new)
         mapped[key] = tensor
+    # strict=True：改名后必须完全对上，少一个参数就说明映射表错了。
     net.load_state_dict(mapped, strict=True)
     return net.eval()
 
 
 class WidebandSeparator:
+    """惰性加载的 Conv-TasNet 参考分离器，支持 2 路或 3 路说话人喵。"""
+
     def __init__(self, root: Path, download: bool, *, sources: int = 3):
+        """校验路数并选定对应的 LibriMix 权重资产，网络本身推迟到首次调用才加载。"""
         if sources not in (2, 3):
             raise ValueError("Expected a two- or three-speaker checkpoint")
         self.sources = sources
+        # 2 路和 3 路各有一套预训练权重，别拿错了。
         self.asset = CONVTASNET_LIBRI2MIX if sources == 2 else CONVTASNET_LIBRI3MIX
         self.root = root
         self.download = download
@@ -60,11 +66,13 @@ class WidebandSeparator:
 
     @property
     def available(self) -> bool:
+        """已尝试加载则以网络是否就绪为准；未尝试时看能否下载或本地已有权重文件。"""
         if self._attempted:
             return self._net is not None
         return self.download or (self.root / self.asset.filename).is_file()
 
     def separate(self, audio: np.ndarray) -> np.ndarray | None:
+        """对波形做 Conv-TasNet 分离，返回 `(sources, len(audio))` 的提议数组；失败返回 `None`。"""
         with self._lock:
             if not self._attempted:
                 self._attempted = True
@@ -75,6 +83,7 @@ class WidebandSeparator:
                     if path is not None:
                         self._net = _load(path, self.sources)
                 except (ImportError, OSError, RuntimeError, ValueError, ModelError):
+                    # 缺 torchaudio、下载失败或权重异常都当不可用处理。
                     return None
             if self._net is None:
                 return None
@@ -84,16 +93,17 @@ class WidebandSeparator:
             x = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
             net = self._net
             with torch.inference_mode():
-                # Asteroid uses valid frames and zero-pads the unrepresented tail.
+                # Asteroid 用 valid 帧，未覆盖的尾部补零，这里手动复现同样的前向。
                 features = F.conv1d(x[None, None], net.encoder.weight, stride=16)
                 masked = net.mask_generator(features) * features[:, None]
                 y = F.conv_transpose1d(masked[0], net.decoder.weight, stride=16)[:, 0]
                 raw = F.pad(y, (0, len(x) - y.shape[-1])).numpy()
         if not np.isfinite(raw).all():
             return None
-        # Training is scale invariant. Restore the actual input level without
-        # assigning the reconstruction residual to any of the proposed speakers.
+        # 训练时尺度不变，这里用最小二乘还原输入的真实电平，
+        # 同时不把重建残差摊到任何一路提议说话人头上喵。
         gains, _, rank, _ = np.linalg.lstsq(raw.T.astype(float), audio, rcond=None)
+        # rank 不足说明各路线性相关，结果不可信，宁可不给提议。
         if rank != self.sources or not np.isfinite(gains).all():
             return None
         return (raw * gains[:, None]).astype(np.float32)

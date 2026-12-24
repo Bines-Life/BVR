@@ -1,4 +1,4 @@
-"""Group music-first speech turns into anonymous speaker candidates."""
+"""把 music-first 路线切出来的 speech turn 聚成匿名说话人 candidate 喵。"""
 
 from __future__ import annotations
 
@@ -22,12 +22,14 @@ def _embed_music_first_turn(
     embedder: SpeakerEmbedder,
     engine_config: EngineConfig,
 ) -> np.ndarray:
-    """Embed projected and unprojected views for stable turn identity."""
+    """对 projected 和 unprojected 两种视角各算一次 embedding，让 turn 身份更稳喵。"""
     sources = [clean_slice]
+    # 只有做过 accompaniment projection 的 turn 才需要再补上原始视角一起平均。
     if projected:
         sources.append(original_slice)
     parts: list[np.ndarray] = []
     for source in sources:
+        # 单个视角抽窗失败不算数，丢掉继续下一个，两个都不行才返回空数组喵。
         try:
             windows = extract_windows(embedder, source, engine_config)
             if windows:
@@ -53,7 +55,7 @@ def _group_music_first_turns(
     cfg: DecompositionConfig,
     sample_rate: int,
 ) -> tuple[list[_SpeechCandidate], list[str], int]:
-    """Mask each turn, cluster its embedding, and merge turns by speaker."""
+    """把每个 turn mask 出来、算 embedding、再按说话人相似度合并 turn 喵。"""
     turn_audio: list[np.ndarray] = []
     turn_embeddings: list[np.ndarray] = []
     turn_bounds: list[tuple[float, float, float]] = []
@@ -69,13 +71,14 @@ def _group_music_first_turns(
             end=end,
             fade_ms=cfg.fade_ms,
         )
+        # slice 是空的说明这段 turn 没落在信号范围内，跳过别往后面塞空 embedding。
         if clean_slice.size == 0:
             continue
         first = max(0, min(len(vocals_scaled), round(start * sample_rate)))
         last = max(first, min(len(vocals_scaled), round(end * sample_rate)))
-        # Keep both projected and original views when a turn was residualized.
-        # Projection is bounded and may be skipped on another turn of the same
-        # speaker; both views keep identity comparison stable.
+        # turn 被残差化过的话，projected 和原始两种视角都要留着喵。
+        # projection 是有界的，同一个说话人的另一个 turn 可能没做投影；
+        # 两个视角一起用，身份比较才不会被这种差异带偏。
         embedding = _embed_music_first_turn(
             clean_slice,
             vocals_scaled[first:last],
@@ -88,6 +91,7 @@ def _group_music_first_turns(
         turn_bounds.append((start, end, region.confidence))
         turn_residualized.append(projection != 0.0)
 
+    # 只有 embedding 非空的 turn 才有资格参与聚类，权重用 turn 时长喵。
     valid_indices = [
         index for index, embedding in enumerate(turn_embeddings) if embedding.size > 0
     ]
@@ -105,6 +109,7 @@ def _group_music_first_turns(
     ]
     warnings: list[str] = []
     fallback_count = 0
+    # embedding 拿不到的 turn 不能凭空造新说话人，只能保守地并进目前最大的那个组喵。
     if unavailable_indices:
         fallback_count = len(unavailable_indices)
         warnings.append(f"speech_turn_embedding_unavailable:{fallback_count}")
@@ -120,13 +125,16 @@ def _group_music_first_turns(
             mapped_groups[largest_group].sort()
         else:
             mapped_groups = [unavailable_indices]
+    # 组按最早出现的 turn 排序，cluster_id 才稳定，别指望字典序。
     mapped_groups.sort(key=lambda group: min(group))
 
     candidates: list[_SpeechCandidate] = []
     for cluster_id, group in enumerate(mapped_groups):
+        # 同一说话人的 turn 逐样本相加，重叠处自然叠加，不做归一化。
         group_audio = np.zeros(len(vocals_scaled), dtype=np.float32)
         for index in group:
             group_audio += turn_audio[index]
+        # 时长下限 1e-6 秒，防止加权平均时分母为零。
         durations = [
             max(1e-6, turn_bounds[index][1] - turn_bounds[index][0]) for index in group
         ]
@@ -150,6 +158,7 @@ def _group_music_first_turns(
             )
             / sum(durations)
         )
+        # origins 记录这个 candidate 是怎么来的：Spleeter 人声、是否有投影、是否有兜底喵。
         origins = ["spleeter:music_first_vocals"]
         if any(turn_residualized[index] for index in group):
             origins.append("accompaniment_projection")

@@ -1,4 +1,4 @@
-"""Match the exported WAVs to independent readers; no count or reference goes into BVR."""
+"""把导出的 WAV 对到独立朗读者上；人数和参考都不会喂给 BVR 喵。"""
 
 import os
 from pathlib import Path
@@ -25,6 +25,8 @@ from bvr.separation.wideband import WidebandSeparator
     ],
 )
 def test_unknown_count_crowded_dialogue(tmp_path, scene, without_pair):
+    """验证拥挤对话在未知人数下的分离，以及没有双人模型或证据含糊时的回退行为。"""
+    # 齿音类场景要读另一组环境变量里的素材目录喵。
     key = (
         "BVR_FIFTH_BAND_FIXTURES"
         if scene in {"61-own-sibilants", "61-high-fifth"}
@@ -39,7 +41,7 @@ def test_unknown_count_crowded_dialogue(tmp_path, scene, without_pair):
         models_dir=os.environ.get("BVR_MODELS_DIR"),
     )
     if without_pair:
-        # A pre-upgrade offline cache has all existing assets and no two-person model.
+        # 模拟升级前的离线缓存：现有资源齐全，但缺双人模型，走空目录就找不到。
         engine._pair_separator = WidebandSeparator(
             tmp_path / "empty", download=False, sources=2
         )
@@ -49,11 +51,12 @@ def test_unknown_count_crowded_dialogue(tmp_path, scene, without_pair):
     tracks = [t for t in timeline.tracks if t.kind is TrackKind.SPEECH]
     route = timeline.metadata["separation_route"]
     if without_pair:
+        # 缺双人模型时应退回常规路线，人数只按 5 人估出来。
         assert route == "conventional" and len(tracks) == 5
         return
     if scene in {"61-own-sibilants", "61-high-fifth"} and route == "conventional":
-        # On ambiguous upper-band evidence abstaining must actually preserve
-        # every previous stem, even the ones that the baseline misassigned.
+        # 上频带证据含糊时选择弃权，就必须真的保住每一条旧分轨，
+        # 连基线分错的那几条也不能动喵。
         engine._pair_separator = WidebandSeparator(
             tmp_path / "empty", download=False, sources=2
         )
@@ -61,6 +64,7 @@ def test_unknown_count_crowded_dialogue(tmp_path, scene, without_pair):
         engine.decompose((x, rate), fallback)
 
         def stems(d):
+            """把 tracks 目录下所有 wav 按文件名读成字节字典，方便整目录比对。"""
             return {f.name: f.read_bytes() for f in (d / "tracks").glob("*.wav")}
 
         assert stems(project) == stems(fallback)
@@ -68,7 +72,8 @@ def test_unknown_count_crowded_dialogue(tmp_path, scene, without_pair):
     refs = [sf.read(p, dtype="float32")[0] for p in sorted(q.glob("speech_*.wav"))]
     assert len(tracks) == len(refs) and route == "mono:verified_pair_auditions"
     waves = [sf.read(project / t.file, dtype="float32")[0] for t in tracks]
+    # 用 SI-SDR 矩阵加匈牙利匹配，确认每条轨都只对得上唯一一个人。
     scores = np.array([[si_sdr(e, r) for e in waves] for r in refs])
     rows, cols = linear_sum_assignment(-scores)
-    # Every reader must be independently usable, including the extra speaker.
+    # 每个朗读者都要能独立使用，多出来的第五个人也不例外喵。
     assert min(scores[rows, cols]) > (6 if len(refs) == 5 else 9)

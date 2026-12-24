@@ -1,4 +1,4 @@
-"""Blind residual peeling and diarization-anchored speech extraction."""
+"""盲残差剥离与以 diarization 为锚点的语音提取喵。"""
 
 from __future__ import annotations
 
@@ -9,27 +9,30 @@ from .types import _ConventionalState, _SpeechCandidate
 
 
 class SpeechPeelingMixin(_DecomposerContext):
-    """Extract remaining speakers from residuals and diarization anchors."""
+    """从残差和 diarization 锚点里继续挖出剩余的说话人。"""
 
     def _residual_identity_supported(
         self, state: _ConventionalState, candidate: _SpeechCandidate
     ) -> bool:
+        """判断残差里冒出的新候选是否有足够身份依据，可以单独给它一个新说话人 ID。"""
         seeds = state.frontend_candidates
         if len(seeds) < 3:
             return True
+        # 和前端已有候选太像的残差候选不收。
         if not self._is_novel_residual_candidate(candidate.embedding, seeds):
             return False
+        # 指定了人数、目标数没超过种子数、或没要求一致性时，无需额外复核。
         if (
             self.config.num_speakers > 0
             or state.estimated_target > len(seeds)
             or not self.config.enforce_extraction_consistency
         ):
             return True
-        # Distortion in a residual can give one known voice a low cosine to
-        # every seed. Require a repeatable voice before creating an extra ID.
+        # 残差失真可能让一个已知声音对所有 seed 的余弦都偏低，所以要先确认这声音可复现，再建新 ID。
         return self._stem_identity_views(candidate) is not None
 
     def _run_blind_peeling(self, state: _ConventionalState) -> None:
+        """反复提取残差里的主导声音并扣减，直到没有可用语音或达到尝试上限。"""
         cfg = self.config
         if not (
             self._extractor is not None
@@ -37,17 +40,16 @@ class SpeechPeelingMixin(_DecomposerContext):
             and state.allow_voxlock_residual
         ):
             return
+        # 候选池允许比 max_speakers 多留 2 个位置，搜索次数也封顶在 10 次。
         pool_limit = cfg.max_speakers + 2
-        # Search past rejected proposals while keeping their audio available
-        # to downstream extraction and to the rendered background.
+        # 搜索用单独的 `search_residual`：被拒的提案仍会扣除，避免反复提同一段，同时保留给下游。
         search_residual = state.residual
         attempts = 0
         max_attempts = min(cfg.max_speakers + 2, 10)
-        # Blind peeling proposes the dominant voice first. Match it to an
-        # anonymous prototype and gate inconsistent regions before subtracting
-        # it from the residual.
+        # 盲剥离先提取主导声音：先对到匿名 prototype 并门控掉不一致区域，再从残差中减去。
         while attempts < max_attempts and len(state.candidates) < pool_limit:
             attempts += 1
+            # 残差 RMS 低于 -48 dBFS 视为没东西可挖。
             residual_level = rms_dbfs(search_residual)
             if residual_level is None or residual_level < -48.0:
                 break
@@ -62,9 +64,7 @@ class SpeechPeelingMixin(_DecomposerContext):
             )
             if gated_ok is False:
                 state.crosstalk_fallbacks += 1
-            # Subtract only accepted candidate speech. Removing the raw proposal
-            # would erase regions gated as another speaker's leakage and block
-            # discovery on the next pass.
+            # 只减掉被接受的候选语音；直接减原始提案会把门控成别人串扰的区域也抹掉，下一轮就挖不到了。
             search_residual = search_residual - candidate.audio
             if not self._residual_identity_supported(state, candidate):
                 continue
@@ -79,11 +79,11 @@ class SpeechPeelingMixin(_DecomposerContext):
                 state.next_cluster_id,
             )
 
-        # Auto-enrollment only picks a loud window near the start. Re-seed from
-        # the strongest unvisited residual VAD anchor to recover later or quieter
-        # participants.
+        # 自动注册只会挑开头附近一个够响的窗口；所以要从未访问过的残差 VAD 锚点重新播种，
+        # 才能找回后面出现或声音更小的参与者。
         tried_anchors: set[int] = set()
         while attempts < max_attempts and len(state.candidates) < pool_limit:
+            # 每次重新归一化残差再跑 VAD，扣减后的电平分布会变。
             normalized_residual = normalize_level(
                 search_residual,
                 target_rms_dbfs=self._engine_config.target_rms_dbfs,
@@ -92,6 +92,7 @@ class SpeechPeelingMixin(_DecomposerContext):
             vad_segments = self._segmenter.segments(
                 normalized_residual, self.sample_rate
             )
+            # 用未尝试过的 VAD 段里得分最高的当锚点，按起始采样点去重。
             options = [
                 segment
                 for segment in vad_segments
@@ -112,6 +113,7 @@ class SpeechPeelingMixin(_DecomposerContext):
             attempts += 1
             reference = self._build_reference(
                 search_residual,
+                # 把锚点视作单人 diarization 段，借它构造 prompt 参考。
                 [
                     DiarizationSegment(
                         start=anchor.start_sample / self.sample_rate,
@@ -146,6 +148,8 @@ class SpeechPeelingMixin(_DecomposerContext):
             )
 
     def _extract_diarization_candidates(self, state: _ConventionalState) -> None:
+        """以 diarization 中尚未覆盖的说话人为锚点，逐个从残差里提取语音候选。"""
+        # 有 extractor、有 diarization、候选数没满，且允许残差提取或优先 diarization 提取。
         if not (
             self._extractor is not None
             and state.diarization is not None
@@ -156,18 +160,22 @@ class SpeechPeelingMixin(_DecomposerContext):
         assert state.reference_diarization is not None
         cfg = self.config
         all_segments = list(state.reference_diarization.segments)
+        # 按每个说话人最早出现的时间排序处理。
         for speaker, segments in sorted(
             state.reference_diarization.by_speaker().items(),
             key=lambda item: min(seg.start for seg in item[1]),
         ):
+            # 候选已满或该说话人已在其他候选里覆盖过，直接继续。
             if len(state.candidates) >= state.target_count:
                 break
             if speaker in state.covered_clusters:
                 continue
             solo = self._solo_segments(all_segments, speaker)
+            # 该说话人独占段不足 0.5 秒，锚点太薄不可靠。
             if sum(item.duration for item in solo) < 0.5:
                 continue
             reference = self._build_reference(state.residual, solo)
+            # 参考低于 -50 dBFS（缺失时按 -120 计）说明残差里根本没这个人。
             if reference is None or (rms_dbfs(reference) or -120.0) < -50.0:
                 continue
             proposed = self._extractor.extract(state.residual, reference=reference)
@@ -189,9 +197,11 @@ class SpeechPeelingMixin(_DecomposerContext):
                 candidate.cluster_id = speaker
                 candidate.cluster_similarity = similarity
                 candidate.competitor_similarity = competitor
+                # 整轨相似度不达标就记为 mismatch 并拒收，防止张冠李戴。
                 if not self._whole_track_matches(similarity):
                     state.mismatch_rejections += 1
                     continue
+                # 用同说话人 prototype 做区域门控，保留够长的部分，否则记一次回退。
                 gated = self._gate_candidate_regions(candidate, target, rivals)
                 minimum_kept = max(
                     cfg.min_speaker_track_seconds,
@@ -203,6 +213,7 @@ class SpeechPeelingMixin(_DecomposerContext):
                     state.crosstalk_fallbacks += 1
             else:
                 candidate.cluster_id = speaker
+            # 前端已有至少 3 个候选时，残差候选必须足够新颖才收。
             if len(
                 state.frontend_candidates
             ) >= 3 and not self._is_novel_residual_candidate(
@@ -211,6 +222,7 @@ class SpeechPeelingMixin(_DecomposerContext):
                 continue
             state.residual = state.residual - candidate.audio
             state.covered_clusters.add(speaker)
+            # 与已有候选重复就合并，不重复占位。
             duplicate = self._duplicate_index(candidate, state.candidates)
             if duplicate is None:
                 state.candidates.append(candidate)
@@ -219,6 +231,7 @@ class SpeechPeelingMixin(_DecomposerContext):
             if existing.cluster_id is None:
                 candidate.cluster_id = speaker
             merged = self._merge_candidates(existing, candidate)
+            # 非 diarization 自建的 cluster 合并后要同步更新 prototype 向量。
             if (
                 existing.cluster_id is not None
                 and existing.cluster_id not in state.diarization_cluster_ids

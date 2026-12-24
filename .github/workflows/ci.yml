@@ -22,3 +22,15 @@ jobs:
       - run: mypy src/bvr
       - run: pytest -q -m 'not integration'
 
+      - name: Cache ASR test models
+        if: matrix.python-version == '3.12' && matrix.os != 'ubuntu-latest'
+        uses: actions/cache@v4
+        with:
+          path: .bvr-cache/asr-models
+          key: asr-models-${{ hashFiles('src/bvr/models/manifest.py') }}
+      - name: Transcribe real speech on CPU
+        if: matrix.python-version == '3.12' && matrix.os != 'ubuntu-latest'
+        env:
+          BVR_RUN_ASR_INTEGRATION: '1'
+          BVR_MODELS_DIR: .bvr-cache/asr-models
+        run: pytest -q tests/test_integration_asr.py

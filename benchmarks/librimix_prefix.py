@@ -1,4 +1,4 @@
-"""Score fixed rows of the Libri2Mix and Libri3Mix clean/min test recipes."""
+"""给 Libri2Mix / Libri3Mix 的 clean、min 测试配方里固定行打分喵，每批行号都提前定好。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import soundfile as sf
 from scored_dialogue import score_mixtures
 from stereo_sources import fetch_files
 
+# 钉死 LibriMix 仓库提交号和配方 CSV 的哈希，防止上游改动让行号错位喵。
 REVISION = "b898ca375c03e4039cdb3dbe3dd485aad58ec7d1"
 RECIPES = {
     2: "e3d4dc64a03fbbb00ba807a821df2994dbc0c3a9c6fe6a176cfa14949bd8624e",
@@ -21,6 +22,7 @@ RECIPES = {
 }
 
 
+# 每批 = (起始行下标, 结束行下标, 配套的素材清单文件名)，行号互不重叠方便做 holdout 喵。
 _BATCHES = {
     "first": (0, 5, "librimix_sources.json"),
     "next": (5, 15, "librimix_next_sources.json"),
@@ -34,17 +36,23 @@ _BATCHES = {
 
 
 def cases(root, fetch, *, batch="first"):
+    """按批读取素材和配方，校验哈希后产出 (用例名, 混音, 参考轨) 喵。
+
+    2mix 的前两行还会额外产出一个单人对照用例；所有参考轨按配方里的增益缩放喵。
+    """
     start, stop, name = _BATCHES[batch]
     manifest = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sources = {k + ".flac": v for k, v in manifest.items()}
     if fetch:
         fetch_files(root, sources)
+    # 素材逐条校验哈希，没斜杠老板家的文件被动过手脚喵。
     for name, (_, checksum) in sources.items():
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != checksum:
             raise ValueError(f"Invalid LibriSpeech sample: {name}")
     for count, digest in RECIPES.items():
         path = root / f"libri{count}mix_test-clean.csv"
         if fetch and not path.exists():
+            # 没现成配方就从固定提交的 GitHub Raw 地址拉一份并校验喵。
             url = f"https://raw.githubusercontent.com/JorisCos/LibriMix/{REVISION}/metadata/Libri{count}Mix/{path.name}"
             with urlopen(url, timeout=30) as f:
                 payload = f.read()
@@ -54,6 +62,7 @@ def cases(root, fetch, *, batch="first"):
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Invalid manifest: {path}")
         with path.open(newline="") as f:
+            # islice 取 [start, stop) 行，起始行号按 1 起计，所以 j 从 start+1 开始编喵。
             for j, row in enumerate(islice(csv.DictReader(f), start, stop), start + 1):
                 refs = []
                 for i in range(1, count + 1):
@@ -64,9 +73,11 @@ def cases(root, fetch, *, batch="first"):
                     if rate != 16000 or x.ndim != 1:
                         raise ValueError(f"Expected mono 16 kHz: {src}")
                     refs.append(x * float(row[f"source_{i}_gain"]))
+                # 截到最短那条的长度，让混音和参考轨严格等长喵。
                 n = min(map(len, refs))
                 refs = [z[:n] for z in refs]
                 yield f"{count}mix-{j:02}", sum(refs), refs
+                # 2mix 的前两行额外给一个单人对照，检验模型不会凭空多拆出人来喵。
                 if count == 2 and j in (start + 1, start + 2):
                     yield f"single-{j:02}", refs[0], refs[:1]
 
@@ -100,6 +111,7 @@ if __name__ == "__main__":
     args = p.parse_args()
     scenes = cases(args.sources, args.fetch, batch=args.batch)
     if args.seconds is not None:
+        # --seconds 会把混音和参考轨统一截成固定时长前缀，用来测短音频行为喵。
         if not 0 < args.seconds < float("inf") or round(16000 * args.seconds) < 1:
             p.error("--seconds must cover at least one sample")
         stop = round(16000 * args.seconds)

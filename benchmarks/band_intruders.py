@@ -1,4 +1,4 @@
-"""Check that bright consonants follow their speaker without taking a fourth voice with them."""
+"""检查明亮的辅音会不会跟着自己的说话人走，而不会顺手把第四个声音也打包进去喵。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from scored_dialogue import score_mixtures
 
 
 def cases(sources, fetch=False):
-    # Reading the fixed recipes also verifies the hashes of the two added readers.
+    """产出固定配方的入侵者测试场景 `(名称, 混音, 参考轨)`，含 own-fricatives、extra-bright 等变体喵。"""
+    # 读取固定配方的同时也会校验新增的两位朗读者的哈希喵。
     fresh = list(recipes(sources, fetch, batch="36-45"))
     prior = list(recipes(sources, fetch, batch="26-35"))
     for label, recipe, rows, outsider in (
@@ -30,7 +31,7 @@ def cases(sources, fetch=False):
                     "Expected a natural returning syllable in the focus mix"
                 )
             mix, refs = mix[:end], [s[:end] for s in refs]
-        # Start every variant from the identical clean benchmark input.
+        # 所有变体都从同一份干净的基准输入出发，保证对比公平喵。
         gain = min(1.0, 0.85 / np.abs(mix).max())
         mix, refs = mix * gain, [s * gain for s in refs]
         voice, rate = sf.read(sources / (outsider + ".flac"), dtype="float32")
@@ -40,7 +41,7 @@ def cases(sources, fetch=False):
         voice = voice[start : start + len(mix)]
         yield label + "-clean", mix, refs
         if label == "focus":
-            # Keep a distinct upper-band reader as a fourth reference.
+            # 再保留一个独立的高频段朗读者，当作第四条参考轨喵。
             extra, _ = sf.read(sources / "1188-133604-0005.flac", dtype="float32")
             sos = butter(6, 4200, fs=rate, btype="highpass", output="sos")
             extra = sosfiltfilt(sos, extra)
@@ -78,10 +79,14 @@ def cases(sources, fetch=False):
 
 
 def intruder_gains(case, project=None):
-    """Jointly fit all four known sources to each submitted WAV, including background."""
+    """用最小二乘把全部四个已知源联合拟合到每个提交的 WAV 上，背景也一并拟合喵。
+
+    返回 `{track_id: 拟合增益}`，保留四位小数；参考数量不足四个或彼此不独立时直接报错。
+    """
     project = project or case / "project"
 
     def read(path):
+        """读入对齐好的单声道 16 kHz WAV，格式不对就报错。"""
         audio, rate = sf.read(path, dtype="float32")
         if rate != 16000 or audio.ndim != 1:
             raise ValueError(f"Expected an aligned mono 16 kHz WAV: {path}")
@@ -93,6 +98,7 @@ def intruder_gains(case, project=None):
     timeline = json.loads((project / "timeline.json").read_text(encoding="utf-8"))
     tracks = [t for t in timeline["tracks"] if t["kind"] != "master"]
     waves = np.stack([read(project / t["file"]) for t in tracks], axis=1)
+    # 只看主混音以外导出的轨道，看看每一条实际混进了多少入侵者分量喵。
     fit, _, rank, _ = np.linalg.lstsq(refs.astype(float), waves, rcond=None)
     if rank != 4:
         raise ValueError("The four reference waveforms are not independent")
@@ -109,6 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("--fetch", action="store_true")
     args = parser.parse_args()
     score_mixtures(cases(args.sources, args.fetch), args.output, args.models_dir)
+    # 汇总所有 `*-extra-*` 输出目录的拟合增益，写成单独的结果文件喵。
     gains = {d.name: intruder_gains(d) for d in sorted(args.output.glob("*-extra-*"))}
     (args.output / "intruder_gains.json").write_text(
         json.dumps(gains, indent=2) + chr(10), encoding="utf-8"

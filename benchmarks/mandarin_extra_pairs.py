@@ -1,5 +1,6 @@
-"""Recordings reserved before the second round of soundtrack evaluation."""
+"""第二轮配乐评测之前就预留好的录音素材喵，别和之前的说话人混用。"""
 
+# 预留素材：(说话人编号, 句子 id, 文件哈希) 三元组喵。
 EXTRA_SOURCES = (
     (
         4500,
@@ -22,6 +23,7 @@ EXTRA_SOURCES = (
         "2db25686dc7ab1503f55826462eab581fbe2d87bedc0a627c611c374568f0751",
     ),
 )
+# 额外说话人对：(对照名, 句子 A, 句子 B, 配乐 id, 配乐哈希) 喵。
 EXTRA_PAIRS = (
     (
         "fresh-e",

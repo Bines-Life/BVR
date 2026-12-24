@@ -1,4 +1,8 @@
-"""Verify a remaining gallery name by separating it beside each known peer."""
+"""把剩下的一个 gallery 名字放到每个已知同伴旁边分离，逐一验证喵。
+
+只有唯一匿名 track、其余都已命名时才走这里；同一段混合音频在不同同伴
+陪衬下重复验证，结果一致才给那个匿名者署名。
+"""
 
 from __future__ import annotations
 
@@ -20,6 +24,8 @@ from .types import _SpeechCandidate
 
 @dataclass(frozen=True)
 class _Witness:
+    """一次混合条件下的见证：目标认领结果、是否单独验证过、剩余通道数喵。"""
+
     target: _Match
     individually_verified: bool
     unassigned_channels: int
@@ -33,6 +39,11 @@ def _witness(
     waves: np.ndarray,
     expected: list[tuple[int, str, np.ndarray]],
 ) -> _Witness | None:
+    """用两种采样率相位分离一次，检查每个 expected 是否都找到了对得上的 mask。
+
+    `expected` 每项是 (波形下标, 期望名字, 参考 embedding)。任一项对不上就
+    换另一种相位重来；只能退而求其次时返回 fallback 见证，全失败返回 None。
+    """
     cfg = engine._identity_config
     fallback = None
     for shifted in (False, True):
@@ -44,6 +55,7 @@ def _witness(
         individually_verified = True
         for i, owner, reference in expected:
             j = int(correlations[i].argmax())
+            # mask j 必须明显更像第 i 条波形，且领先其它 mask 足够多
             if not _alignment(correlations, i, j, np.sqrt(0.5), cfg.match_margin):
                 break
             vote = _probe(engine, gallery, masks[j])
@@ -62,8 +74,8 @@ def _witness(
                 vote.status is not RecognitionStatus.IDENTIFIED
                 or margin < cfg.match_margin
             ):
-                # Only the first (target) channel of a paired mixture can be
-                # corroborated across runs. Its named peer must pass on its own.
+                # 只有配对混合里的第一条（目标）通道能跨多次运行取得印证，
+                # 它已命名的同伴必须自己单独过关喵。
                 if votes or len(expected) == 1:
                     break
                 individually_verified = False
@@ -82,12 +94,13 @@ def _witness(
 def _consistent_without_each_witness(
     gallery: GallerySearchSnapshot, config: EngineConfig, votes: list[_Match]
 ) -> bool:
-    """Require the other mixture conditions to confirm the target without each view."""
+    """去掉任意一份见证后，剩下的视角仍要能确认目标主人喵。"""
     owner = votes[0].top
     vectors = np.stack([l2_normalize(vote.vector) for vote in votes])
     total = vectors.sum(axis=0, dtype=np.float64)
     for vector in vectors:
         other_views = total - vector
+        # 只剩一份视角时没有“去掉它”的余量可言，直接不通过
         if np.linalg.norm(other_views) <= 1e-12:
             return False
         query = l2_normalize(other_views)
@@ -116,9 +129,16 @@ def confirm_remaining_identity(
     mixture: np.ndarray,
     tracks: list[_SpeechCandidate],
 ) -> list[_SpeechCandidate] | None:
+    """给剩下唯一的匿名 track 认名，成功返回替换后的列表，否则 None。
+
+    条件很苛刻：恰好一个匿名、至少两个不同已命名同伴、gallery 里还有别的
+    候选、混合长度不超过一个分离窗口。接着把每个同伴轮流放回混合里，逐个
+    做见证，最后汇总成 peer_verified 或 peer_consensus 来源喵。
+    """
     anonymous = [i for i, tr in enumerate(tracks) if tr.speaker_id is None]
     names = {tr.speaker_id for tr in tracks if tr.speaker_id is not None}
     rate = engine.sample_rate
+    # 同伴名字必须两两不同且都在场；gallery 里要留有比现有名字更多的候选
     if (
         len(anonymous) != 1
         or len(names) < 2
@@ -131,6 +151,7 @@ def confirm_remaining_identity(
     i = anonymous[0]
     track = tracks[i]
     raw = _probe(engine, gallery, track)
+    # 匿名者第一眼必须指向一个不在场的新名字
     if raw is None or raw.top in names:
         return None
     remaining = mixture.copy()
@@ -139,6 +160,7 @@ def confirm_remaining_identity(
         if peer.speaker_id is None:
             continue
         known = _probe(engine, gallery, peer)
+        # 每个已命名同伴都要能被自己证实，才配当见证者
         if (
             known is None
             or known.top != peer.speaker_id
@@ -148,6 +170,7 @@ def confirm_remaining_identity(
         remaining -= peer.audio
         peers.append((j, known.top, l2_normalize(known.vector)))
     if raw.status is not RecognitionStatus.IDENTIFIED:
+        # 一次没认出来，就把去掉同伴后的补集音频再当成 track 投一次
         intervals = [(a, b) for a, b, _ in track.clips]
         complement = replace(
             track, audio=remaining, embedding=engine._embed_track(remaining, intervals)
@@ -166,8 +189,8 @@ def confirm_remaining_identity(
     if original is None:
         return None
     witnesses = [original]
-    # Leaving a different peer beside the target changes the separator input.
-    # Each run must return two distinct matching waveforms, including that peer.
+    # 换一个同伴陪衬会改变 separator 的输入。每次都必须还回两条不同且
+    # 各自对得上的波形，包括被换上去的那个同伴喵。
     for peer_evidence in peers:
         paired = remaining + tracks[peer_evidence[0]].audio
         check = _witness(engine, gallery, paired, band, waves, [target, peer_evidence])
@@ -179,8 +202,8 @@ def confirm_remaining_identity(
         return None
     origin = "gallery:peer_verified"
     if not all(w.individually_verified for w in witnesses):
-        # An extra active channel contradicts the two-speaker interpretation
-        # of that paired mixture. Pooling could hide an unresolved third voice.
+        # 多出来的活跃通道和“二人混合”的解释矛盾，简单平均可能藏住
+        # 还没解决的第三个声音，所以这里不能糊弄过去。
         if any(w.unassigned_channels for w in witnesses[1:]):
             return None
         if not _consistent_without_each_witness(
