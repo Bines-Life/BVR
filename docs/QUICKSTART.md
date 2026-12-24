@@ -318,7 +318,7 @@ python -m pip install dist/bvr-0.7.0-py3-none-any.whl
 python -m pip install https://github.com/Bines-Life/BVR/releases/download/v0.7.0/bvr-0.7.0-py3-none-any.whl
 ```
 
-CI 在每次 push 和 PR 时构建 sdist 与 wheel 并上传为 `bvr-dist` artifact；推送 `v*` tag 时把 wheel 和 sdist 附到同名 GitHub Release。wheel 是纯 Python 包，包含 `bvr` 包与命令行入口；`av`、`sherpa-onnx`、`onnxruntime` 等原生依赖由 pip 按平台安装。模型权重不在 wheel 中，需要单独下载或分发。
+CI 在每次 push 和 PR 时构建 sdist 与 wheel 并上传为 `bvr-dist` artifact。合并到 `main` 且测试、打包通过后，若 `pyproject.toml` 的版本还没有对应的 `v*` tag，CI 会自动创建 tag 并把 wheel 和 sdist 附到同名 GitHub Release，相同版本不会重复发布。wheel 是纯 Python 包，包含 `bvr` 包与命令行入口；`av`、`sherpa-onnx`、`onnxruntime` 等原生依赖由 pip 按平台安装。模型权重不在 wheel 中，需要单独下载或分发。
 
 ### 三种接入方式
 
