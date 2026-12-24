@@ -11,7 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macos-latest 指向 arm64 镜像，容量紧张时 job 会排队后因未分配到 runner 被取消；
+        # 改用 Intel 镜像避开 arm64 排队，同时保留 macOS 覆盖。
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
