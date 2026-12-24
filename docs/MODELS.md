@@ -8,6 +8,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的�
 | `eres2net_base_200k_zh-cn_16k.onnx` | 默认说话人嵌入/可选高质量日志嵌入 | [3D-Speaker ERes2Net-Base 200k](https://github.com/modelscope/3D-Speaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
 | `wespeaker_en_voxceleb_resnet34_LM.onnx` | 英文说话人嵌入与英文声纹验证 | [WeSpeaker](https://github.com/wenet-e2e/wespeaker)，经 [sherpa-onnx speaker-recognition-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 发布 | Apache-2.0 |
 | `silero_vad.onnx` | 神经语音活动检测 | [Silero VAD](https://github.com/snakers4/silero-vad)，经 [sherpa-onnx asr-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) 发布 | MIT |
+| `sensevoice/model.int8.onnx`、`sensevoice/tokens.txt` | 中文、英文、粤语、日语、韩语语音转写与 token 时间戳 | [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)，经 [固定 INT8 ONNX 转换](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) 发布 | [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) |
 | `nemo_en_titanet_large.onnx` | 可选的 192 维说话人嵌入 | [NVIDIA TitaNet-Large](https://huggingface.co/nvidia/speakerverification_en_titanet_large)，由 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 转为 ONNX | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `gtcrn_simple.onnx` | 条件语音增强 | [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | MIT |
 | `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
@@ -19,7 +20,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的�
 | `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
 | BandIt v2 双输出权重（可选） | 复核影视配乐中的歌声 | [原始多语言 DnR 模型](https://zenodo.org/records/12701995)、[固定版本的 FP16 转换](https://huggingface.co/ph99/bandit-v2-fp16/tree/3abc5166ca729575cb7804af5c7c28d7588ee66f) | CC BY-SA 4.0 |
 
-ASR 使用 [SenseVoiceSmall 权重](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) 的 [固定 INT8 ONNX 转换](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07)，权重按上游 [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) 发布。运行 `bvr models download --asr-only` 会校验识别模型、配套词表和 Silero VAD。
+ASR 模型不随默认的 `bvr models download` 下载，单独运行 `bvr models download --asr-only` 会校验识别模型、配套词表和 Silero VAD，合计约 240 MB。
 
 ## 固定校验值
 
@@ -85,3 +86,7 @@ bvr decompose video.mp4 --out result --offline --cinematic-vocals
 两个选项都不是默认值。Python 调用可设置 `DecompositionConfig(cinematic_vocals=True)`。模型只使用 PyTorch CPU 算子，不依赖系统音频框架或 GPU。它先取影视音乐，再从中取人声，同时交换分离顺序作为复核。两次估计共享模型，不能当作独立真值。它不会用影视模型的对白输出替换说话人轨。
 
 原始权重作者为 Karn Watcharasupat、Chih-Wei Wu、Iroro Orife（[多语言 DnR 发行](https://zenodo.org/records/12701995)）。使用 [MarginGloss 的非官方转换](https://huggingface.co/ph99/bandit-v2-fp16/blob/3abc5166ca729575cb7804af5c7c28d7588ee66f/README.md)：保留对白和音乐两个输出，矩阵转为 FP16。原权重及转换遵循 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)；BVR 校验文件后在内存中解包，不随代码分发权重。
+
+---
+
+相关文档：[快速开始](QUICKSTART.md) · [接入其他系统](INTEGRATION.md) · [多轨分解](DECOMPOSITION.md) · [架构与关键不变量](ARCHITECTURE.md) · [文档索引](README.md)

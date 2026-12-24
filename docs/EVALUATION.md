@@ -109,3 +109,7 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 - AMI、NOTSOFAR、ICSI 的结果均使用对应公开数据子集，边界处理和重叠分离仍是主要误差来源。
 - 真实音乐视频中的交替说话只能验证话轮分组、音乐分离与重建闭环，不能证明同时重叠说话人的分离质量。
 - 声纹库引导、开放集复核和双模型库的结果依赖具体声纹库与录音域，应按目标场景重新复测。
+
+---
+
+相关文档：[快速开始](QUICKSTART.md) · [接入其他系统](INTEGRATION.md) · [多轨分解](DECOMPOSITION.md) · [外部模型](MODELS.md) · [文档索引](README.md)
