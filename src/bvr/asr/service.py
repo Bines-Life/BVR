@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -24,6 +25,11 @@ from .stream import TranscriptionStream
 LANGUAGES = ("auto", "zh", "en", "yue", "ja", "ko")
 # 识别器统一工作的采样率。
 RATE = 16000
+# 流式转写默认的 VAD 端点参数。离线转写用的 350 ms 静音和 30 秒单段上限
+# 会让持续背景声或连续说话一直占在同一段里，迟迟不产出定稿字幕喵。
+STREAM_VAD_THRESHOLD = 0.5
+STREAM_MIN_SILENCE_MS = 200
+STREAM_MAX_SPEECH_SECONDS = 8.0
 
 
 def _normalize_pcm(pcm: np.ndarray) -> np.ndarray:
@@ -92,6 +98,13 @@ class Transcriber:
         root = ensure_asr_models(models_dir, download=auto_download)
         self.language = language
         self._vad = SileroSegmenter(root / SILERO_VAD_MODEL.filename, config)
+        # 流式转写单独用更短的端点窗口；每次 open_stream 可以按需覆盖。
+        self._stream_vad_config = EngineConfig(
+            num_threads=num_threads,
+            vad_threshold=STREAM_VAD_THRESHOLD,
+            min_silence_ms=STREAM_MIN_SILENCE_MS,
+            max_speech_seconds=STREAM_MAX_SPEECH_SECONDS,
+        )
         self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(root / SENSE_VOICE_MODEL.filename),
             tokens=str(root / SENSE_VOICE_TOKENS.filename),
@@ -199,16 +212,52 @@ class Transcriber:
         track_id: str = "speech",
         speaker_id: str | None = None,
         offset_ms: int = 0,
+        vad_threshold: float | None = None,
+        min_silence_ms: int | None = None,
+        max_speech_seconds: float | None = None,
     ) -> TranscriptionStream:
-        """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。"""
+        """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。
+
+        默认用比离线转写更短的流式端点参数：静音 200 ms 收句、单段最长 8 秒，
+        即使麦克风持续有背景声也会在单段上限内强制收口并产出字幕。需要适配
+        具体环境时可以用 ``vad_threshold``、``min_silence_ms`` 和
+        ``max_speech_seconds`` 覆盖喵。
+        """
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
+        config = self._stream_vad_config
+        if (
+            vad_threshold is not None
+            or min_silence_ms is not None
+            or max_speech_seconds is not None
+        ):
+            config = replace(
+                config,
+                vad_threshold=(
+                    config.vad_threshold if vad_threshold is None else vad_threshold
+                ),
+                min_silence_ms=(
+                    config.min_silence_ms
+                    if min_silence_ms is None
+                    else min_silence_ms
+                ),
+                max_speech_seconds=(
+                    config.max_speech_seconds
+                    if max_speech_seconds is None
+                    else max_speech_seconds
+                ),
+            )
 
         def decode(samples: np.ndarray, start: int) -> Utterance | None:
             """把流里切出来的一段音频交给本实例解码，固定绑定当前 track 和 offset。"""
             return self._decode(samples, start, offset_ms, track_id, speaker_id)
 
-        return TranscriptionStream(self._vad.new_detector(), decode)
+        return TranscriptionStream(
+            self._vad.new_detector(config),
+            decode,
+            max_speech_seconds=config.max_speech_seconds,
+            offset_ms=offset_ms,
+        )
 
     def transcribe_project(self, project: Path | str) -> dict[str, Any]:
         """返回补全转写后的时间轴，并在工程源文件旁写出 `timeline.asr.json`。"""

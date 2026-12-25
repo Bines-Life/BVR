@@ -54,7 +54,7 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
 11. **未知人数时保守。** 分离模型只负责提出候选，不直接决定人数；缺少独立证据的候选、伪 stream 和回声不会轻易扩成新轨。
 12. **转写不修改原时间线。** `bvr transcribe` 读取 `bvr.timeline.v1` 工程，只处理 `kind == "speech"` 的轨道并沿用其 `clips`；结果写入同目录的 `timeline.asr.json`，原 `timeline.json` 保持不变。
 13. **ASR 时间落在母带内。** 字幕与 token 的 `time_ms` 都是母带毫秒；识别窗口尾部夹回录音结束点，token 时间夹在所属字幕区间内。不同语音轨同时说话时，各自字幕可以重叠。
-14. **流式转写只输出定稿。** `TranscriptionStream` 在 VAD 端点或最大句长后输出字幕，每条字幕只输出一次；`flush()` 收尾后幂等，重复调用返回空结果。
+14. **流式转写只输出定稿，同时暴露逐帧语音活动。** `TranscriptionStream` 在 VAD 端点或最大句长后输出字幕，持续语音或背景声让 VAD 不产生静音端点时也会在单段上限强制收口；每条字幕只输出一次，`flush()` 收尾后幂等，重复调用返回空结果。每次 `accept()`/`flush()` 后 `stream.activity` 给出逐帧 VAD 活动快照（`contains_speech`、`speech_detected`、`started_ms`、`active_ms`、`spans`、`speech_ms`），宿主可在字幕定稿前判断流里是否包含语音并触发下游推理。
 
 ## 数据与并发
 

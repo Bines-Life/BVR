@@ -169,14 +169,22 @@ asr = Transcriber(auto_download=False)
 stream = asr.open_stream(track_id="mic", speaker_id="alice", offset_ms=0)
 
 for chunk in microphone_chunks:          # 16 kHz 单声道 float 或 int16，块长任意
-    for caption in stream.accept(chunk):
+    captions = stream.accept(chunk)
+    activity = stream.activity
+    if activity.speech_detected:         # 当前仍在语音中，还没等到端点
+        print(activity.started_ms, activity.active_ms)
+    for span in activity.spans:          # 本块内结束的语音段，母带毫秒
+        print(span.start_ms, span.end_ms)
+    for caption in captions:
         handle_caption(caption.to_dict())
 
 for caption in stream.flush():           # 录音结束，取回最后一句
     handle_caption(caption.to_dict())
 ```
 
-停顿或达到单段最大时长时返回定稿字幕，不提供逐词草稿。每条字幕只输出一次，`flush()` 可重复调用。
+停顿或达到单段最大时长时返回定稿字幕，不提供逐词草稿。流式默认用 200 ms 静音收句、单段最长 8 秒；麦克风持续有背景声时，即使 VAD 一直不出现静音端点，达到单段上限也会强制收口并解码。需要适配具体环境时可在 `open_stream` 上传 `vad_threshold`、`min_silence_ms`、`max_speech_seconds`。每条字幕只输出一次，`flush()` 可重复调用。
+
+每次 `accept()` 或 `flush()` 后，`stream.activity` 返回这一块处理完时的 `SpeechActivity`。`contains_speech` 表示本块内是否检测到语音（含仍在持续的语音），`speech_detected` 表示当前是否仍在语音中，`started_ms` 和 `active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束（自然端点或强制收口）的语音段区间，`speech_ms` 是这条流累计检测到的语音时长。时间都是带 `offset_ms` 的母带毫秒；活动状态按逐帧 VAD 判定，适合在字幕定稿前触发下游推理或判断流里是否包含语音。
 
 ## 6. 声纹识别
 

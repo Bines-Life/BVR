@@ -2,6 +2,13 @@
 
 from ..timeline import TimedToken, Utterance
 from .service import Transcriber
-from .stream import TranscriptionStream
+from .stream import SpeechActivity, SpeechSpan, TranscriptionStream
 
-__all__ = ["TimedToken", "Transcriber", "TranscriptionStream", "Utterance"]
+__all__ = [
+    "SpeechActivity",
+    "SpeechSpan",
+    "TimedToken",
+    "Transcriber",
+    "TranscriptionStream",
+    "Utterance",
+]
