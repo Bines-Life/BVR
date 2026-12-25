@@ -88,7 +88,7 @@ bvr transcribe project/ --offline        # 生成 project/timeline.asr.json
 bvr transcribe interview.wav --json      # 输出带时间戳的 utterances
 ```
 
-转写使用 SenseVoiceSmall INT8 和 sherpa-onnx CPU，默认自动识别语种并开启 ITN，输出带标点和规范化数字的文本，也可指定 `--language zh|en|yue|ja|ko`。单段音频由 Silero 检测发言区间。工程使用原有 `speech` 轨道和片段，仅在派生时间线里添加 `tracks[].utterances` 和 `metadata.asr`。每条字幕含轨道 ID、可选说话人 ID、语种、文本和母带毫秒区间。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。两个人同时说话时，各自的字幕可重叠。
+转写使用 SenseVoiceSmall INT8 和 sherpa-onnx CPU，默认自动识别语种并开启 ITN，输出带标点和规范化数字的文本，也可指定 `--language zh|en|yue|ja|ko`。Python 调用可用 `Transcriber(use_itn=False)` 关闭 ITN 和标点输出。单段音频由 Silero 检测发言区间。工程使用原有 `speech` 轨道和片段，仅在派生时间线里添加 `tracks[].utterances` 和 `metadata.asr`。每条字幕含轨道 ID、可选说话人 ID、语种、文本和母带毫秒区间。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。两个人同时说话时，各自的字幕可重叠。
 
 Bines 可以常驻一个 `Transcriber`。整段 PCM 可用 `asr.transcribe((samples, sample_rate))`；麦克风可按任意块长连续传入 16 kHz 单声道浮点或 int16 PCM。每路录音使用独立的流，停顿或达到单段时长时返回定稿字幕，结束时用 `flush()` 取回末句。流式默认静音 200 ms 收句、单段最长 8 秒，持续背景声下也会在单段上限强制收口；可在 `open_stream` 上传 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 调整。每次 `accept()`/`flush()` 后，`stream.activity` 给出逐帧 VAD 语音活动快照（当前是否在语音中、当前语音段起点和已持续时长、本块结束的语音段区间、累计语音时长），宿主不用等字幕定稿就能判断流里是否包含语音并触发下游推理。
 

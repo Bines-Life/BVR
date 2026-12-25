@@ -38,12 +38,19 @@ def backend(monkeypatch, tmp_path):
     vad = Mock()
     # VAD 直接返回整段都是语音，省得真跑 Silero。
     vad.segments.side_effect = lambda a: [SpeechSegment(0, len(a))]
+    init_calls = []
+
+    def fake_from_sense_voice(**kwargs):
+        init_calls.append(kwargs)
+        return recognizer
+
     monkeypatch.setattr("bvr.asr.service.ensure_asr_models", lambda *a, **kw: tmp_path)
     monkeypatch.setattr("bvr.asr.service.SileroSegmenter", lambda *a: vad)
     monkeypatch.setattr(
         "bvr.asr.service.sherpa_onnx.OfflineRecognizer.from_sense_voice",
-        lambda **kw: recognizer,
+        fake_from_sense_voice,
     )
+    recognizer.init_calls = init_calls
     return recognizer
 
 
@@ -70,6 +77,15 @@ def test_sdk_pcm_and_absolute_token_times(backend):
     assert audio[500] == pytest.approx(0.25, abs=0.001)
     # 没给任何 clip 就不该干活，返回空元组。
     assert Transcriber().transcribe((pcm, 48000), clips=[]) == ()
+
+
+def test_transcriber_use_itn_defaults_true_and_can_disable(backend):
+    """SenseVoice 默认开启 ITN，调用方也可以在构造时显式关闭喵。"""
+    assert Transcriber().use_itn is True
+    assert backend.init_calls[-1]["use_itn"] is True
+
+    assert Transcriber(use_itn=False).use_itn is False
+    assert backend.init_calls[-1]["use_itn"] is False
 
 
 def test_decode_windows_cover_long_region_without_gaps():

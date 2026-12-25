@@ -113,6 +113,8 @@ asr = Transcriber(
 )
 ```
 
+`Transcriber` 默认 `use_itn=True`，输出标点和规范化数字。需要保留无标点原文时传 `use_itn=False`。
+
 三个入口彼此独立：只做转写不需要下载分解模型，只做声纹用 `VoiceprintEngine`。三者都在构造时加载模型，不要在每次请求里重新创建。
 
 | 调用 | 返回 | 说明 |

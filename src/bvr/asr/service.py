@@ -89,14 +89,19 @@ class Transcriber:
         auto_download: bool = True,
         language: str = "auto",
         num_threads: int = 4,
+        use_itn: bool = True,
     ) -> None:
-        """校验语种、准备模型文件并初始化 VAD 与离线识别器。"""
+        """校验语种、准备模型文件并初始化 VAD 与离线识别器。
+
+        ``use_itn`` 控制 SenseVoice 的逆文本正则化与标点输出，默认开启喵。
+        """
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
         # 单次推理上限 30 秒，和 `_windows` 的切分阈值保持一致。
         config = EngineConfig(num_threads=num_threads, max_speech_seconds=30)
         root = ensure_asr_models(models_dir, download=auto_download)
         self.language = language
+        self.use_itn = use_itn
         self._vad = SileroSegmenter(root / SILERO_VAD_MODEL.filename, config)
         # 流式转写单独用更短的端点窗口；每次 open_stream 可以按需覆盖。
         self._stream_vad_config = EngineConfig(
@@ -111,7 +116,7 @@ class Transcriber:
             num_threads=num_threads,
             provider="cpu",
             language=language,
-            use_itn=True,
+            use_itn=use_itn,
         )
         # sherpa-onnx 的识别器不是线程安全的，所有解码都要排队过这把锁。
         self._lock = Lock()

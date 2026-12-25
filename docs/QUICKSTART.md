@@ -135,7 +135,7 @@ bvr diarize meeting.wav --speaker-count-mode adaptive --max-speakers 8
 
 ## 5. 语音转写
 
-使用 SenseVoiceSmall INT8 与 sherpa-onnx CPU 推理，支持 `auto`、`zh`、`en`、`yue`、`ja`、`ko`。默认开启 ITN，输出带标点和规范化数字的文本。
+使用 SenseVoiceSmall INT8 与 sherpa-onnx CPU 推理，支持 `auto`、`zh`、`en`、`yue`、`ja`、`ko`。默认开启 ITN，输出带标点和规范化数字的文本，Python 调用可用 `Transcriber(use_itn=False)` 关闭。
 
 ```bash
 bvr models download --asr-only
