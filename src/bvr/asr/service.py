@@ -111,7 +111,7 @@ class Transcriber:
             num_threads=num_threads,
             provider="cpu",
             language=language,
-            use_itn=False,
+            use_itn=True,
         )
         # sherpa-onnx 的识别器不是线程安全的，所有解码都要排队过这把锁。
         self._lock = Lock()
