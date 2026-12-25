@@ -14,6 +14,10 @@ _SINGING_LABELS = {
     "synthetic singing",
     "choir",
     "rapping",
+    "chant",
+    "mantra",
+    "humming",
+    "song",
     "a capella",
     "vocal music",
 }
@@ -22,7 +26,6 @@ _SINGING_LABELS = {
 _MUSIC_LABELS = {
     "music",
     "musical instrument",
-    "song",
     "pop music",
     "hip hop music",
     "rock music",
@@ -197,7 +200,16 @@ _FAMILY_KEYWORDS = {
         "growl",
         "roar",
     ),
-    "singing": ("singing", "choir", "rapping", "a capella", "vocal music"),
+    "singing": (
+        "singing",
+        "choir",
+        "rapping",
+        "chant",
+        "mantra",
+        "humming",
+        "a capella",
+        "vocal music",
+    ),
     "music": (
         "music",
         "instrument",
@@ -212,7 +224,6 @@ _FAMILY_KEYWORDS = {
         "harp",
         "percussion",
         "jazz",
-        "song",
     ),
     "environment": (
         "noise",

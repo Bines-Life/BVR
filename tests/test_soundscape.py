@@ -36,6 +36,14 @@ def test_bird_song_is_animal_not_music() -> None:
     assert scores["music"] == 0.0
 
 
+def test_vocal_labels_are_singing_before_music_fallback() -> None:
+    """吟唱、诵经和哼唱归到歌声家族，流式门控就不会把它们当纯音乐放行喵。"""
+    for label in ("Chant", "Mantra", "Humming", "Song"):
+        scores = family_scores({label: 0.8})
+        assert scores["singing"] == 0.8
+        assert scores["music"] == 0.0
+
+
 def test_single_frame_flicker_is_smoothed_and_merged() -> None:
     """单帧抖动要被平滑掉：中间那帧 animal 太弱，应该被并进相邻的 music 区间。"""
     # 每个 `SoundscapeFrame` 依次是起始时间、结束时间、家族、置信度、语音概率。

@@ -12,6 +12,7 @@ import pytest
 import soundfile as sf
 
 from bvr.asr import (
+    SemanticCutPolicy,
     SpeechActivity,
     SpeechSpan,
     Transcriber,
@@ -251,6 +252,30 @@ def test_stream_uses_shorter_vad_defaults_and_allows_overrides(backend):
     assert override.max_speech_seconds == 4.0
     stream = transcriber.open_stream(offset_ms=500)
     assert stream._offset_ms == 500
+
+
+def test_stream_semantic_gate_is_optional_and_wired_when_model_available(backend):
+    """标签模型缺失时保持原有 VAD 路径，可用时按策略接入语义安全门控喵。"""
+
+    class FakeAssessor:
+        def probabilities(self, samples, sample_rate=16000):
+            return {}
+
+    transcriber = Transcriber()
+    assert transcriber.stream_semantic is True
+    # 测试缓存里没有音效标签模型，离线路径应直接退回 VAD，不尝试联网。
+    assert transcriber._get_stream_semantic() is None
+    assert transcriber.open_stream()._semantic_gate is None
+
+    transcriber._stream_semantic = FakeAssessor()
+    transcriber._stream_semantic_loaded = True
+    policy = SemanticCutPolicy(window_seconds=0.5, hop_seconds=0.25)
+    session = transcriber.open_stream(semantic_policy=policy)
+    assert session._semantic_gate is not None
+    assert session._semantic_gate._policy == policy
+
+    disabled = Transcriber(stream_semantic=False)
+    assert disabled._get_stream_semantic() is None
 
 
 def test_stream_activity_tracks_speech_start_end_and_offset():
