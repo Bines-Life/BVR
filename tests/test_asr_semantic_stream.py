@@ -154,10 +154,10 @@ def test_semantic_cut_classification_only_accepts_clear_background_or_music() ->
     assert classify_semantic_frame(ambiguous, policy) is None
     # 正好踩在门限上时按保守方向处理。
     boundary_speech = SoundscapeFrame(
-        0, 1, "environment", 0.0, 0.25, scores=(("music", 0.0), ("singing", 0.0))
+        0, 1, "environment", 0.0, 0.15, scores=(("music", 0.0), ("singing", 0.0))
     )
     boundary_singing = SoundscapeFrame(
-        0, 1, "environment", 0.0, 0.05, scores=(("music", 0.0), ("singing", 0.20))
+        0, 1, "environment", 0.0, 0.05, scores=(("music", 0.0), ("singing", 0.15))
     )
     boundary_music = SoundscapeFrame(
         0, 1, "music", 0.50, 0.05, scores=(("music", 0.50), ("singing", 0.01))
@@ -165,6 +165,11 @@ def test_semantic_cut_classification_only_accepts_clear_background_or_music() ->
     assert classify_semantic_frame(boundary_speech, policy) is None
     assert classify_semantic_frame(boundary_singing, policy) is None
     assert classify_semantic_frame(boundary_music, policy) is SemanticCutKind.MUSIC
+    # 带音乐说话时语音概率偶尔掉到 0.2 附近，不能当成纯音乐提前收口。
+    speech_over_music = SoundscapeFrame(
+        0, 1, "music", 0.90, 0.20, scores=(("music", 0.90), ("singing", 0.01))
+    )
+    assert classify_semantic_frame(speech_over_music, policy) is None
 
 
 def test_semantic_gate_requires_consecutive_safe_windows_and_rearms_after_unsafe() -> None:
@@ -382,3 +387,38 @@ def test_stream_semantic_gate_leaves_speech_to_vad_and_max_fallback() -> None:
     assert assessor.calls == 5
     assert gate.last_kind is None
     assert stream.activity.spans == (SpeechSpan(0, 96),)
+
+
+def test_semantic_gate_requires_same_kind_across_confirmation_windows() -> None:
+    """纯音乐与纯背景来回跳变时重新计数，连续四个同类窗口才收口喵。"""
+    music = {"Speech": 0.02, "Music": 0.90, "Singing": 0.01}
+    background = {"Speech": 0.02, "Music": 0.05, "Singing": 0.01, "White noise": 0.8}
+    gate, assessor = _make_gate(
+        [music, background, music, music, music, music],
+        min_safe_windows=4,
+    )
+    frame = np.zeros(512, np.float32)
+
+    # 第 2 个窗口从纯音乐跳到纯背景，第 3 个又跳回纯音乐，都要重新计数。
+    for _ in range(5):
+        assert gate.accept(frame, active=True) is None
+    cut = gate.accept(frame, active=True)
+    assert cut == SemanticCut(SemanticCutKind.MUSIC, trailing_samples=3 * 512)
+    assert assessor.calls == 6
+
+
+def test_default_semantic_policy_needs_four_windows_before_early_cut() -> None:
+    """默认策略要连续四个同类安全窗才提前收口，三个窗口仍然继续收集喵。"""
+    policy = SemanticCutPolicy()
+    assert policy.min_safe_windows == 4
+    assert policy.speech_threshold == 0.15
+    music = {"Speech": 0.05, "Music": 0.90, "Singing": 0.01}
+    gate, _ = _make_gate([music] * 4, min_safe_windows=policy.min_safe_windows)
+    frame = np.zeros(512, np.float32)
+
+    assert gate.accept(frame, active=True) is None
+    assert gate.accept(frame, active=True) is None
+    assert gate.accept(frame, active=True) is None
+    cut = gate.accept(frame, active=True)
+    assert cut is not None and cut.kind is SemanticCutKind.MUSIC
+    assert cut.trailing_samples == 3 * 512

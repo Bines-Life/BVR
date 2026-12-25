@@ -182,7 +182,7 @@ for caption in stream.flush():           # 录音结束，取回最后一句
     handle_caption(caption.to_dict())
 ```
 
-停顿、语义安全收口或达到单段最大时长时返回定稿字幕，不提供逐词草稿。流式默认用 200 ms 静音收句、单段最长 8 秒。AudioSet 音效标签模型可用时，流式门控每 0.5 秒用最近 1 秒窗口评估一次，连续三个重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，避免切掉新起音。说话、带音乐说话、歌声以及音乐分数处于模糊区间的窗口继续收集；一次提前收口后会等待重新出现非安全内容，避免持续底噪反复切出空字幕。标签模型缺失时自动退回 VAD 加单段上限。需要适配具体环境时可在 `open_stream` 上传 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy`，或用 `Transcriber(stream_semantic=False)` 关闭语义门控。每条字幕只输出一次，`flush()` 可重复调用。
+停顿、语义安全收口或达到单段最大时长时返回定稿字幕，不提供逐词草稿。流式默认用 200 ms 静音收句、单段最长 8 秒。AudioSet 音效标签模型可用时，流式门控每 0.5 秒用最近 1 秒窗口评估一次，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，避免切掉新起音。说话、带音乐说话、歌声以及音乐分数处于模糊区间的窗口继续收集；一次提前收口后会等待重新出现非安全内容，避免持续底噪反复切出空字幕。标签模型缺失时自动退回 VAD 加单段上限。需要适配具体环境时可在 `open_stream` 上传 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy`，或用 `Transcriber(stream_semantic=False)` 关闭语义门控。每条字幕只输出一次，`flush()` 可重复调用。
 
 每次 `accept()` 或 `flush()` 后，`stream.activity` 返回这一块处理完时的 `SpeechActivity`。`contains_speech` 表示本块内是否检测到语音（含仍在持续的语音），`speech_detected` 表示当前是否仍在语音中，`started_ms` 和 `active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束（自然端点、语义安全收口或单段上限）的语音段区间，`speech_ms` 是这条流累计检测到的语音时长。时间都是带 `offset_ms` 的母带毫秒；活动状态按逐帧 VAD 判定，适合在字幕定稿前触发下游推理或判断流里是否包含语音。
 

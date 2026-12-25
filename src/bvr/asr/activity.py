@@ -31,15 +31,17 @@ class SemanticCutPolicy:
     # 语义模型按 1 秒窗看内容，每 0.5 秒重新评估一次，兼顾稳定性和收口延迟。
     window_seconds: float = 1.0
     hop_seconds: float = 0.5
-    # 说话或歌声达到任一门限就视为不安全，不能触发切段。
-    speech_threshold: float = 0.25
-    singing_threshold: float = 0.20
+    # 说话或歌声达到任一门限就视为不安全，不能触发切段。实测带音乐的说话声
+    # 会让语音概率偶尔掉到 0.2 附近，所以安全门限比“检测到语音”的门限更低。
+    speech_threshold: float = 0.15
+    singing_threshold: float = 0.15
     # 音乐分数达到门限才算纯音乐；低于背景门限且没有语音/歌声才算纯背景。
     # 两个门限之间留出模糊带，模型拿不准时继续收集。
     music_threshold: float = 0.50
     background_music_threshold: float = 0.25
-    # 连续多少个重叠窗口都判为安全后才收口，避免呼吸声或起音阶段被误切。
-    min_safe_windows: int = 3
+    # 连续多少个同类别的重叠窗口都判为安全后才收口，避免呼吸声、起音阶段或
+    # 带音乐说话时模型短暂掉分被误切。
+    min_safe_windows: int = 4
     # 当前 VAD 段至少持续这么久才允许语义提前收口，避免切出过短碎片。
     min_active_seconds: float = 1.0
 
@@ -98,11 +100,13 @@ def classify_semantic_frame(
 
 
 class SemanticActivityGate:
-    """维护滚动音频窗，连续确认安全后给流式 VAD 一个收口信号喵。
+    """维护滚动音频窗，连续确认同类安全内容后给流式 VAD 一个收口信号喵。
 
-    门控只负责判断“当前能否安全收口”，不改变 VAD 的逐帧状态。每次成功触发后
-    会解除武装，直到重新看到含语音/歌声或模糊内容才再次允许收口。这样持续底噪
-    只会触发一次提前收口，不会每半个窗口反复切出空字幕。
+    门控只负责判断“当前能否安全收口”，不改变 VAD 的逐帧状态。确认期间要求
+    连续窗口都判为同一种安全类别（纯音乐或纯背景），在两类之间来回跳变说明
+    内容在变化或分类不稳，会重新计数。每次成功触发后会解除武装，直到重新看到
+    含语音/歌声或模糊内容才再次允许收口。这样持续底噪只会触发一次提前收口，
+    不会每半个窗口反复切出空字幕。
     """
 
     def __init__(
@@ -147,6 +151,7 @@ class SemanticActivityGate:
         self._total_samples = 0
         self._since_eval = 0
         self._consecutive_safe = 0
+        self._safe_kind: SemanticCutKind | None = None
         self._armed = True
         self._last_kind: SemanticCutKind | None = None
         self._active_start_sample: int | None = None
@@ -182,6 +187,7 @@ class SemanticActivityGate:
         """
         self._since_eval = 0
         self._consecutive_safe = 0
+        self._safe_kind = None
         self._active_start_sample = None
         self._safe_run_end_sample = None
 
@@ -217,6 +223,7 @@ class SemanticActivityGate:
         )
         if not frames:
             self._consecutive_safe = 0
+            self._safe_kind = None
             self._safe_run_end_sample = None
             self._last_kind = None
             return None
@@ -231,15 +238,22 @@ class SemanticActivityGate:
         if kind is None:
             # 看到含人声或模糊内容后重新武装，下一段纯背景/纯音乐才能再收口。
             self._consecutive_safe = 0
+            self._safe_kind = None
             self._safe_run_end_sample = None
             self._armed = True
             return None
         if not self._armed:
             self._consecutive_safe = 0
+            self._safe_kind = None
             self._safe_run_end_sample = None
             return None
+        if self._consecutive_safe and kind is not self._safe_kind:
+            # 纯音乐和纯背景之间来回跳变说明内容在变化或模型不确定，重新确认。
+            self._consecutive_safe = 0
+            self._safe_run_end_sample = None
         if self._consecutive_safe == 0:
             # 记下第一个安全窗的结束位置，确认完成后把切点回退到这里。
+            self._safe_kind = kind
             self._safe_run_end_sample = self._total_samples
         self._consecutive_safe = min(
             self._consecutive_safe + 1, self._policy.min_safe_windows
@@ -260,6 +274,7 @@ class SemanticActivityGate:
         cut_sample = min(cut_sample, self._total_samples)
         trailing_samples = self._total_samples - cut_sample
         self._consecutive_safe = 0
+        self._safe_kind = None
         self._safe_run_end_sample = None
         self._armed = False
         # 收口后下一帧属于新的 VAD 段，重新等待活动帧并从头累计确认时间。
