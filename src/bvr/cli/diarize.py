@@ -34,6 +34,7 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         speaker_count_mode=args.speaker_count_mode,
         min_speaker_eigengap=args.min_speaker_eigengap,
         max_speakers=args.max_speakers,
+        batch_size=args.diarization_batch_size,
         boundary_padding_seconds=args.boundary_padding,
         num_threads=args.threads or 2,
     )

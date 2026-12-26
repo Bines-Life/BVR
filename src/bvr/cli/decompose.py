@@ -20,6 +20,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         auto_download=not args.offline,
         num_speakers=args.num_speakers,
         max_speakers=args.max_speakers,
+        diarization_batch_size=args.diarization_batch_size,
         cluster_threshold=args.cluster_threshold,
         speaker_count_mode=args.speaker_count_mode,
         min_speaker_eigengap=args.min_speaker_eigengap,

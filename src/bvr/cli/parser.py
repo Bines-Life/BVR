@@ -131,6 +131,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
     decompose.add_argument("--max-speakers", type=int, default=8)
+    decompose.add_argument(
+        "--diarization-batch-size",
+        type=int,
+        default=1,
+        metavar="N",
+        help="adaptive 日志分段模型每次推理的窗口数；默认 1，增大可提速但占用更多内存",
+    )
     decompose.add_argument("--cluster-threshold", type=float, default=0.5)
     decompose.add_argument(
         "--speaker-count-mode",
@@ -221,6 +228,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     diarize.add_argument("--min-speaker-eigengap", type=float, default=0.01)
     diarize.add_argument("--max-speakers", type=int, default=8)
+    diarize.add_argument(
+        "--diarization-batch-size",
+        type=int,
+        default=1,
+        metavar="N",
+        help="adaptive 日志分段模型每次推理的窗口数；默认 1，增大可提速但占用更多内存",
+    )
     diarize.add_argument(
         "--boundary-padding",
         type=float,

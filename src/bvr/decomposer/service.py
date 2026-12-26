@@ -230,6 +230,7 @@ class Decomposer(
                 min_cluster_weight_ratio=cfg.min_cluster_weight_ratio,
                 min_solo_evidence_seconds=cfg.min_solo_evidence_seconds,
                 max_speakers=cfg.max_speakers,
+                batch_size=cfg.diarization_batch_size,
                 min_duration_on=cfg.min_duration_on,
                 min_duration_off=cfg.min_duration_off,
                 boundary_padding_seconds=cfg.diarization_boundary_padding_seconds,

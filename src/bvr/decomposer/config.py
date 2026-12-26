@@ -24,6 +24,7 @@ class DecompositionConfig:
     # 说话人数量与聚类相关参数；num_speakers=-1 表示自动判断
     num_speakers: int = -1
     max_speakers: int = 8
+    diarization_batch_size: int = 1
     voiceprint_model: str = "eres2net_base"
     diarization_embedding: str = "eres2net_base"
     cluster_threshold: float = 0.5
@@ -88,6 +89,8 @@ class DecompositionConfig:
             raise ValueError("num_threads must be positive")
         if self.max_speakers < 1:
             raise ValueError("max_speakers must be positive")
+        if self.diarization_batch_size < 1:
+            raise ValueError("diarization_batch_size must be positive")
         # num_speakers 只能是 -1 或 1..max_speakers
         if self.num_speakers != -1 and not 1 <= self.num_speakers <= self.max_speakers:
             raise ValueError("num_speakers must be -1 or between 1 and max_speakers")

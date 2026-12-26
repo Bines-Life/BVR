@@ -82,6 +82,7 @@ def test_decomposition_config_validates_boundary_padding() -> None:
     assert config.diarization_embedding == "eres2net_base"
     assert config.min_speaker_eigengap == 0.01
     assert config.max_speakers == 8
+    assert config.diarization_batch_size == 1
     assert config.enforce_extraction_consistency is True
     assert config.enable_crosstalk_gating is True
     assert config.music_first_speaker_similarity == 0.50
@@ -94,6 +95,9 @@ def test_decomposition_config_validates_boundary_padding() -> None:
     )
     with pytest.raises(ValueError, match="diarization_boundary_padding_seconds"):
         DecompositionConfig(diarization_boundary_padding_seconds=-0.1)
+    assert DecompositionConfig(diarization_batch_size=4).diarization_batch_size == 4
+    with pytest.raises(ValueError, match="diarization_batch_size"):
+        DecompositionConfig(diarization_batch_size=0)
     with pytest.raises(ValueError, match="speaker_count_mode"):
         DecompositionConfig(speaker_count_mode="fixed")
     with pytest.raises(ValueError, match="extraction_consistency_threshold"):
@@ -116,6 +120,8 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
     assert decompose.diarization_embedding == "eres2net_base"
     assert diarize.max_speakers == 8
     assert decompose.max_speakers == 8
+    assert diarize.diarization_batch_size == 1
+    assert decompose.diarization_batch_size == 1
     # 显式传一组非默认参数，检查每个都能解析到正确的字段上。
     adaptive = parser.parse_args(
         [
@@ -131,6 +137,8 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
             "0.62",
             "--no-extraction-consistency",
             "--no-crosstalk-gating",
+            "--diarization-batch-size",
+            "4",
         ]
     )
     assert adaptive.speaker_count_mode == "threshold"
@@ -138,6 +146,11 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
     assert adaptive.no_extraction_consistency is True
     assert adaptive.no_crosstalk_gating is True
     assert adaptive.music_first_speaker_similarity == 0.62
+    assert adaptive.diarization_batch_size == 4
+    diarize_batch = parser.parse_args(
+        ["diarize", "meeting.wav", "--diarization-batch-size", "4"]
+    )
+    assert diarize_batch.diarization_batch_size == 4
 
 
 def test_sherpa_diarizer_enables_cluster_confidence_and_pads_segments(
@@ -251,6 +264,7 @@ def test_adaptive_diarizer_delegates_to_chunk_slot_backend(
         boundary_padding_seconds=0.0,
         min_speaker_eigengap=0.2,
         max_speakers=5,
+        batch_size=4,
         num_threads=1,
     )
 
@@ -261,9 +275,22 @@ def test_adaptive_diarizer_delegates_to_chunk_slot_backend(
     assert captured["kwargs"]["max_speakers"] == 5
     assert captured["kwargs"]["min_speaker_eigengap"] == 0.2
     assert captured["kwargs"]["boundary_padding_seconds"] == 0.0
+    assert captured["kwargs"]["batch_size"] == 4
+    assert diarizer.batch_size == 4
     assert captured["samples"] == 2 * 16000
     assert result.num_speakers == 1
     assert result.clustering == {"estimated": True, "num_speakers": 1}
+
+
+def test_sherpa_diarizer_rejects_non_positive_batch_size(tmp_path) -> None:
+    """batch_size 必须为正整数，0 或负数在构造阶段直接拒绝。"""
+    segmentation = tmp_path / "segmentation.onnx"
+    embedding = tmp_path / "embedding.onnx"
+    segmentation.write_bytes(b"placeholder")
+    embedding.write_bytes(b"placeholder")
+
+    with pytest.raises(ValueError, match="batch_size"):
+        diarizer_module.SherpaDiarizer(segmentation, embedding, batch_size=0)
 
 
 def test_spleeter_separator_suppresses_boundary_impulses_without_truncating_output() -> (

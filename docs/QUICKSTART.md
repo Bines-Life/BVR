@@ -119,6 +119,7 @@ bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 | `--cluster-threshold`、`--min-speaker-eigengap` | 调整聚类阈值与多人判定门槛 |
 | `--diarization-embedding campplus\|eres2net_base` | 日志聚类使用的声纹模型 |
 | `--diarization-boundary-padding SECONDS` | 日志边界向空白扩展的时长，默认 0.25，`0` 关闭 |
+| `--diarization-batch-size N` | adaptive 日志分段模型每次推理的窗口数，默认 `1`；增大可提速但占用更多内存 |
 | `--voiceprint-model` | 声纹命名与复核使用的模型 |
 | `--no-target-extraction`、`--no-blind-separation` | 关闭目标说话人提取或 SepFormer 盲分离前端 |
 | `--no-extraction-consistency`、`--no-crosstalk-gating` | 关闭一致性检查或串音门控 |
@@ -136,7 +137,7 @@ bvr diarize meeting.wav --rttm meeting.rttm --num-speakers 4
 bvr diarize meeting.wav --speaker-count-mode adaptive --max-speakers 8
 ```
 
-`--rttm` 写出标准 RTTM 文件。`--embedding`、`--boundary-padding`、`--cluster-threshold`、`--min-speaker-eigengap` 的含义与分解命令一致。
+`--rttm` 写出标准 RTTM 文件。`--embedding`、`--boundary-padding`、`--diarization-batch-size`、`--cluster-threshold`、`--min-speaker-eigengap` 的含义与分解命令一致。
 
 ## 5. 语音转写
 
