@@ -75,11 +75,13 @@ class SepFormerWindowMixin(_DecomposerContext):
         *,
         window_seconds: float = _WINDOWED_SEPARATION_WINDOW_SECONDS,
         hop_seconds: float = _WINDOWED_SEPARATION_HOP_SECONDS,
+        progress_span: tuple[float, float] | None = None,
     ) -> tuple[list[_SpeechCandidate], float]:
         """把长录音按窗口逐个分离，再把局部轨道拼成全局轨道。
 
         返回 `(候选列表, 剪枝后的 silhouette)`；没有盲分离器、窗口参数非法，或音频短到
-        不足两个窗口时直接返回空结果喵。
+        不足两个窗口时直接返回空结果喵。`progress_span` 可覆盖本轮的进度区间，默认沿用
+        既有的小步进策略，供后续重试变体共享剩余区间喵。
         """
         if self._blind_separator is None or window_seconds <= 0.0 or hop_seconds <= 0.0:
             return [], 0.0
@@ -121,8 +123,11 @@ class SepFormerWindowMixin(_DecomposerContext):
         origin = "sepformer:windowed_3mix"
         rows: list[_WindowedSpeakerStem] = []
         # 多轮重试各自占一小段进度，避免每轮都从同一位置重新开始喵。
-        cursor = getattr(self, "_windowed_progress_cursor", 0.42)
-        span_end = min(0.60, cursor + 0.03)
+        if progress_span is None:
+            cursor = getattr(self, "_windowed_progress_cursor", 0.42)
+            span_end = min(0.60, cursor + 0.03)
+        else:
+            cursor, span_end = progress_span
         self._windowed_progress_cursor = span_end
         self._conventional_progress(None, f"正在滑窗分离 {len(starts)} 个窗口")
         for chunk_id, start in enumerate(starts):

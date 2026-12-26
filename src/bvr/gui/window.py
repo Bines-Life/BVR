@@ -174,6 +174,17 @@ class Loader(QThread):
             self.error = str(exc) or type(exc).__name__
 
 
+def _is_resampler_log(line: str) -> bool:
+    """识别 sherpa-onnx 重采样器打印的常规信息，避免它覆盖真正的错误信息喵。"""
+    markers = (
+        "Creating a resampler",
+        "in_sample_rate:",
+        "output_sample_rate:",
+        "offline-source-separation-impl.cc",
+    )
+    return any(marker in line for marker in markers)
+
+
 class Window(QMainWindow):
     """主窗口：负责打开文件、展示频谱轨道、试听控制和后台分解工程喵。"""
 
@@ -785,9 +796,29 @@ class Window(QMainWindow):
         self.process.start(sys.executable, args)
 
     def _stderr_line(self, default: str) -> str:
-        """取子进程 stderr 的最后一行作为错误提示，空输出时退回 `default` 喵。"""
+        """取最后一条有诊断价值的 stderr；重采样器日志不当作错误提示喵。"""
         self._flush_stderr()
-        return self._stderr_tail[-1] if self._stderr_tail else default
+        for line in reversed(self._stderr_tail):
+            if not _is_resampler_log(line):
+                return line
+        return default
+
+    def _failure_message(
+        self,
+        default: str,
+        code: int,
+        exit_status: QProcess.ExitStatus,
+    ) -> str:
+        """把退出码、异常退出原因和最后一条有效 stderr 拼成可读的失败提示喵。"""
+        detail = self._stderr_line("")
+        if exit_status != QProcess.ExitStatus.NormalExit:
+            reason = f"子进程异常退出（退出码 {code}）"
+            if abs(code) in (9, 137):
+                reason += "，可能因内存不足被系统终止"
+            return f"{default}：{reason}" + (f"；{detail}" if detail else "")
+        if detail:
+            return detail
+        return f"{default}（退出码 {code}）" if code else default
 
     def _process_error(self, error: QProcess.ProcessError) -> None:
         """子进程启动失败时清理临时目录并提示错误喵。"""
@@ -832,7 +863,7 @@ class Window(QMainWindow):
                 self._controls()
                 return
             if failed:
-                message = self._stderr_line("分解失败")
+                message = self._failure_message("分解失败", code, exit_status)
                 self._task = None
                 self._end_progress()
                 self._clear_stage()
@@ -851,7 +882,7 @@ class Window(QMainWindow):
             return
         if task == "asr":
             if failed:
-                message = self._stderr_line("ASR 转写失败")
+                message = self._failure_message("ASR 转写失败", code, exit_status)
                 self._finalize_staged_project(
                     load_message=f"分轨已完成，但 ASR 转写失败：{message}",
                     load_error=True,
@@ -866,7 +897,7 @@ class Window(QMainWindow):
                 self._end_progress()
                 self._controls()
                 self.status(
-                    self._stderr_line("ASR 转写失败")
+                    self._failure_message("ASR 转写失败", code, exit_status)
                     if failed
                     else "当前没有可重跑的工程",
                     error=True,

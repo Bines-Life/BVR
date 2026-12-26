@@ -321,6 +321,8 @@ def test_window_parses_child_progress_and_keeps_error_lines(
     qt_app, monkeypatch
 ) -> None:
     """GUI 从子进程 stderr 解析进度行更新进度条，普通日志仍留给报错提示喵。"""
+    from PySide6.QtCore import QProcess
+
     from bvr.gui.settings import GuiConfig
     from bvr.gui.window import Window
     from bvr.progress import ProgressEvent, encode_progress
@@ -359,7 +361,14 @@ def test_window_parses_child_progress_and_keeps_error_lines(
     assert window.progress_meter.maximum() == 0  # 忙碌事件切到不确定进度动画
     assert window.progress_percent.text() == "42%"
     assert window._stderr_tail == ["sherpa-onnx: output_sample_rate: 44100"]
-    assert window._stderr_line("fallback") == "sherpa-onnx: output_sample_rate: 44100"
+    # 重采样器日志只是普通 stderr，不能覆盖真正的失败提示。
+    assert window._stderr_line("fallback") == "fallback"
+    assert (
+        window._failure_message("分解失败", 9, QProcess.ExitStatus.CrashExit)
+        == "分解失败：子进程异常退出（退出码 9），可能因内存不足被系统终止"
+    )
+    window._stderr_tail.append("bvr.errors.ModelError: 真实错误")
+    assert window._stderr_line("fallback") == "bvr.errors.ModelError: 真实错误"
 
     fake.stderr = encode_progress(first).encode("utf-8") + b"\n"
     window._drain_stderr()
