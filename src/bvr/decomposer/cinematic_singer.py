@@ -6,6 +6,7 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..timeline import merge_intervals
+from .audio_ops import _embed_engine_bounded
 from .cinematic_projection import checked_part, sings
 from .music_first_activity import _fit_music_stems
 from .soundtrack_gaps import overlap
@@ -45,7 +46,9 @@ def _proposals(engine, model, mix, vocal, background, tracks):
             or not sings(engine, s)
         ):
             continue
-        refs.append((lo, engine._embedder.embed(normalize_level(s), r)))
+        refs.append(
+            (lo, _embed_engine_bounded(engine, normalize_level(s), r))
+        )
     # 换处理顺序能暴露出不同来源的串音：Spleeter(影视音乐) 与 影视音乐(Spleeter 人声)。
     # 因此要求存在第二句不重叠、但 embedding 相近的唱句才算数
     repeated = [

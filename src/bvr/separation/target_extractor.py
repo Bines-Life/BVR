@@ -70,7 +70,7 @@ class TargetSpeakerExtractor:
             return audio.copy()
         if reference is None:
             denoiser = self._auto
-            output = denoiser.run(audio.tolist(), self.sample_rate)
+            output = denoiser.run(audio, self.sample_rate)
         else:
             ref = np.ascontiguousarray(reference, dtype=np.float32)
             if len(ref) == 0:
@@ -80,7 +80,7 @@ class TargetSpeakerExtractor:
                 reference_path = Path(directory) / "reference.wav"
                 sf.write(reference_path, ref, self.sample_rate, subtype="FLOAT")
                 denoiser = self._build(str(reference_path))
-                output = denoiser.run(audio.tolist(), self.sample_rate)
+                output = denoiser.run(audio, self.sample_rate)
         result = np.asarray(output.samples, dtype=np.float32)
         # denoiser 输出长度可能和输入差几个点，补齐或裁齐到输入长度。
         if len(result) < len(audio):

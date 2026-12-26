@@ -30,6 +30,7 @@ from ..models import (
     ensure_models,
     speaker_model_components,
 )
+from ..progress import ProgressCallback, ProgressStage, ProgressTracker
 from ..semantic import SemanticAssessor
 from ..separation import (
     SepFormerSeparator,
@@ -84,9 +85,33 @@ from .stereo_recovery import recover_stereo_speakers
 from .sung_transfer import transfer_sung_tracks
 from .turn_export import ORIGIN as TURN_ORIGIN
 from .turn_recovery import recover_turns
-from .types import _MusicFirstState
+from .types import _MusicFirstState, _RenderedTrack
 from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
+
+
+def _select_single_tracks(
+    tracks: list[_RenderedTrack], single: str
+) -> list[_RenderedTrack]:
+    """按 `single` 模式筛选最终导出的派生轨；母带始终由调用方另外保留喵。"""
+    if single == "all":
+        return tracks
+    if single == "speech":
+        allowed = {TrackKind.SPEECH, TrackKind.BACKGROUND}
+    elif single == "vocal":
+        allowed = {TrackKind.MUSIC_VOCALS}
+    else:
+        raise ValueError(f"不支持的 single 模式：{single}")
+    return [track for track in tracks if track.kind in allowed]
+
+
+# 分解任务的总体进度权重：语音分轨通常最耗时，尤其是 SepFormer 全量分离喵。
+DECOMPOSE_STAGES = (
+    ProgressStage("prepare", "正在加载模型与音频", 0.04),
+    ProgressStage("speech", "正在提取语音分轨", 0.78),
+    ProgressStage("background", "正在分析背景与音乐", 0.12),
+    ProgressStage("write", "正在写出工程文件", 0.06),
+)
 
 
 class Decomposer(
@@ -117,12 +142,22 @@ class Decomposer(
         *,
         models_dir: Path | str | None = None,
         gallery_path: Path | str | None = None,
+        progress: ProgressCallback | None = None,
     ):
         """按配置加载所需模型并初始化各个可选分离器。
 
         `config` 为空时用默认 `DecompositionConfig`；开启了声纹引导却未给 `gallery_path` 会抛 `ValueError`喵。
         """
         self.config = config or DecompositionConfig()
+        self._progress_callback = progress
+        self._progress_tracker = (
+            ProgressTracker(progress, DECOMPOSE_STAGES)
+            if progress is not None
+            else None
+        )
+        self._speech_progress_span = (0.08, 0.68)
+        self._progress_start("prepare", "正在检查模型")
+        self._progress_update("prepare", None, "正在检查或下载模型")
         if self.config.gallery_guided and gallery_path is None:
             raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         cfg = self.config
@@ -157,6 +192,7 @@ class Decomposer(
             include_titanet="titanet_large" in components,
             download=cfg.auto_download,
         )
+        self._progress_update("prepare", 0.5, "模型文件已就绪，正在初始化推理引擎")
         self._engine_config = EngineConfig(
             num_threads=cfg.num_threads,
             provider=cfg.provider,
@@ -194,6 +230,7 @@ class Decomposer(
                 min_cluster_weight_ratio=cfg.min_cluster_weight_ratio,
                 min_solo_evidence_seconds=cfg.min_solo_evidence_seconds,
                 max_speakers=cfg.max_speakers,
+                batch_size=cfg.diarization_batch_size,
                 min_duration_on=cfg.min_duration_on,
                 min_duration_off=cfg.min_duration_off,
                 boundary_padding_seconds=cfg.diarization_boundary_padding_seconds,
@@ -285,6 +322,7 @@ class Decomposer(
                     self._gallery_warning = f"声纹库不可用：{exc}"
             else:
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
+        self._progress_update("prepare", 0.9, "模型已就绪")
 
     def _open_identity_gallery(self, path: Path) -> None:
         """打开声纹库，并让 identity embedder 与库里记录的模型配方保持一致。
@@ -340,12 +378,17 @@ class Decomposer(
         output_dir: Path | str,
         *,
         source_name: str | None = None,
+        progress: ProgressCallback | None = None,
     ) -> TimelineProject:
         """完整跑一遍拆分流程，把音频和 `timeline.json` 写到 `output_dir` 并返回工程对象。
 
         `overwrite` 关闭时非空输出目录会抛 `BvrError`；开启时只清理本工具生成的 tracks 目录和结果文件喵。
         """
         started = time.monotonic()
+        if progress is not None and progress is not self._progress_callback:
+            self._progress_callback = progress
+            self._progress_tracker = ProgressTracker(progress, DECOMPOSE_STAGES)
+            self._progress_start("prepare", "正在准备处理")
         output = Path(output_dir).expanduser()
         if output.exists() and any(output.iterdir()) and not self.config.overwrite:
             raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
@@ -357,24 +400,30 @@ class Decomposer(
             for name in ("master.wav", "timeline.json", "timeline.asr.json"):
                 (output / name).unlink(missing_ok=True)
         output.mkdir(parents=True, exist_ok=True)
+        self._progress_update("prepare", 0.92, "正在读取并解码音频")
         master = load_master_audio(source)
         analysis = load_audio(source, target_rate=self.sample_rate)
         mixture = analysis.samples
         mixture_scaled, gain = _normalized_with_gain(mixture)
         duration = master.duration_seconds
+        self._progress_finish("prepare", "音频已就绪")
 
         # 主流程：抽取语音候选后，依次尝试音乐重叠、节目对白、立体声、回声、单人/轮流等恢复手段喵。
+        self._progress_start("speech", "正在扫描语音与音乐")
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
+        self._progress_update("speech", 0.70, "正在复核音乐重叠")
         candidates, residual_scaled = recover_music_overlap(
             self, master, mixture_scaled, gain, candidates, residual_scaled
         )
+        self._progress_update("speech", 0.74, "正在分析节目对白")
         program = separate_program_dialogue(
             self, master, mixture_scaled, gain, candidates
         )
         if program is not None:
             candidates, residual_scaled, speech_warnings = program
+        self._progress_update("speech", 0.77, "正在复核立体声说话人")
         recovered = recover_stereo_speakers(
             self, master, mixture_scaled, gain, candidates
         )
@@ -382,6 +431,7 @@ class Decomposer(
             candidates = recovered
             # 立体声恢复固定给出左右两条候选，残差直接从混合里减掉这两条。
             residual_scaled = mixture_scaled - candidates[0].audio - candidates[1].audio
+        self._progress_update("speech", 0.80, "正在检查回声与单声道")
         echo = recover_echo(
             self, master, mixture_scaled, gain, candidates, residual_scaled
         )
@@ -392,6 +442,7 @@ class Decomposer(
             master.channels == 2
             and np.array_equal(master.samples[:, 0], master.samples[:, 1])
         ):
+            self._progress_update("speech", 0.82, "正在补全单声道轮流发言")
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
             if mono is None:
                 mono = recover_turns(self, mixture_scaled, candidates, residual_scaled)
@@ -400,6 +451,7 @@ class Decomposer(
             split = split_mixed_turn(self, mixture_scaled, candidates)
             if split is not None:
                 candidates, residual_scaled = split
+        self._progress_update("speech", 0.86, "正在分离对话与歌声")
         vocal = recover_vocal_dialogue(
             self, master, mixture_scaled, gain, candidates, residual_scaled
         )
@@ -415,11 +467,15 @@ class Decomposer(
             )
         if vocal is not None:
             candidates, residual_scaled = vocal
+        self._progress_update("speech", 0.90, "正在整理歌声与配乐")
         candidates = transfer_sung_tracks(self, candidates, residual_scaled)
+        self._progress_update("speech", 0.94, "正在修复配乐轨")
         candidates, residual_scaled = repair_soundtrack(
             self, mixture_scaled, candidates, residual_scaled
         )
+        self._progress_update("speech", 0.97, "正在渲染语音轨")
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        self._progress_finish("speech", "语音分轨已完成")
         music_first = self._music_first_state
         if music_first is not None and (
             vocal is not None
@@ -466,6 +522,7 @@ class Decomposer(
                 for c in candidates
             )
         )
+        self._progress_start("background", "正在分析背景与事件")
         background_tracks, background_warnings = self._background_tracks(
             residual_scaled,
             mixture_scaled,
@@ -475,12 +532,16 @@ class Decomposer(
             if checked
             else None,
         )
+        self._progress_finish("background", "背景分析已完成")
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
+        rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
 
         # master.wav 原样写出解码结果；所有派生轨都按 master 采样率重采样并夹到 [-1, 1] 喵。
+        self._progress_start("write", "正在写出工程文件")
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
+        self._progress_update("write", 0.12, "母带已写入，正在写入分轨")
         tracks_dir = output / "tracks"
         tracks_dir.mkdir(parents=True, exist_ok=True)
         full_duration_ms = round(duration * 1000)
@@ -502,7 +563,8 @@ class Decomposer(
             notes=("unedited decoded source; all derived tracks align to t=0",),
         )
         tracks: list[Track] = [master_track]
-        for item in rendered_tracks:
+        track_total = max(1, len(rendered_tracks))
+        for track_index, item in enumerate(rendered_tracks, 1):
             output_audio = _resample_to_master(item.audio, self.sample_rate, master)
             output_audio = np.clip(output_audio, -1.0, 1.0).astype(
                 np.float32, copy=False
@@ -532,6 +594,11 @@ class Decomposer(
                     notes=item.notes,
                 )
             )
+            self._progress_update(
+                "write",
+                0.12 + 0.78 * track_index / track_total,
+                f"正在写入轨道 {track_index}/{track_total}",
+            )
         # dict.fromkeys 保序去重：告警和模型列表都只在原顺序里保留第一次出现。
         used_models = tuple(
             dict.fromkeys(model for track in tracks for model in track.models)
@@ -556,4 +623,5 @@ class Decomposer(
             json.dumps(project.to_dict(), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        self._progress_finish("write", "工程已生成")
         return project

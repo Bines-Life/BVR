@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -14,9 +15,19 @@ from ..audio import AudioInput, load_audio
 from ..config import EngineConfig
 from ..errors import ModelError
 from ..models import ensure_asr_models
-from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_TOKENS, SILERO_VAD_MODEL
+from ..models.manifest import (
+    AUDIO_TAGGER_LABELS,
+    AUDIO_TAGGER_MODEL,
+    SENSE_VOICE_MODEL,
+    SENSE_VOICE_TOKENS,
+    SILERO_VAD_MODEL,
+)
+from ..progress import ProgressCallback, ProgressStage, ProgressTracker
+from ..semantic import SemanticAssessor
+from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
+from .activity import SemanticActivityGate, SemanticCutPolicy
 from .project import write_project_transcript
 from .stream import TranscriptionStream
 
@@ -24,6 +35,17 @@ from .stream import TranscriptionStream
 LANGUAGES = ("auto", "zh", "en", "yue", "ja", "ko")
 # 识别器统一工作的采样率。
 RATE = 16000
+# 流式转写默认的 VAD 端点参数。离线转写用的 350 ms 静音和 30 秒单段上限
+# 会让持续背景声或连续说话一直占在同一段里，迟迟不产出定稿字幕喵。
+STREAM_VAD_THRESHOLD = 0.5
+STREAM_MIN_SILENCE_MS = 200
+STREAM_MAX_SPEECH_SECONDS = 8.0
+
+# 转写任务的总体进度权重：模型加载通常很快，解码占绝大部分时间喵。
+ASR_STAGES = (
+    ProgressStage("prepare", "正在加载语音识别模型", 0.08),
+    ProgressStage("decode", "正在转写字幕", 0.92),
+)
 
 
 def _normalize_pcm(pcm: np.ndarray) -> np.ndarray:
@@ -83,25 +105,74 @@ class Transcriber:
         auto_download: bool = True,
         language: str = "auto",
         num_threads: int = 4,
+        use_itn: bool = True,
+        stream_semantic: bool = True,
+        stream_semantic_policy: SemanticCutPolicy | None = None,
+        progress: ProgressCallback | None = None,
     ) -> None:
-        """校验语种、准备模型文件并初始化 VAD 与离线识别器。"""
+        """校验语种、准备模型文件并初始化 VAD 与离线识别器。
+
+        ``use_itn`` 控制 SenseVoice 的逆文本正则化与标点输出，默认开启喵。
+        ``stream_semantic`` 开启后，流式转写会用 AudioSet 音效标签器识别
+        高置信度的纯背景和纯音乐窗口，提前收口持续占用的 VAD 段；模型缺失时
+        自动退回 VAD 加单段上限的行为。``stream_semantic_policy`` 可调整窗口、
+        阈值和最短确认时长。
+        """
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
+        self._tracker = (
+            ProgressTracker(progress, ASR_STAGES) if progress is not None else None
+        )
+        if self._tracker is not None:
+            self._tracker.start("prepare", detail="正在检查模型文件")
+            self._tracker.update("prepare", None, detail="正在检查或下载模型")
         # 单次推理上限 30 秒，和 `_windows` 的切分阈值保持一致。
         config = EngineConfig(num_threads=num_threads, max_speech_seconds=30)
-        root = ensure_asr_models(models_dir, download=auto_download)
+        # 自动下载模式下把流式语义门控模型一并备齐；离线模式只校验 ASR 核心资产，
+        # 标签模型存在就启用，不存在则继续使用 VAD 兜底，避免旧缓存无法启动。
+        root = ensure_asr_models(
+            models_dir,
+            download=auto_download,
+            include_semantic=auto_download and stream_semantic,
+        )
+        if self._tracker is not None:
+            self._tracker.update(
+                "prepare", 0.5, detail="模型文件已就绪，正在加载识别器"
+            )
         self.language = language
+        self.use_itn = use_itn
+        self.stream_semantic = stream_semantic
+        self.stream_semantic_policy = stream_semantic_policy or SemanticCutPolicy()
+        self._models_root = root
+        self._num_threads = num_threads
+        self._stream_semantic: SemanticAssessor | None = None
+        self._stream_semantic_loaded = False
+        self._semantic_lock = Lock()
         self._vad = SileroSegmenter(root / SILERO_VAD_MODEL.filename, config)
+        # 流式转写单独用更短的端点窗口；每次 open_stream 可以按需覆盖。
+        self._stream_vad_config = EngineConfig(
+            num_threads=num_threads,
+            vad_threshold=STREAM_VAD_THRESHOLD,
+            min_silence_ms=STREAM_MIN_SILENCE_MS,
+            max_speech_seconds=STREAM_MAX_SPEECH_SECONDS,
+        )
         self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(root / SENSE_VOICE_MODEL.filename),
             tokens=str(root / SENSE_VOICE_TOKENS.filename),
             num_threads=num_threads,
             provider="cpu",
             language=language,
-            use_itn=False,
+            use_itn=use_itn,
         )
         # sherpa-onnx 的识别器不是线程安全的，所有解码都要排队过这把锁。
         self._lock = Lock()
+        if self._tracker is not None:
+            self._tracker.finish("prepare", detail="模型已就绪")
+
+    @property
+    def progress_tracker(self) -> ProgressTracker | None:
+        """返回本实例的进度跟踪器；未传入进度回调时为 ``None``喵。"""
+        return self._tracker
 
     def transcribe(
         self,
@@ -111,6 +182,7 @@ class Transcriber:
         speaker_id: str | None = None,
         offset_ms: int = 0,
         clips: Iterable[TimelineClip] | None = None,
+        progress: Callable[[float | None, str], None] | None = None,
     ) -> tuple[Utterance, ...]:
         """转写单条音轨，返回 `Utterance` 元组；clips 是轨内局部时间，offset_ms 是它在主时间轴上的起点。
 
@@ -127,6 +199,8 @@ class Transcriber:
             source = (_normalize_pcm(source[0]), source[1])
         audio = load_audio(source, target_rate=RATE)
         if clips is None:
+            if progress is not None:
+                progress(None, "正在检测语音区间")
             regions = [
                 (s.start_sample, s.end_sample)
                 for s in self._vad.segments(audio.samples)
@@ -140,7 +214,10 @@ class Transcriber:
         recording_end_ms = offset_ms + round(
             1000 * (audio.duration_seconds if duration is None else duration)
         )
-        for start, end in _windows(audio.samples, regions):
+        windows = list(_windows(audio.samples, regions))
+        if progress is not None:
+            progress(0.0, f"共 {len(windows)} 段语音")
+        for index, (start, end) in enumerate(windows, 1):
             caption = self._decode(
                 audio.samples[start:end],
                 start,
@@ -151,6 +228,8 @@ class Transcriber:
             )
             if caption is not None:
                 utterances.append(caption)
+            if progress is not None:
+                progress(index / max(1, len(windows)), f"第 {index}/{len(windows)} 段")
         return tuple(utterances)
 
     def _decode(
@@ -199,16 +278,90 @@ class Transcriber:
         track_id: str = "speech",
         speaker_id: str | None = None,
         offset_ms: int = 0,
+        vad_threshold: float | None = None,
+        min_silence_ms: int | None = None,
+        max_speech_seconds: float | None = None,
+        semantic_policy: SemanticCutPolicy | None = None,
     ) -> TranscriptionStream:
-        """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。"""
+        """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。
+
+        默认用比离线转写更短的流式端点参数：静音 200 ms 收句、单段最长 8 秒，
+        即使麦克风持续有背景声也会在单段上限内强制收口并产出字幕。默认还会用
+        AudioSet 标签器确认纯背景或纯音乐窗口，连续命中且当前段达到最短确认时长
+        后在首个安全窗结束处提前收口，切点之后的音频重新交给 VAD 判定；说话、
+        歌声和模糊窗口继续由 VAD 与上限处理。需要适配具体环境时可以用
+        ``vad_threshold``、``min_silence_ms``、``max_speech_seconds`` 和
+        ``semantic_policy`` 覆盖喵。
+        """
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
+        config = self._stream_vad_config
+        if (
+            vad_threshold is not None
+            or min_silence_ms is not None
+            or max_speech_seconds is not None
+        ):
+            config = replace(
+                config,
+                vad_threshold=(
+                    config.vad_threshold if vad_threshold is None else vad_threshold
+                ),
+                min_silence_ms=(
+                    config.min_silence_ms if min_silence_ms is None else min_silence_ms
+                ),
+                max_speech_seconds=(
+                    config.max_speech_seconds
+                    if max_speech_seconds is None
+                    else max_speech_seconds
+                ),
+            )
 
         def decode(samples: np.ndarray, start: int) -> Utterance | None:
             """把流里切出来的一段音频交给本实例解码，固定绑定当前 track 和 offset。"""
             return self._decode(samples, start, offset_ms, track_id, speaker_id)
 
-        return TranscriptionStream(self._vad.new_detector(), decode)
+        semantic_gate = None
+        assessor = self._get_stream_semantic()
+        if assessor is not None:
+            policy = semantic_policy or self.stream_semantic_policy
+            analyzer = SoundscapeAnalyzer(
+                assessor,
+                window_seconds=policy.window_seconds,
+                # 门控每次只评一个完整窗，hop 交给 SemanticActivityGate 控制。
+                hop_seconds=policy.window_seconds,
+                confidence_threshold=0.0,
+            )
+            semantic_gate = SemanticActivityGate(analyzer, policy)
+
+        return TranscriptionStream(
+            self._vad.new_detector(config),
+            decode,
+            max_speech_seconds=config.max_speech_seconds,
+            offset_ms=offset_ms,
+            semantic_gate=semantic_gate,
+        )
+
+    def _get_stream_semantic(self) -> SemanticAssessor | None:
+        """按需加载流式语义门控模型；离线且模型缺失时返回 ``None``喵。"""
+        if not self.stream_semantic:
+            return None
+        if self._stream_semantic_loaded:
+            return self._stream_semantic
+        with self._semantic_lock:
+            if not self._stream_semantic_loaded:
+                model = self._models_root / AUDIO_TAGGER_MODEL.filename
+                labels = self._models_root / AUDIO_TAGGER_LABELS.filename
+                if model.is_file() and labels.is_file():
+                    self._stream_semantic = SemanticAssessor(
+                        model,
+                        labels,
+                        EngineConfig(
+                            num_threads=self._num_threads,
+                            max_speech_seconds=30,
+                        ),
+                    )
+                self._stream_semantic_loaded = True
+        return self._stream_semantic
 
     def transcribe_project(self, project: Path | str) -> dict[str, Any]:
         """返回补全转写后的时间轴，并在工程源文件旁写出 `timeline.asr.json`。"""

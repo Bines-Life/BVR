@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from bvr.config import EngineConfig
+from bvr.decomposer.audio_ops import _embed_bounded, _embed_engine_bounded
 from bvr.embedding import (
     FusedSpeakerEmbedder,
     extract_windows,
@@ -82,6 +83,45 @@ def test_short_audio_is_padded_to_exact_window() -> None:
     assert windows[0].end_sample == 12_000
     assert windows[0].padded_end_sample == 32_000
     assert windows[0].weight == pytest.approx(12_000 / 32_000)
+
+
+def test_embed_bounded_keeps_short_audio_on_single_full_context_call() -> None:
+    """不超过 8 秒的输入保持原来的单次全上下文声纹推理喵。"""
+    embedder = FakeEmbedder()
+    samples = np.ones(8 * 16000, dtype=np.float32) * 0.1
+
+    vector = _embed_bounded(embedder, samples, EngineConfig())
+
+    assert vector.shape == (2,)
+    assert embedder.lengths == [8 * 16000]
+
+
+def test_embed_bounded_switches_long_audio_to_fixed_windows() -> None:
+    """超过 8 秒的长音频改成 2 秒定长窗口，避免全上下文推理内存随长度增长喵。"""
+    embedder = FakeEmbedder()
+    samples = np.linspace(-0.1, 0.1, 10 * 16000, dtype=np.float32)
+
+    vector = _embed_bounded(embedder, samples, EngineConfig())
+
+    assert vector.shape == (2,)
+    assert float(np.linalg.norm(vector)) == pytest.approx(1.0)
+    assert len(embedder.lengths) > 1
+    assert set(embedder.lengths) == {32_000}
+
+
+def test_embed_engine_bounded_accepts_minimal_test_engine() -> None:
+    """测试替身只带 sample_rate 和 _embedder 时也能走有界声纹入口喵。"""
+    from types import SimpleNamespace
+
+    embedder = FakeEmbedder()
+    engine = SimpleNamespace(sample_rate=16000, _embedder=embedder)
+
+    vector = _embed_engine_bounded(
+        engine, np.ones(16000, dtype=np.float32) * 0.1
+    )
+
+    assert vector.shape == (2,)
+    assert embedder.lengths == [16000]
 
 
 def test_weighted_aggregate_normalizes_and_ignores_zero_weights() -> None:

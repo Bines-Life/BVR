@@ -47,12 +47,22 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
         raise BvrError("请选择 bvr.timeline.v1 工程")
     if not isinstance(timeline.get("tracks"), list):
         raise BvrError("工程缺少 tracks 列表")
+    speech_tracks = sum(
+        1
+        for track in timeline["tracks"]
+        if isinstance(track, dict) and track.get("kind") == "speech"
+    )
+    tracker = getattr(transcriber, "progress_tracker", None)
+    if tracker is not None:
+        tracker.start("decode", detail=f"共 {speech_tracks} 条语音轨")
+    speech_index = 0
     for track in timeline["tracks"]:
         if not isinstance(track, dict) or "kind" not in track:
             raise BvrError("工程轨道信息无效")
         # 非语音轨（音乐、伴奏之类）原样保留，不碰。
         if track["kind"] != "speech":
             continue
+        speech_index += 1
         track_id, file = track.get("track_id"), track.get("file")
         if (
             not isinstance(track_id, str)
@@ -65,12 +75,42 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
         # 防止 track 的 file 写成 ../ 之类的路径把工程外的文件读进来。
         if not audio.is_relative_to(root):
             raise BvrError(f"语音轨文件位于工程目录之外：{file}")
-        utterances = transcriber.transcribe(
-            audio,
-            track_id=track_id,
-            speaker_id=track.get("speaker_id"),
-            clips=_read_clips(track),
-        )
+
+        def report(
+            local: float | None,
+            detail: str,
+            index: int = speech_index,
+            total: int = max(1, speech_tracks),
+        ) -> None:
+            """把单条语音轨的局部进度合并进整份工程进度喵。"""
+            if tracker is None:
+                return
+            prefix = f"第 {index}/{total} 条语音轨"
+            if local is None:
+                tracker.update("decode", None, detail=f"{prefix} · {detail}")
+            else:
+                bounded = min(1.0, max(0.0, float(local)))
+                tracker.update(
+                    "decode",
+                    (index - 1 + bounded) / total,
+                    detail=f"{prefix} · {detail}",
+                )
+
+        if tracker is not None:
+            utterances = transcriber.transcribe(
+                audio,
+                track_id=track_id,
+                speaker_id=track.get("speaker_id"),
+                clips=_read_clips(track),
+                progress=report,
+            )
+        else:
+            utterances = transcriber.transcribe(
+                audio,
+                track_id=track_id,
+                speaker_id=track.get("speaker_id"),
+                clips=_read_clips(track),
+            )
         track["utterances"] = [u.to_dict() for u in utterances]
     metadata = timeline.setdefault("metadata", {})
     if not isinstance(metadata, dict):
@@ -80,6 +120,7 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
         "revision": SENSE_VOICE_REVISION,
         "runtime": "sherpa-onnx",
         "language": transcriber.language,
+        "use_itn": transcriber.use_itn,
     }
     output = root / "timeline.asr.json"
     temporary: Path | None = None
@@ -96,4 +137,6 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
         # 成功替换后临时文件已不存在，missing_ok 让清理不报错。
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+    if tracker is not None:
+        tracker.finish("decode", detail="字幕已写入")
     return timeline

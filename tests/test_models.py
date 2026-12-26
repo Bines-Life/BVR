@@ -6,6 +6,8 @@ import pytest
 
 from bvr.errors import ModelChecksumError, ModelUnavailableError
 from bvr.models import (
+    AUDIO_TAGGER_LABELS,
+    AUDIO_TAGGER_MODEL,
     CAMPPUS_MODEL,
     GTCRN_MODEL,
     MODEL_ASSETS,
@@ -15,6 +17,7 @@ from bvr.models import (
     ensure_models,
     model_status,
 )
+from bvr.models.manifest import ASR_ASSETS
 
 
 def test_manifest_pins_checksums_and_sizes() -> None:
@@ -30,6 +33,12 @@ def test_manifest_pins_checksums_and_sizes() -> None:
         assert len(asset.sha256) == 64
         assert asset.size > 0
         assert asset.url.startswith("https://")
+
+
+def test_asr_assets_include_stream_semantic_tagger() -> None:
+    """ASR 专用资产要包含流式语义门控依赖的 AudioSet 标签模型和标签表喵。"""
+    assert AUDIO_TAGGER_MODEL in ASR_ASSETS
+    assert AUDIO_TAGGER_LABELS in ASR_ASSETS
 
 
 def test_status_reports_missing_models_without_network(tmp_path) -> None:

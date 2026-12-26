@@ -10,7 +10,7 @@ import numpy as np
 from scipy.fft import rfft
 
 from ..audio import _resample, load_master_audio
-from ..timeline import TrackKind
+from ..timeline import TimedToken, TrackKind, Utterance
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,7 @@ class Lane:
     kind: TrackKind
     samples: np.ndarray  # 形状 (frames, channels)，已重采样到监听采样率
     spectrum: np.ndarray  # 纵轴高频在上，横轴时间从左到右的频谱总览
+    utterances: tuple[Utterance, ...] = ()  # 这条轨上的字幕，按开始时间排序
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,84 @@ _NAMES = {
 }
 
 
+def _utterances(raw: object) -> tuple[Utterance, ...]:
+    """把工程里 `utterances` 的原始 JSON 解析成按开始时间排序的字幕元组喵。
+
+    缺字段或时间非法的条目直接跳过，避免一条坏字幕挡住整条音轨的试听。
+    """
+    if not isinstance(raw, list):
+        return ()
+    result: list[Utterance] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        start, end = item.get("start_ms"), item.get("end_ms")
+        text = item.get("text")
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not isinstance(text, str)
+            or start < 0
+            or end <= start
+        ):
+            continue
+        tokens: list[TimedToken] = []
+        raw_tokens = item.get("tokens")
+        if isinstance(raw_tokens, list):
+            for token in raw_tokens:
+                if not isinstance(token, dict):
+                    continue
+                token_text, time_ms = token.get("text"), token.get("time_ms")
+                if isinstance(token_text, str) and type(time_ms) is int:
+                    tokens.append(TimedToken(token_text, time_ms))
+        track_id = item.get("track_id")
+        speaker_id = item.get("speaker_id")
+        language = item.get("language")
+        result.append(
+            Utterance(
+                track_id=track_id if isinstance(track_id, str) else "",
+                speaker_id=speaker_id if isinstance(speaker_id, str) else None,
+                start_ms=start,
+                end_ms=end,
+                text=text,
+                language=language if isinstance(language, str) else None,
+                tokens=tuple(tokens),
+            )
+        )
+    result.sort(key=lambda utterance: (utterance.start_ms, utterance.end_ms))
+    return tuple(result)
+
+
+def _sidecar_utterances(path: Path) -> dict[str, object]:
+    """读取 `timeline.json` 同目录的 `timeline.asr.json`，返回 track_id 到字幕列表的映射喵。
+
+    只用于给界面补字幕；文件不存在或格式不对时返回空字典，不影响试听。
+    """
+    if path.name != "timeline.json":
+        return {}
+    sidecar = path.with_name("timeline.asr.json")
+    if not sidecar.is_file():
+        return {}
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != "bvr.timeline.v1"
+        or not isinstance(data.get("tracks"), list)
+    ):
+        return {}
+    result: dict[str, object] = {}
+    for track in data["tracks"]:
+        if not isinstance(track, dict):
+            continue
+        track_id = track.get("track_id")
+        if isinstance(track_id, str) and isinstance(track.get("utterances"), list):
+            result[track_id] = track["utterances"]
+    return result
+
+
 def load_session(path: Path, monitor_rate: int) -> Session:
     """从音频文件或工程目录/`timeline.json` 构建试听 `Session`，全部轨重采样到 `monitor_rate` 喵。
 
@@ -96,7 +175,9 @@ def load_session(path: Path, monitor_rate: int) -> Session:
     project = None
     name = path.name
     # 默认只有一条“输入音频”轨；下面识别到工程时会被整体替换
-    files = [("输入音频", TrackKind.MASTER, path)]
+    files: list[tuple[str, TrackKind, Path, object]] = [
+        ("输入音频", TrackKind.MASTER, path, None)
+    ]
     if path.suffix.lower() == ".json":
         project = path.parent.resolve()
         manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -106,6 +187,7 @@ def load_session(path: Path, monitor_rate: int) -> Session:
         ):
             raise ValueError("请选择 BVR 的 timeline.json")
         name = str(manifest.get("source_name") or project.name)
+        sidecar = _sidecar_utterances(path)
         files = []
         for track in manifest["tracks"]:
             if not isinstance(track, dict):
@@ -119,15 +201,21 @@ def load_session(path: Path, monitor_rate: int) -> Session:
             # 工程里说话人默认叫 "Speaker N"，界面统一换成中文前缀
             if kind == TrackKind.SPEECH and label.startswith("Speaker "):
                 label = label.replace("Speaker ", "说话人 ", 1)
-            files.append((label, kind, file))
-        if sum(kind == TrackKind.MASTER for _, kind, _ in files) != 1:
+            raw_utterances = track.get("utterances")
+            if not isinstance(raw_utterances, list):
+                track_id = track.get("track_id")
+                raw_utterances = (
+                    sidecar.get(track_id) if isinstance(track_id, str) else None
+                )
+            files.append((label, kind, file, raw_utterances))
+        if sum(kind == TrackKind.MASTER for _, kind, _, _ in files) != 1:
             raise ValueError("工程需要一条输入母带")
         # 母带固定排第一条，后面各轨的相对顺序保持不变
         files.sort(key=lambda item: item[1] != TrackKind.MASTER)
 
     lanes: list[Lane] = []
     native_rate = channels = frames = 0
-    for label, kind, file in files:
+    for label, kind, file, raw_utterances in files:
         audio = load_master_audio(file)
         if not audio.frame_count:
             raise ValueError(f"空音轨：{file.name}")
@@ -146,5 +234,13 @@ def load_session(path: Path, monitor_rate: int) -> Session:
         if audio.channels > 2:
             samples = samples.mean(axis=1, keepdims=True)
         samples = _resample(samples, audio.sample_rate, monitor_rate)
-        lanes.append(Lane(label, kind, samples, spectrogram(samples, monitor_rate)))
+        lanes.append(
+            Lane(
+                label,
+                kind,
+                samples,
+                spectrogram(samples, monitor_rate),
+                _utterances(raw_utterances),
+            )
+        )
     return Session(name, path, native_rate, channels, tuple(lanes), project)

@@ -6,7 +6,7 @@ import numpy as np
 from scipy.signal import istft, stft
 
 from ..audio import normalize_level
-from .audio_ops import _fade_regions
+from .audio_ops import _embed_engine_bounded, _fade_regions
 from .music_first_activity import _fit_music_stems
 from .soundtrack_cues import voice_activity
 from .soundtrack_gaps import overlap
@@ -78,7 +78,7 @@ def complete_partial_turns(engine, state, mix, tracks, diar, song):
     out = list(tracks)
     edits = []
     slc = lambda a, b: slice(round(a * r), round(b * r))
-    emb = lambda z: engine._embedder.embed(normalize_level(z), r)
+    emb = lambda z: _embed_engine_bounded(engine, normalize_level(z), r)
     anchors = []
     # 先收集高置信度的已归属片段做 anchor：时长、相关性和能量占比都得过线。
     for i, t in enumerate(tracks):

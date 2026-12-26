@@ -76,7 +76,7 @@ wheel 只包含代码。模型由 `bvr models download` 从清单锁定的地址
 ```bash
 # 有网机器：下载并校验
 bvr models download                    # 全量模型
-bvr models download --asr-only         # 只做转写时约 240 MB
+bvr models download --asr-only         # 只做转写时约 267 MB，含流式语义门控模型
 bvr models download --voiceprint-only  # 只做声纹时
 
 # 把整个模型目录复制到目标机后，离线运行
@@ -113,6 +113,8 @@ asr = Transcriber(
 )
 ```
 
+`Transcriber` 默认 `use_itn=True`，输出标点和规范化数字。需要保留无标点原文时传 `use_itn=False`。
+
 三个入口彼此独立：只做转写不需要下载分解模型，只做声纹用 `VoiceprintEngine`。三者都在构造时加载模型，不要在每次请求里重新创建。
 
 | 调用 | 返回 | 说明 |
@@ -120,7 +122,7 @@ asr = Transcriber(
 | `decomposer.decompose(audio, out)` | `TimelineProject` | 同时写出 `master.wav`、`tracks/`、`timeline.json`；`.to_dict()` 得到与 `timeline.json` 相同的结构 |
 | `asr.transcribe(source, ...)` | `tuple[Utterance, ...]` | `source` 可为路径、编码后的 `bytes`、`(PCM, sample_rate)` 或 `AudioData`；每项 `.to_dict()` |
 | `asr.transcribe_project(project)` | `dict` | 读取 `timeline.json`，写出 `timeline.asr.json` 并返回补全后的时间线 |
-| `asr.open_stream(...)` | `TranscriptionStream` | 每条录音一条流，`accept(chunk)` 返回定稿字幕，结束时 `flush()` |
+| `asr.open_stream(...)` | `TranscriptionStream` | 每条录音一条流，`accept(chunk)` 返回定稿字幕，`stream.activity` 给出逐帧语音活动快照，可用纯背景/纯音乐安全窗提前收口，结束时 `flush()` |
 | `engine.identify(audio)` | `IdentificationResult` | `status`、`speaker_id`、`score`、`threshold`、`candidates`、`region_matches`、`analysis` |
 | `engine.verify(speaker, audio)` | `VerificationResult` | `status`、`verified`、`score`、`threshold`、`analysis` |
 | `engine.enroll(speaker, sources)` | `EnrollmentResult` | 注册或替换声纹，`replace=True` 替换已有档案 |
@@ -131,6 +133,8 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 
 - `Transcriber` 对共享的 SenseVoice 解码加锁，多线程调用安全但解码串行。吞吐不够时用多个 worker 进程。
 - `TranscriptionStream` 是有状态对象，每条录音或麦克风一路，按顺序喂入，不要跨录音复用。
+- `stream.activity` 在每次 `accept()`/`flush()` 后更新：`contains_speech` 表示本块内是否检测到语音，`speech_detected` 表示当前是否在语音中，`started_ms`/`active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束的语音段，`speech_ms` 是累计语音时长。持续背景声下宿主可在字幕定稿前用这个快照触发下游推理。
+- `open_stream` 默认用更短的流式端点参数（静音 200 ms、单段最长 8 秒），持续背景声不会让一条流无限期占在同一段里。AudioSet 标签模型可用时，语义门控每 0.5 秒检查最近 1 秒窗口，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，新起音不会丢。说话、歌声和模糊内容继续收集；可用 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy` 覆盖，或用 `Transcriber(stream_semantic=False)` 关闭。离线模式缺少标签模型时会自动退回 VAD 加单段上限。
 - `VoiceprintEngine` 共享的 ONNX 推理对象内部用锁串行化。声纹库每次操作使用独立 SQLite 连接，开启 WAL 和 30 秒 busy timeout，多进程共享同一个 `--gallery` 文件是设计内用法。
 - `Decomposer` 持有多个模型，建议在一个 worker 中顺序复用。并行处理多段音频时启动多个进程。
 
@@ -293,6 +297,7 @@ for line in sys.stdin:
 
 - `audio` 可以是宿主与 worker 共享文件系统上的路径，也可以把编码后的音频字节做 base64 放进 `audio` 并设 `"encoding": "base64"`。
 - 流式 PCM 需要 16 kHz 单声道。示例按 `int16` 处理，`float32` 可把 `dtype` 改成 `np.float32`。块长任意，宿主按采集顺序发送即可。
+- `stream_accept` 和 `stream_flush` 的响应可以附带 `dataclasses.asdict(stream.activity)`，宿主据此在字幕定稿前拿到逐帧语音活动。
 - 每个 `stream_id` 对应一条录音或麦克风，`stream_flush` 后该流结束，不能继续 `stream_accept`。
 - worker 的 stdout 只写协议 JSON，日志写 stderr。示例单线程顺序处理请求，需要并行时启动多个 worker 进程。
 - 模型目录用环境变量 `BVR_MODELS_DIR` 指定，并设 `auto_download=False` 保持离线。

@@ -7,6 +7,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .context import _DecomposerContext
 from .fragment_evidence import complementary, same_talker, single_voices
 from .guide_coverage import accounted_speech
@@ -79,7 +80,9 @@ def reassemble(
         if not exact and not accounted_speech(group, [c], zero, zero, rate):
             return None
         tight.append(exact)
-    rivals = [engine._embedder.embed(normalize_level(s), rate) for s in signals]
+    rivals = [
+        _embed_engine_bounded(engine, normalize_level(s), rate) for s in signals
+    ]
     result = []
     for i in dict.fromkeys(assignment):
         c, group = proposed[i], groups[i]

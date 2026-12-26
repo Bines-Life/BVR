@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from ..decomposer import Decomposer, DecompositionConfig
+from ..progress import StderrProgress
 from ..timeline import TrackKind
 from .common import _emit
 
@@ -18,6 +20,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         auto_download=not args.offline,
         num_speakers=args.num_speakers,
         max_speakers=args.max_speakers,
+        diarization_batch_size=args.diarization_batch_size,
         cluster_threshold=args.cluster_threshold,
         speaker_count_mode=args.speaker_count_mode,
         min_speaker_eigengap=args.min_speaker_eigengap,
@@ -33,6 +36,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         enable_blind_speaker_discovery=not args.no_blind_speakers,
         enable_music_separation=not args.no_music,
         enable_event_tracks=not args.no_events,
+        single=args.single,
         voiceprint_model=args.voiceprint_model,
         gallery_guided=args.gallery_guided,
         diarization_embedding=args.diarization_embedding,
@@ -42,12 +46,19 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         enable_crosstalk_gating=not args.no_crosstalk_gating,
         overwrite=args.overwrite,
     )
-    decomposer = Decomposer(
-        config,
-        models_dir=args.models_dir,
-        gallery_path=args.gallery,
-    )
-    project = decomposer.decompose(args.audio, args.out)
+    # 终端里默认显示单行进度；管道或重定向时保持安静，除非显式加了 --progress喵。
+    reporter = StderrProgress() if args.progress or sys.stderr.isatty() else None
+    try:
+        decomposer = Decomposer(
+            config,
+            models_dir=args.models_dir,
+            gallery_path=args.gallery,
+            progress=reporter,
+        )
+        project = decomposer.decompose(args.audio, args.out)
+    finally:
+        if reporter is not None:
+            reporter.close()
     if args.json:
         _emit(project.to_dict(), json_mode=True)
         return 0

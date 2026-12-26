@@ -9,6 +9,7 @@ import numpy as np
 from ..audio import remove_dc
 from ..embedding import weighted_aggregate
 from ..timeline import merge_intervals
+from .audio_ops import _window_variances
 from .constants import (
     _WINDOWED_GATING_ANCHOR_FRAME_MS,
     _WINDOWED_GATING_ANCHOR_HOP_MS,
@@ -20,6 +21,8 @@ from .constants import (
     _WINDOWED_MERGE_MIN_IMPROVEMENT_RATIO,
 )
 from .types import _SpeechCandidate
+
+_EVIDENCE_CHUNK_SAMPLES = 262_144
 
 
 def _activity_mask(audio: np.ndarray) -> np.ndarray:
@@ -38,27 +41,38 @@ def _exclusive_energy_ratios(
     if not candidates:
         return []
     length = max(len(candidate.audio) for candidate in candidates)
-    arrays: list[np.ndarray] = []
-    masks: list[np.ndarray] = []
+    # 先累计每个采样点被多少候选占用，后面只保留一份计数数组喵。
+    active_counts = np.zeros(length, dtype=np.uint16)
     for candidate in candidates:
-        array = np.zeros(length, dtype=np.float32)
         source = np.asarray(candidate.audio, dtype=np.float32).reshape(-1)
-        array[: len(source)] = source
-        arrays.append(array)
-        masks.append(_activity_mask(array))
+        for start in range(0, len(source), _EVIDENCE_CHUNK_SAMPLES):
+            end = start + _EVIDENCE_CHUNK_SAMPLES
+            chunk = source[start:end]
+            active_counts[start : start + len(chunk)] += _activity_mask(chunk)
     ratios: list[float] = []
-    for index, (array, mask) in enumerate(zip(arrays, masks)):
-        total = float(np.sum(np.square(array[mask], dtype=np.float64)))
+    for candidate in candidates:
+        source = np.asarray(candidate.audio, dtype=np.float32).reshape(-1)
+        total_energy = 0.0
+        exclusive_energy = 0.0
+        for start in range(0, len(source), _EVIDENCE_CHUNK_SAMPLES):
+            end = start + _EVIDENCE_CHUNK_SAMPLES
+            mask = _activity_mask(source[start:end])
+            if not np.any(mask):
+                continue
+            chunk = np.asarray(source[start:end], dtype=np.float64)
+            active = chunk[mask]
+            total_energy += float(np.dot(active, active))
+            exclusive_mask = mask & (
+                active_counts[start : start + len(chunk)] == 1
+            )
+            if np.any(exclusive_mask):
+                exclusive = chunk[exclusive_mask]
+                exclusive_energy += float(np.dot(exclusive, exclusive))
+        total = total_energy
         if total <= 1e-12:
             ratios.append(0.0)
             continue
-        others = np.zeros(length, dtype=bool)
-        for other_index, other_mask in enumerate(masks):
-            if other_index != index:
-                others |= other_mask
-        exclusive = mask & ~others
-        energy = float(np.sum(np.square(array[exclusive], dtype=np.float64)))
-        ratios.append(float(energy / total))
+        ratios.append(float(exclusive_energy / total))
     return ratios
 
 
@@ -73,18 +87,37 @@ def _active_waveform_correlation(
     length = min(len(first.audio), len(second.audio))
     if length == 0:
         return 0.0
-    left = np.asarray(first.audio[:length], dtype=np.float64)
-    right = np.asarray(second.audio[:length], dtype=np.float64)
-    active = _activity_mask(left) & _activity_mask(right)
+    left_source = np.asarray(first.audio, dtype=np.float32).reshape(-1)
+    right_source = np.asarray(second.audio, dtype=np.float32).reshape(-1)
+    active_count = 0
+    sum_left = sum_right = 0.0
+    sum_left_sq = sum_right_sq = sum_left_right = 0.0
+    for start in range(0, length, _EVIDENCE_CHUNK_SAMPLES):
+        end = min(length, start + _EVIDENCE_CHUNK_SAMPLES)
+        active = _activity_mask(left_source[start:end]) & _activity_mask(
+            right_source[start:end]
+        )
+        count = int(np.count_nonzero(active))
+        if count == 0:
+            continue
+        left = np.asarray(left_source[start:end][active], dtype=np.float64)
+        right = np.asarray(right_source[start:end][active], dtype=np.float64)
+        active_count += count
+        sum_left += float(np.sum(left))
+        sum_right += float(np.sum(right))
+        sum_left_sq += float(np.dot(left, left))
+        sum_right_sq += float(np.dot(right, right))
+        sum_left_right += float(np.dot(left, right))
     # 共同活跃的采样点太少，相关性没有统计意义，当作不相关
-    if int(np.count_nonzero(active)) < 800:
+    if active_count < 800:
         return 0.0
-    left_active = remove_dc(left[active]).astype(np.float64)
-    right_active = remove_dc(right[active]).astype(np.float64)
-    denominator = float(np.linalg.norm(left_active) * np.linalg.norm(right_active))
+    left_norm_sq = sum_left_sq - sum_left * sum_left / active_count
+    right_norm_sq = sum_right_sq - sum_right * sum_right / active_count
+    denominator = float(np.sqrt(max(0.0, left_norm_sq * right_norm_sq)))
     if denominator <= 1e-12:
         return 0.0
-    return abs(float(np.dot(left_active, right_active)) / denominator)
+    centered_dot = sum_left_right - sum_left * sum_right / active_count
+    return abs(float(centered_dot) / denominator)
 
 
 def _clip_overlap_seconds(
@@ -113,31 +146,50 @@ def _residual_gain(
     """
     if mixture is None:
         return None
-    length = max(
-        len(mixture),
-        len(candidate.audio),
-        *(len(item.audio) for item in kept),
-    )
-    # residual = mixture - 所有已保留候选，按最大长度零填充对齐
-    residual = np.zeros(length, dtype=np.float64)
-    source_mixture = np.asarray(mixture, dtype=np.float64).reshape(-1)
-    residual[: len(source_mixture)] = source_mixture
-    for item in kept:
-        audio = np.asarray(item.audio, dtype=np.float64).reshape(-1)
-        residual[: len(audio)] -= audio
-    audio = np.asarray(candidate.audio, dtype=np.float64).reshape(-1)
-    mask = _activity_mask(audio)
-    # 候选本身没有活跃段，谈不上解释残差
-    if not np.any(mask):
+    candidate_source = np.asarray(candidate.audio, dtype=np.float32).reshape(-1)
+    mixture_source = np.asarray(mixture, dtype=np.float32).reshape(-1)
+    kept_sources = [
+        np.asarray(item.audio, dtype=np.float32).reshape(-1) for item in kept
+    ]
+    active_count = 0
+    candidate_sum_sq = 0.0
+    before_sum_sq = 0.0
+    after_sum_sq = 0.0
+    for start in range(0, len(candidate_source), _EVIDENCE_CHUNK_SAMPLES):
+        end = start + _EVIDENCE_CHUNK_SAMPLES
+        mask = _activity_mask(candidate_source[start:end])
+        count = int(np.count_nonzero(mask))
+        if count == 0:
+            continue
+        projected = np.asarray(
+            candidate_source[start:end][mask], dtype=np.float64
+        )
+        reference = np.zeros(len(projected), dtype=np.float64)
+        if start < len(mixture_source):
+            mixture_end = min(end, len(mixture_source))
+            mixture_chunk = mixture_source[start:mixture_end][mask[: mixture_end - start]]
+            reference[: len(mixture_chunk)] = mixture_chunk
+        for kept_source in kept_sources:
+            if start >= len(kept_source):
+                continue
+            kept_end = min(end, len(kept_source))
+            kept_chunk = kept_source[start:kept_end][
+                mask[: kept_end - start]
+            ]
+            reference[: len(kept_chunk)] -= kept_chunk
+        active_count += count
+        candidate_sum_sq += float(np.dot(projected, projected))
+        before_sum_sq += float(np.dot(reference, reference))
+        residual = reference - projected
+        after_sum_sq += float(np.dot(residual, residual))
+    if active_count == 0:
         return None
-    reference = residual[: len(audio)][mask]
-    projected = audio[mask]
-    candidate_energy = float(np.mean(np.square(projected)))
+    candidate_energy = candidate_sum_sq / active_count
     if candidate_energy <= 1e-12:
         return None
     # 增益 = (减之前的残差能量 - 减之后的残差能量) / 候选自身能量
-    before = float(np.mean(np.square(reference)))
-    after = float(np.mean(np.square(reference - projected)))
+    before = before_sum_sq / active_count
+    after = after_sum_sq / active_count
     return float((before - after) / candidate_energy)
 
 
@@ -188,19 +240,23 @@ def _merge_complementary_same_speaker(
         len(candidate.audio),
         *(len(item.audio) for item in others),
     )
-    # residual = mixture - 其他候选，留下 existing 与 candidate 去争这块残差
-    residual = np.zeros(length, dtype=np.float64)
-    mixture_array = np.asarray(mixture, dtype=np.float64).reshape(-1)
-    residual[: len(mixture_array)] = mixture_array
-    for item in others:
-        other = np.asarray(item.audio, dtype=np.float64).reshape(-1)
-        residual[: len(other)] -= other
-
     merged_audio = np.zeros(length, dtype=np.float32)
     advantage_samples = 0
+    mixture_array = np.asarray(mixture, dtype=np.float32).reshape(-1)
+    other_arrays = [
+        np.asarray(item.audio, dtype=np.float32).reshape(-1) for item in others
+    ]
     for start in range(0, length, block):
         end = min(length, start + block)
-        reference = residual[start:end]
+        # 每个 block 现算残差，省掉与整段录音等长的 float64 中间数组喵。
+        reference = np.zeros(end - start, dtype=np.float64)
+        if start < len(mixture_array):
+            mixture_end = min(end, len(mixture_array))
+            reference[: mixture_end - start] = mixture_array[start:mixture_end]
+        for other in other_arrays:
+            if start < len(other):
+                other_end = min(end, len(other))
+                reference[: other_end - start] -= other[start:other_end]
         reference_energy = float(np.dot(reference, reference))
         existing_block, existing_reduction = _projected_block_residual(
             reference,
@@ -333,21 +389,14 @@ def _frame_energies(
     starts_array = np.asarray(starts, dtype=np.int64)
     energies = np.zeros((len(candidates), len(starts)), dtype=np.float64)
     for row, candidate in enumerate(candidates):
-        audio = np.zeros(length, dtype=np.float64)
-        source = np.asarray(candidate.audio, dtype=np.float64).reshape(-1)
-        audio[: len(source)] = remove_dc(source)
-        # 前缀和求每帧均值与均方，再算方差，避免逐帧切片循环
-        cumulative = np.concatenate(([0.0], np.cumsum(audio)))
-        cumulative_square = np.concatenate(([0.0], np.cumsum(np.square(audio))))
-        sums = cumulative[starts_array + frame_samples] - cumulative[starts_array]
-        squared = (
-            cumulative_square[starts_array + frame_samples]
-            - cumulative_square[starts_array]
-        )
-        energies[row] = np.maximum(
-            0.0,
-            squared / float(frame_samples) - np.square(sums / float(frame_samples)),
-        )
+        source = np.asarray(candidate.audio, dtype=np.float32).reshape(-1)
+        centered = remove_dc(source)
+        if len(centered) == length:
+            audio = centered
+        else:
+            audio = np.zeros(length, dtype=np.float32)
+            audio[: len(centered)] = centered
+        energies[row] = _window_variances(audio, starts_array, frame_samples)
     return energies, starts_array, frame_samples
 
 

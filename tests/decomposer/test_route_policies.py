@@ -77,6 +77,7 @@ def test_windowed_separation_selection_policy(
 
 def test_windowed_multiscale_selection_balances_recall_and_silhouette() -> None:
     """多尺度 windowed 结果选择要兼顾人数召回与 silhouette，空输入也要安全退化。"""
+
     def candidate() -> _SpeechCandidate:
         """造一个最小可用的 _SpeechCandidate 替身，字段值固定方便比较。"""
         return _SpeechCandidate(
@@ -321,3 +322,71 @@ def test_sepformer_fourth_speaker_gates_trailing_voxlock_by_residual_energy(
     assert extract_calls == int(residual_scale > 0.0)
     assert len(candidates) == 4 + int(residual_scale > 0.0)
     assert candidates[3].origins == ("sepformer:residual_pass",)
+
+
+def test_long_audio_skips_full_sepformer_pass_and_uses_windowed_frontend() -> None:
+    """超过全量上限的音频不能整段送进 SepFormer，应直接走滑窗并关闭二次全量恢复喵。"""
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(max_speakers=8)
+    engine.sample_rate = 16000
+    engine._blind_separator = SimpleNamespace(
+        num_sources=3,
+        separate=lambda samples: (_ for _ in ()).throw(
+            AssertionError("长音频不应调用全量 SepFormer")
+        ),
+    )
+    duration = 30.0
+    mixture = np.zeros(round(duration * engine.sample_rate), dtype=np.float32)
+    candidate = _SpeechCandidate(
+        audio=mixture.copy(),
+        clips=((0.0, duration, 0.9),),
+        embedding=np.eye(3, dtype=np.float32)[0],
+        confidence=0.9,
+        origins=("sepformer:windowed_3mix",),
+    )
+    calls: list[tuple[float, float] | None] = []
+
+    def separate_in_windows(
+        audio: np.ndarray, *, progress_span: tuple[float, float] | None = None
+    ) -> tuple[list[_SpeechCandidate], float]:
+        """记录滑窗入口收到的进度区间，并返回一个可信候选。"""
+        calls.append(progress_span)
+        assert len(audio) == len(mixture)
+        return [candidate], 0.9
+
+    engine._separate_speakers_in_windows = separate_in_windows
+    engine._run_sepformer_recovery = lambda state: (_ for _ in ()).throw(
+        AssertionError("长音频不应再跑整段残差恢复")
+    )
+    engine._maybe_switch_to_windowed_separation = lambda state, separator: (
+        _ for _ in ()
+    ).throw(AssertionError("长音频已经走过滑窗，不应重复切窗"))
+    state = _ConventionalState(
+        mixture_scaled=mixture,
+        residual=mixture.copy(),
+        candidates=[],
+        warnings=[],
+        diarization=None,
+        estimated_target=2,
+        target_count=2,
+        reference_diarization=None,
+        prototypes={},
+        diarization_cluster_ids=set(),
+        next_cluster_id=0,
+        covered_clusters=set(),
+        mismatch_rejections=0,
+        crosstalk_fallbacks=0,
+        frontend_candidates=[],
+        allow_voxlock_residual=True,
+        prefer_diarization_extraction=False,
+    )
+
+    engine._run_sepformer_frontends(state)
+
+    assert calls == [(0.20, 0.30)]
+    assert state.using_windowed_separation is True
+    assert state.allow_voxlock_residual is False
+    assert state.candidates == [candidate]
+    assert candidate.cluster_id == 0
+    assert state.next_cluster_id == 1
+    assert float(np.max(np.abs(state.residual))) == 0.0

@@ -85,6 +85,20 @@ class BackgroundRenderingMixin(_DecomposerContext):
         regions: list[EventRegion] = []
         music_regions: list[EventRegion] = []
         vocals_scaled = accompaniment_scaled = None
+        self._progress_update("background", 0.05, "正在分析背景成分")
+
+        def frame_progress(low: float, high: float):
+            """生成把语义帧扫描进度映射到指定区间的回调喵。"""
+
+            def report(done: int, total: int) -> None:
+                self._progress_update(
+                    "background",
+                    low + (high - low) * done / max(1, total),
+                    f"分析背景帧 {done}/{total}",
+                )
+
+            return report
+
         if self._semantic is not None:
             analyzer = SoundscapeAnalyzer(
                 self._semantic,
@@ -93,11 +107,12 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 confidence_threshold=cfg.event_threshold,
             )
             # music-first 路线已经算过混音帧，直接复用，省一次推理
-            mixture_frames = (
-                list(music_first.mixture_frames)
-                if music_first is not None
-                else analyzer.frames(mixture_scaled, self.sample_rate)
-            )
+            if music_first is not None:
+                mixture_frames = list(music_first.mixture_frames)
+            else:
+                analyzer.progress = frame_progress(0.05, 0.18)
+                mixture_frames = analyzer.frames(mixture_scaled, self.sample_rate)
+            analyzer.progress = frame_progress(0.18, 0.42)
             frames = (
                 analyzer.frames(residual_scaled, self.sample_rate)
                 if has_background
@@ -112,6 +127,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
             ):
                 reference = music_first.accompaniment_reference_residual
                 level = rms_dbfs(reference)
+                analyzer.progress = frame_progress(0.42, 0.48)
                 earlier = (
                     analyzer.frames(reference, self.sample_rate)
                     if level is not None and level >= -55.0
@@ -120,12 +136,14 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 music_regions = supported_regions(earlier, mixture_frames, threshold)
             else:
                 music_regions = regions
+        self._progress_update("background", 0.50, "正在整理背景区域")
         if music_first is not None:
             # 已有 music-first 结果时直接用现成的 split，不再重跑分离
             vocals_scaled = music_first.vocals_scaled
             accompaniment_scaled = music_first.accompaniment_scaled
         elif self._music is not None:
             try:
+                self._progress_update("background", None, "正在分离背景中的音乐")
                 _, full_accompaniment = self._music.separate(
                     mixture_scaled, self.sample_rate
                 )
@@ -134,6 +152,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 )
                 vocals_scaled = residual_vocals
                 accompaniment_scaled = full_accompaniment
+                self._progress_update("background", 0.82, "背景音乐分离完成")
             except (ModelError, OSError, RuntimeError, ValueError) as exc:
                 warnings.append(f"music_separation_failed:{type(exc).__name__}")
         full_duration_ms = round(duration * 1000)
@@ -352,6 +371,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
         music_confidence = region_conf({"music", "singing"}, source=music_regions)
         if music_first is not None and music_confidence <= 0.0:
             music_confidence = music_first.music_confidence
+        self._progress_update("background", 0.90, "正在生成背景与事件轨")
         make_track(
             "music",
             TrackKind.MUSIC,
@@ -447,4 +467,5 @@ class BackgroundRenderingMixin(_DecomposerContext):
             end - start > 0.0 for start, end in music_first.unclassified_intervals
         ):
             warnings.append("possible_unresolved_vocal_activity_in_background")
+        self._progress_update("background", 0.99, "背景与事件轨生成完成")
         return rendered, list(dict.fromkeys(warnings))

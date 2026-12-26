@@ -1,5 +1,7 @@
 """分解流程共用的阈值和路由常量喵。"""
 
+# SepFormer 全量前端的输入上限；更长音频直接走滑窗，避免注意力内存随长度暴涨
+_SEPARATOR_FULL_PASS_MAX_SECONDS = 24.0
 # 加窗分离：8 秒窗、6 秒步进；尾部至少再前进 0.75 秒才收尾
 _WINDOWED_SEPARATION_WINDOW_SECONDS = 8.0
 _WINDOWED_SEPARATION_HOP_SECONDS = 6.0

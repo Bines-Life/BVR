@@ -8,6 +8,9 @@ from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
 
+# `single` 输出模式：speech 只留说话人轨和背景残差，vocal 只留歌声轨，all 输出完整工程。
+SINGLE_MODES = ("speech", "vocal", "all")
+
 
 @dataclass(frozen=True)
 class DecompositionConfig:
@@ -21,6 +24,7 @@ class DecompositionConfig:
     # 说话人数量与聚类相关参数；num_speakers=-1 表示自动判断
     num_speakers: int = -1
     max_speakers: int = 8
+    diarization_batch_size: int = 1
     voiceprint_model: str = "eres2net_base"
     diarization_embedding: str = "eres2net_base"
     cluster_threshold: float = 0.5
@@ -54,6 +58,7 @@ class DecompositionConfig:
     enable_music_separation: bool = True
     enable_event_tracks: bool = True
     music_first_speaker_similarity: float = _MUSIC_FIRST_SPEAKER_SIMILARITY
+    single: str = "all"
 
     # 事件检测窗口、阈值与音频渲染参数
     event_window_seconds: float = 2.0
@@ -74,10 +79,18 @@ class DecompositionConfig:
 
     def __post_init__(self) -> None:
         """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
+        if self.single not in SINGLE_MODES:
+            raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
+        # 只要说话人轨时不需要音乐分离和事件分类，顺手关掉还能省下模型加载与推理。
+        if self.single == "speech":
+            object.__setattr__(self, "enable_music_separation", False)
+            object.__setattr__(self, "enable_event_tracks", False)
         if self.num_threads < 1:
             raise ValueError("num_threads must be positive")
         if self.max_speakers < 1:
             raise ValueError("max_speakers must be positive")
+        if self.diarization_batch_size < 1:
+            raise ValueError("diarization_batch_size must be positive")
         # num_speakers 只能是 -1 或 1..max_speakers
         if self.num_speakers != -1 and not 1 <= self.num_speakers <= self.max_speakers:
             raise ValueError("num_speakers must be -1 or between 1 and max_speakers")

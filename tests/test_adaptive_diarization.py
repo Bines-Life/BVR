@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from threading import RLock
 from types import SimpleNamespace
 
@@ -48,6 +49,25 @@ def test_powerset_mapping_matches_pyannote_two_speaker_combinations() -> None:
     assert mapping[0].tolist() == [0, 0, 0]
     assert mapping[1:4].tolist() == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
     assert mapping[4:7].tolist() == [[1, 1, 0], [1, 0, 1], [0, 1, 1]]
+
+
+def test_default_batch_size_runs_segmentation_one_window_at_a_time() -> None:
+    """分段模型默认 batch=1，避免长音频的中间激活随批大小膨胀喵。"""
+    signature = inspect.signature(AdaptivePyannoteDiarizer.__init__)
+    assert signature.parameters["batch_size"].default == 1
+    backend = _backend()
+    batch_lengths: list[int] = []
+
+    def label_windows(windows: np.ndarray) -> np.ndarray:
+        """记录每次推理的批大小，并返回形状合法的全零标签。"""
+        batch_lengths.append(len(windows))
+        return np.zeros((len(windows), 4, backend.local_speaker_slots), dtype=np.uint8)
+
+    backend._label_windows = label_windows
+    labels = backend._run_segmentation(np.zeros(200_000, dtype=np.float32))
+
+    assert batch_lengths == [1, 1, 1, 1]
+    assert labels.shape == (4, 4, 3)
 
 
 def test_finalize_relabels_original_overlaps_into_anonymous_clusters() -> None:

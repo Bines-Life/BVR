@@ -37,7 +37,7 @@ def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
     )
     engine = Transcriber(models_dir=root, auto_download=False)
     rows = engine.transcribe(wav)
-    assert "早上九点至下午五点" in "".join(r.text for r in rows)
+    assert "早上9点至下午5点" in "".join(r.text for r in rows)
     assert all(r.language == "zh" and r.tokens for r in rows)
     x, sr = sf.read(wav, dtype="int16")
     assert sr == 16000
@@ -47,7 +47,7 @@ def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
     for i in range(0, len(x), 1103):
         live.extend(stream.accept(x[i : i + 1103]))
     live.extend(stream.accept(np.zeros(sr, np.int16)))
-    assert "早上九点至下午五点" in "".join(r.text for r in live)
+    assert "早上9点至下午5点" in "".join(r.text for r in live)
     assert stream.flush() == ()
     for r in live:
         assert r.track_id == "mic" and r.speaker_id == "alice"

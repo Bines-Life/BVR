@@ -63,6 +63,7 @@ PROJECT_DIR/
 | `--speaker-count-mode adaptive\|threshold` | 默认自适应估计；`threshold` 使用旧的固定阈值聚类 |
 | `--min-speaker-eigengap` | 谱间隔接受多人的绝对门槛，默认 `0.01` |
 | `--diarization-boundary-padding` | 日志边界向空白扩展的秒数，默认 `0.25`，设为 `0` 关闭 |
+| `--diarization-batch-size N` | adaptive 日志分段模型每次推理的窗口数，默认 `1`；增大可提速但占用更多内存 |
 | `--gallery-guided` | 用声纹库复核并恢复常规路由漏掉的说话人轨；需要 SepFormer |
 | `--continuous-sepformer-stems` | 保留 SepFormer 完整连续 stem，不做 VAD/串音遮罩，适合混响/噪声 |
 | `--refine-crowded-speech` | 短单声道对白仍混有多人时，额外搜索并核验四至五人 |

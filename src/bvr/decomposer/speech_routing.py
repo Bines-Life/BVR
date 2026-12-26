@@ -15,6 +15,7 @@ from ..errors import BvrError
 from .audio_ops import _relative_rms
 from .constants import (
     _LONG_TWO_SPEAKER_DIARIZATION_MIN_SECONDS,
+    _SEPARATOR_FULL_PASS_MAX_SECONDS,
     _WINDOWED_DENSE_HOP_SECONDS,
     _WINDOWED_DENSE_WINDOW_SECONDS,
     _WINDOWED_SEPARATION_WINDOW_SECONDS,
@@ -44,9 +45,12 @@ class SpeechRoutingMixin(_DecomposerContext):
         music_first = self._extract_music_first_speech_tracks(mixture_scaled)
         if music_first is not None:
             return music_first
+        self._speech_progress_span = (0.08, 0.68)
+        self._progress_update("speech", 0.08, "正在执行常规语音分轨")
         previous, residual, warnings = self._extract_conventional_speech_tracks(
             mixture_scaled
         )
+        self._progress_update("speech", 0.69, "常规语音分轨完成")
         if (
             self.config.gallery_guided
             and self._gallery is not None
@@ -111,10 +115,15 @@ class SpeechRoutingMixin(_DecomposerContext):
         self, mixture_scaled: np.ndarray
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
         """常规路径的四步流水线：建状态、跑前端、盲剥离、收集并收尾喵。"""
+        self._conventional_progress(0.0, "正在准备常规语音分轨")
         state = self._initialize_conventional_state(mixture_scaled)
+        self._conventional_progress(0.20, "正在用盲分离提取说话人")
         self._run_sepformer_frontends(state)
+        self._conventional_progress(0.62, "正在剥离残差中的说话人")
         self._run_blind_peeling(state)
+        self._conventional_progress(0.82, "正在按说话人提取语音")
         self._extract_diarization_candidates(state)
+        self._conventional_progress(0.92, "正在收尾并校验候选")
         return self._finalize_conventional_candidates(state)
 
     def _initialize_conventional_state(
@@ -125,11 +134,13 @@ class SpeechRoutingMixin(_DecomposerContext):
         返回的 state 会被后续各阶段就地改写；`mixture_scaled` 是归一化后的混合波形。
         """
         cfg = self.config
+        self._conventional_progress(None, "正在识别说话人")
         diarization = (
             self._diarizer.process(mixture_scaled, self.sample_rate)
             if self._diarizer is not None
             else None
         )
+        self._conventional_progress(0.08, "正在计算说话人特征")
         diarization = self._extraction_diarization(diarization)
         estimated_target = (
             int(diarization.num_speakers) if diarization is not None else 0
@@ -167,6 +178,7 @@ class SpeechRoutingMixin(_DecomposerContext):
             if reference_diarization is not None
             else {}
         )
+        self._conventional_progress(0.16, "说话人特征已就绪")
         # 原型数量和目标人数对得上时优先直接按 diarization 抽，少踩盲分离的坑。
         prefer_diarization_extraction = (
             long_unknown_two_speaker and len(prototypes) >= target_count
@@ -195,7 +207,16 @@ class SpeechRoutingMixin(_DecomposerContext):
         """先跑盲分离前端，必要时补跑残差恢复，最后判断要不要切滑窗分离喵。"""
         cfg = self.config
         blind_separator = getattr(self, "_blind_separator", None)
+        use_windowed_frontend = blind_separator is not None and len(
+            state.mixture_scaled
+        ) > round(_SEPARATOR_FULL_PASS_MAX_SECONDS * self.sample_rate)
         if blind_separator is not None and not state.prefer_diarization_extraction:
+            self._conventional_progress(
+                None,
+                "正在用滑窗 SepFormer 分离说话人"
+                if use_windowed_frontend
+                else "正在用 SepFormer 分离说话人",
+            )
             try:
                 (
                     state.residual,
@@ -213,39 +234,56 @@ class SpeechRoutingMixin(_DecomposerContext):
                 )
                 state.crosstalk_fallbacks += frontend_fallbacks
                 state.frontend_candidates = list(state.candidates)
-                original_count = sum(
-                    "sepformer:voiceprint_recovery" not in candidate.origins
-                    for candidate in state.candidates
-                )
-                # 固定三源前端如果只用到一两路，或者迟滞的 echo mask 塌成了同一个人，
-                # 就不算给出了「还有别的说话人」的证据，后面的 voxlock 残差通道要关掉。
-                state.allow_voxlock_residual = not frontend_echo_collapse and (
-                    len(state.candidates) >= blind_separator.num_sources
-                    or state.target_count > original_count
-                )
+                if use_windowed_frontend:
+                    # 长音频已经用滑窗得到全局候选，不再让残差通道或二次切窗重跑模型。
+                    state.using_windowed_separation = bool(state.candidates)
+                    state.allow_voxlock_residual = not state.candidates
+                    self._conventional_progress(0.60, "滑窗分离完成")
+                else:
+                    original_count = sum(
+                        "sepformer:voiceprint_recovery" not in candidate.origins
+                        for candidate in state.candidates
+                    )
+                    # 固定三源前端如果只用到一两路，或者迟滞的 echo mask 塌成了同一个人，
+                    # 就不算给出了「还有别的说话人」的证据，后面的 voxlock 残差通道要关掉。
+                    state.allow_voxlock_residual = not frontend_echo_collapse and (
+                        len(state.candidates) >= blind_separator.num_sources
+                        or state.target_count > original_count
+                    )
+                    self._conventional_progress(0.42, "正在整理盲分离结果")
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
                 state.warnings.append(f"blind_speaker_separation_failed:{exc}")
 
-        # 候选不足三路，或估计人数超过 3 时，才值得再补跑一轮 SepFormer 残差恢复。
-        if (
-            blind_separator is not None
-            and state.allow_voxlock_residual
-            and state.candidates
-            and not cfg.continuous_sepformer_stems
-            and (
-                len(state.candidates) < blind_separator.num_sources
-                or max(state.estimated_target, cfg.num_speakers) > 3
-            )
-        ):
-            self._run_sepformer_recovery(state)
+        if not use_windowed_frontend:
+            # 候选不足三路，或估计人数超过 3 时，才值得再补跑一轮 SepFormer 残差恢复。
+            if (
+                blind_separator is not None
+                and state.allow_voxlock_residual
+                and state.candidates
+                and not cfg.continuous_sepformer_stems
+                and (
+                    len(state.candidates) < blind_separator.num_sources
+                    or max(state.estimated_target, cfg.num_speakers) > 3
+                )
+            ):
+                self._conventional_progress(None, "正在恢复漏检说话人")
+                self._run_sepformer_recovery(state)
+                self._conventional_progress(0.54, "漏检说话人恢复完成")
 
-        self._maybe_switch_to_windowed_separation(state, blind_separator)
+            self._conventional_progress(None, "正在检查滑窗分离")
+            self._maybe_switch_to_windowed_separation(state, blind_separator)
+        self._conventional_progress(0.60, "分离前端完成")
 
     def _run_sepformer_recovery(self, state: _ConventionalState) -> None:
         """在残差上再跑一次 SepFormer，捞回固定前端漏掉的说话人喵。
 
         只有候选数确实增加且达到 4 个时，才可能关掉后续的 blind peeling。
         """
+        if len(state.residual) > round(
+            _SEPARATOR_FULL_PASS_MAX_SECONDS * self.sample_rate
+        ):
+            state.warnings.append("sepformer_residual_pass_skipped:long_audio")
+            return
         try:
             candidates_before_recovery = len(state.candidates)
             (
@@ -303,6 +341,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         # 残差本来就在 12% 以下，说明前端已解释得不错，切窗纯属白费算力。
         if pre_voxlock_residual_ratio <= 0.12:
             return
+        self._windowed_progress_cursor = 0.42
         try:
             windowed_candidates, windowed_silhouette = (
                 self._separate_speakers_in_windows(state.mixture_scaled)
@@ -325,7 +364,7 @@ class SpeechRoutingMixin(_DecomposerContext):
                 state.candidates = windowed_candidates
                 state.residual = state.mixture_scaled.copy()
                 for windowed_candidate in state.candidates:
-                    state.residual = state.residual - windowed_candidate.audio
+                    state.residual -= windowed_candidate.audio
                 state.allow_voxlock_residual = False
                 state.using_windowed_separation = True
                 state.frontend_candidates = list(state.candidates)
@@ -348,30 +387,64 @@ class SpeechRoutingMixin(_DecomposerContext):
             self.config.max_speakers,
         ):
             return windowed_candidates, windowed_silhouette
-        variants = [(windowed_candidates, windowed_silhouette)]
+        best_candidates = windowed_candidates
+        best_silhouette = windowed_silhouette
+        best_rank = self._windowed_result_rank(
+            (best_candidates, best_silhouette),
+            self.config.max_speakers,
+        )
+        candidate_counts = [len(best_candidates)]
+
+        def consider(
+            candidates: list[_SpeechCandidate], silhouette: float
+        ) -> None:
+            """只有排名更高才替换，立即释放较差变体的整轨音频喵。"""
+            nonlocal best_candidates, best_silhouette, best_rank
+            rank = self._windowed_result_rank(
+                (candidates, silhouette),
+                self.config.max_speakers,
+            )
+            if rank <= best_rank:
+                candidates.clear()
+                return
+            if best_candidates is not candidates:
+                best_candidates.clear()
+            best_candidates = candidates
+            best_silhouette = silhouette
+            best_rank = rank
+
+        # 把重试阶段剩余的进度区间均分给四个变体，进度条才能反映真实耗时。
+        progress_start = getattr(self, "_windowed_progress_cursor", 0.42)
+        retry_end = min(0.60, max(progress_start, 0.57))
+        step = max(0.0, (retry_end - progress_start) / 4.0)
         # 窗口从 6s 一路缩到 2.5s，hop 取窗口一半，相邻窗口保持 50% 重叠。
-        for candidate_window, candidate_hop in (
-            (6.0, 3.0),
-            (4.0, 2.0),
-            (3.0, 1.5),
-            (2.5, 1.25),
+        for index, (candidate_window, candidate_hop) in enumerate(
+            (
+                (6.0, 3.0),
+                (4.0, 2.0),
+                (3.0, 1.5),
+                (2.5, 1.25),
+            )
         ):
             short_candidates, short_silhouette = self._separate_speakers_in_windows(
                 mixture_scaled,
                 window_seconds=candidate_window,
                 hop_seconds=candidate_hop,
+                progress_span=(
+                    progress_start + step * index,
+                    progress_start + step * (index + 1),
+                ),
             )
             if short_candidates:
-                variants.append((short_candidates, short_silhouette))
-        if self._should_try_dense_overlap_window([len(item[0]) for item in variants]):
+                candidate_counts.append(len(short_candidates))
+                consider(short_candidates, short_silhouette)
+        if self._should_try_dense_overlap_window(candidate_counts):
             dense_candidates, dense_silhouette = self._separate_speakers_in_windows(
                 mixture_scaled,
                 window_seconds=_WINDOWED_DENSE_WINDOW_SECONDS,
                 hop_seconds=_WINDOWED_DENSE_HOP_SECONDS,
+                progress_span=(retry_end, 0.60),
             )
             if dense_candidates:
-                variants.append((dense_candidates, dense_silhouette))
-        return self._select_windowed_result(
-            variants,
-            max_speakers=self.config.max_speakers,
-        )
+                consider(dense_candidates, dense_silhouette)
+        return best_candidates, best_silhouette

@@ -34,6 +34,12 @@ class SileroSegmenter:
         if not self.model_path.is_file():
             raise ModelError(f"Silero VAD 模型不存在：{self.model_path}")
         self.config = config
+        self._vad_config = self._build_vad_config(config)
+        self._vad = self.new_detector()
+        self._lock = threading.RLock()
+
+    def _build_vad_config(self, config: EngineConfig) -> sherpa_onnx.VadModelConfig:
+        """按给定引擎配置构造一份 Silero VAD 配置喵。"""
         silero = sherpa_onnx.SileroVadModelConfig(
             model=str(self.model_path),
             threshold=config.vad_threshold,
@@ -43,27 +49,33 @@ class SileroSegmenter:
             # Silero 固定按 512 采样点一帧喂入（16 kHz 下约 32 ms），别改喵。
             window_size=512,
         )
-        self._vad_config = sherpa_onnx.VadModelConfig(
+        vad_config = sherpa_onnx.VadModelConfig(
             silero_vad=silero,
             sample_rate=config.sample_rate,
             num_threads=config.num_threads,
             provider=config.provider,
             debug=False,
         )
-        if not self._vad_config.validate():
+        if not vad_config.validate():
             raise ModelError("Silero VAD 配置无效")
-        self._vad = self.new_detector()
-        self._lock = threading.RLock()
+        return vad_config
 
-    def new_detector(self) -> sherpa_onnx.VoiceActivityDetector:
+    def new_detector(
+        self, config: EngineConfig | None = None
+    ) -> sherpa_onnx.VoiceActivityDetector:
         """用同一套模型设置新建独立的流式 VAD 状态机喵。
 
         ``buffer_size_in_seconds`` 至少给 30 秒，同时要容得下约 4 倍最大语音段，
-        不然长段语音还没输出就被挤掉了。
+        不然长段语音还没输出就被挤掉了。``config`` 为空时沿用构造时的配置；
+        流式转写可以传入单独的参数配置，不用为不同的端点窗口重新加载模型喵。
         """
+        active = self.config if config is None else config
+        vad_config = (
+            self._vad_config if config is None else self._build_vad_config(config)
+        )
         return sherpa_onnx.VoiceActivityDetector(
-            self._vad_config,
-            buffer_size_in_seconds=max(30, int(self.config.max_speech_seconds * 4)),
+            vad_config,
+            buffer_size_in_seconds=max(30, int(active.max_speech_seconds * 4)),
         )
 
     def segments(

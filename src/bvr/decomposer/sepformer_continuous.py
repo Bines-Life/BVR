@@ -183,7 +183,7 @@ class SepFormerContinuousMixin(_DecomposerContext):
                     covered_clusters.add(removal_cluster)
                 elif gate_state is False:
                     crosstalk_fallbacks += 1
-            residual = residual - removal_audio
+            residual -= removal_audio
             # 还没归到 cluster 的候选新开一个 cluster_id，并把它的 embedding 当原型
             if candidate.cluster_id is None:
                 candidate.cluster_id = next_cluster_id

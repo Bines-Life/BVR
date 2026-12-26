@@ -103,3 +103,151 @@ def test_output_mix_mutes_activity_and_end_of_stream(monkeypatch):
     np.testing.assert_array_equal(out[:, 0], [0.75, 0.5, 0.5, 0, 0])
     np.testing.assert_array_equal(out[:, 0], out[:, 1])
     assert monitor.frame == 4 and monitor.active == {1, 3}
+
+
+def test_project_loads_utterances_from_sidecar_and_manifest(tmp_path):
+    """验证工程字幕优先读轨道自身，缺失时从 timeline.asr.json 补全并过滤坏条目喵。"""
+    silent = np.zeros(1600, dtype="float32")
+    for name in ("master.wav", "a.wav", "b.wav"):
+        sf.write(tmp_path / name, silent, 16000)
+    manifest = {
+        "schema_version": "bvr.timeline.v1",
+        "source_name": "访谈",
+        "tracks": [
+            {
+                "track_id": "a",
+                "kind": "speech",
+                "file": "a.wav",
+                "display_name": "说话人 A",
+            },
+            {
+                "track_id": "b",
+                "kind": "speech",
+                "file": "b.wav",
+                "display_name": "说话人 B",
+            },
+            {"track_id": "master", "kind": "master", "file": "master.wav"},
+        ],
+    }
+    (tmp_path / "timeline.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+    )
+    asr = {
+        "schema_version": "bvr.timeline.v1",
+        "tracks": [
+            {
+                "track_id": "a",
+                "utterances": [
+                    {
+                        "track_id": "a",
+                        "speaker_id": "s1",
+                        "start_ms": 900,
+                        "end_ms": 1500,
+                        "text": "后一句",
+                        "language": "zh",
+                        "tokens": [
+                            {"text": "后", "time_ms": 920},
+                            {"text": "句", "time_ms": 1200},
+                        ],
+                    },
+                    {
+                        "track_id": "a",
+                        "speaker_id": "s1",
+                        "start_ms": 100,
+                        "end_ms": 800,
+                        "text": "前一句",
+                        "language": "zh",
+                        "tokens": [],
+                    },
+                    {"start_ms": 5, "end_ms": 5, "text": "零时长"},
+                    {"start_ms": "bad", "end_ms": 10, "text": "坏条目"},
+                ],
+            },
+            {
+                "track_id": "b",
+                "utterances": [
+                    {
+                        "track_id": "b",
+                        "speaker_id": "s2",
+                        "start_ms": 500,
+                        "end_ms": 1200,
+                        "text": "同时说",
+                        "language": "zh",
+                        "tokens": [],
+                    }
+                ],
+            },
+        ],
+    }
+    (tmp_path / "timeline.asr.json").write_text(
+        json.dumps(asr, ensure_ascii=False), encoding="utf-8"
+    )
+    session = load_session(tmp_path, 16000)
+    master, first, second = session.lanes
+    assert master.name == "输入音频" and master.utterances == ()
+    assert [utterance.text for utterance in first.utterances] == ["前一句", "后一句"]
+    assert first.utterances[1].tokens[0].text == "后"
+    assert first.utterances[1].tokens[0].time_ms == 920
+    assert [utterance.text for utterance in second.utterances] == ["同时说"]
+    # 轨道自带的 utterances 优先于 sidecar 喵。
+    manifest["tracks"][0]["utterances"] = [
+        {"track_id": "a", "start_ms": 10, "end_ms": 20, "text": "自带"}
+    ]
+    (tmp_path / "timeline.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+    )
+    session = load_session(tmp_path, 16000)
+    assert [utterance.text for utterance in session.lanes[1].utterances] == ["自带"]
+    # sidecar 损坏不影响试听，只是没有字幕喵。
+    (tmp_path / "timeline.asr.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "timeline.json").write_text(
+        json.dumps({**manifest, "tracks": manifest["tracks"][1:]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    session = load_session(tmp_path, 16000)
+    assert [len(lane.utterances) for lane in session.lanes] == [0, 0]
+
+
+def test_caption_widgets_follow_playhead_and_seek(monkeypatch):
+    """验证字幕列表高亮、点击定位、跨轨实时字幕和时间轴字幕带喵。"""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from bvr.gui.captions import CaptionEntry, CaptionPanel, SubtitleBar
+    from bvr.gui.timeline import TimeAxis
+    from bvr.timeline import Utterance
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    entries = [
+        CaptionEntry(1, "说话人 A", "#88bdf7", 1000, 3000, "第一句"),
+        CaptionEntry(1, "说话人 A", "#88bdf7", 3000, 4000, "第二句"),
+        CaptionEntry(2, "说话人 B", "#c7a9f5", 2000, 3500, "重叠句"),
+    ]
+    panel = CaptionPanel(entries, 10000)
+    panel.resize(320, 400)
+    seen: list[float] = []
+    panel.seek.connect(seen.append)
+    panel.rows[2].chosen.emit(entries[2].start_ms)
+    assert seen == [pytest.approx(0.2)]
+    panel.set_time(2500)
+    assert [row.property("active") for row in panel.rows] == [True, False, True]
+    panel.set_time(4200)
+    assert [row.property("active") for row in panel.rows] == [False, False, False]
+    bar = SubtitleBar()
+    bar.set_entries(entries)
+    bar.set_time(2500)
+    assert "第一句" in bar.text.text() and "重叠句" in bar.text.text()
+    assert "说话人 A" in bar.text.text() and "说话人 B" in bar.text.text()
+    assert bar.time.text() == "00:01.000 – 00:03.500"
+    bar.set_time(5000)
+    assert bar.text.text() == "此处没有字幕" and bar.time.isHidden()
+    axis = TimeAxis(
+        10.0,
+        None,
+        (Utterance("a", None, 1000, 3000, "你好", None, ()),),
+    )
+    assert axis.height() == 34 + 18
+    axis.fraction = 0.2
+    assert not axis.grab().isNull()
