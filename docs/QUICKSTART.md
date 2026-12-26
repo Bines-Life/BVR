@@ -87,6 +87,9 @@ project/
 ```bash
 bvr decompose input.wav --out project/ --num-speakers 2        # 已知人数
 bvr decompose meeting.wav --out project/ --max-speakers 8     # 最多 8 人，默认自适应估计
+bvr decompose meeting.wav --out project/ --single speech      # 只保留说话人轨和背景残差
+bvr decompose song.wav --out project/ --single vocal          # 只保留 music.vocals 歌声轨
+bvr decompose input.wav --out project/ --single all           # 默认：输出完整工程
 bvr decompose input.wav --out project/ --no-music --no-events # 只要人声与背景
 bvr decompose input.wav --out project/ --overwrite --json     # 覆盖旧工程并打印完整 JSON
 bvr decompose reverb.wav --out project/ --continuous-sepformer-stems   # 混响/噪声场景
@@ -96,6 +99,8 @@ bvr decompose video.mp4 --out project/ --cinematic-vocals              # 复核�
 ```
 
 `--cinematic-vocals` 需要安装 `.[sepformer]` 并先运行 `bvr models download --cinematic-vocals`。
+
+`--single` 控制最终导出的轨道：`speech` 输出母带、`speech` 说话人轨与 `background` 残差，并关闭音乐分离与事件轨；`vocal` 只输出母带与 `music.vocals` 歌声轨；`all` 输出完整工程。
 
 用声纹库给说话人轨命名：
 
@@ -135,7 +140,7 @@ bvr diarize meeting.wav --speaker-count-mode adaptive --max-speakers 8
 
 ## 5. 语音转写
 
-使用 SenseVoiceSmall INT8 与 sherpa-onnx CPU 推理，支持 `auto`、`zh`、`en`、`yue`、`ja`、`ko`。默认开启 ITN，输出带标点和规范化数字的文本，Python 调用可用 `Transcriber(use_itn=False)` 关闭。
+使用 SenseVoiceSmall INT8 与 sherpa-onnx CPU 推理，支持 `auto`、`zh`、`en`、`yue`、`ja`、`ko`。默认开启 ITN，输出带标点和规范化数字的文本；命令行用 `--no-itn`、Python 调用用 `Transcriber(use_itn=False)` 关闭。
 
 ```bash
 bvr models download --asr-only
@@ -143,6 +148,7 @@ bvr models download --asr-only
 bvr transcribe interview.wav                      # 终端逐行输出 [起–止] 文本
 bvr transcribe interview.wav --json               # JSON，含 token 时间点
 bvr transcribe interview.wav --language zh --threads 4
+bvr transcribe interview.wav --no-itn             # 关闭 ITN，保留模型原始文本
 
 bvr transcribe project/ --offline                 # 生成 project/timeline.asr.json
 bvr transcribe project/ --json                    # 把完整时间线打印到标准输出
@@ -152,7 +158,7 @@ bvr transcribe project/ --json                    # 把完整时间线打印到�
 
 - 只处理 `kind == "speech"` 的轨道，沿用轨道里的 `clips` 作为识别区间。
 - 原 `timeline.json` 保持不变，结果写入同目录的 `timeline.asr.json`。
-- 每条语音轨新增 `utterances`，顶层 `metadata.asr` 记录模型、修订版本、运行时和语种。
+- 每条语音轨新增 `utterances`，顶层 `metadata.asr` 记录模型、修订版本、运行时、语种和 ITN 开关。
 - 每条字幕包含 `track_id`、`speaker_id`、`start_ms`、`end_ms`、`text`、`language` 和 `tokens[{text, time_ms}]`。
 - 字幕和 token 时间都是母带毫秒。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。
 - 多人同时说话时，不同轨道的字幕可以重叠。
@@ -243,6 +249,16 @@ bvr gui project/        # 直接打开已有工程
 界面提供频谱时间轴，点击或拖动游标定位，「播放输入」和「播放输出」从同一位置切换，每轨可单独试听、静音，有声时高亮。拖入音频后输出保存在新建的 `文件名.bvr/` 工程目录。
 
 工程轨道带有 `utterances`，或同目录存在 `timeline.asr.json` 时，界面会在语音轨底部画出字幕块，右侧列出全部字幕，底部实时显示播放头处的字幕。点击任意字幕可定位，多条语音轨同时说话时会同时显示各轨字幕。
+
+顶部「配置」按钮打开处理配置对话框，设置会保存到用户数据目录，下次打开继续沿用：
+
+| 配置项 | 说明 |
+| --- | --- |
+| `asr` | 开启后，分轨完成时对 `speech` 轨运行 SenseVoice，写出 `timeline.asr.json` 并刷新字幕；关闭后只做分轨。 |
+| `use_itn` | 控制 ITN 文本规范化与标点。关闭后保留模型原始文本，仅在 ASR 开启时生效。 |
+| `single` | `speech` 只保留说话人轨和背景残差，适合会议、访谈和转写；`vocal` 只保留 `music.vocals` 歌声轨，没有 `speech` 轨，不会运行 ASR；`all` 输出完整工程。 |
+
+打开已有工程且其中含 `speech` 轨时，顶部会出现「重跑 ASR」按钮，按当前 `use_itn` 设置重新生成字幕并刷新界面。当前 GUI 在分轨后统一使用离线 ASR，不提供流式处理开关。
 
 ## 8. 基准评测
 

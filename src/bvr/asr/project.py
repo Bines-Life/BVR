@@ -80,6 +80,7 @@ def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, 
         "revision": SENSE_VOICE_REVISION,
         "runtime": "sherpa-onnx",
         "language": transcriber.language,
+        "use_itn": transcriber.use_itn,
     }
     output = root / "timeline.asr.json"
     temporary: Path | None = None

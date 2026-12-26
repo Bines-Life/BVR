@@ -19,6 +19,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         auto_download=not args.offline,
         language=args.language,
         num_threads=args.threads,
+        use_itn=not args.no_itn,
     )
     # 目录或 .json 视为工程输入；否则按普通音频文件逐段转写。
     if source.is_dir() or source.suffix.lower() == ".json":

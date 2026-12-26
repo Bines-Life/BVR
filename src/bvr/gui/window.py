@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import sys
 from itertools import count
 from pathlib import Path
@@ -20,6 +21,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -34,9 +36,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..errors import BvrError
+from ..timeline import TrackKind
 from .captions import CaptionEntry, CaptionPanel, SubtitleBar, build_caption_entries
 from .playback import Monitor
 from .session import Session, load_session
+from .settings import ConfigDialog, GuiConfig, load_config, save_config
 from .timeline import ACCENT, SIDEBAR, TimeAxis, TrackRow, button, clock, icon
 
 # 整个工作台的 Qt 样式表，界面文案和配色都在这儿，别当成注释删了哦
@@ -85,7 +89,61 @@ QFrame#captionRow[active="true"] QLabel#captionText { color: #f4fbf7; }
 QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: #44524e; border-radius: 4px; min-height: 24px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QDialog#configDialog { background: #151a1c; }
+QGroupBox { border: 1px solid #303839; border-radius: 8px; margin-top: 10px; padding: 14px 12px 12px; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #c2d0c9; font-weight: 600; }
+QCheckBox, QRadioButton { spacing: 8px; padding: 2px 0; }
+QCheckBox:disabled, QRadioButton:disabled { color: #6f7a77; }
+QLabel#fieldHint { color: #95a29e; font-size: 12px; }
+QLabel#fieldHint:disabled { color: #66706d; }
+QLabel#dialogNote { color: #8fa09b; font-size: 12px; }
 """
+
+
+def decompose_command(
+    source: Path, output: Path, single: str, models_dir: str | None = None
+) -> list[str]:
+    """拼出 `bvr decompose` 子进程参数，GUI 与测试共用同一份规则喵。"""
+    args = [
+        "-m",
+        "bvr",
+        "decompose",
+        str(source),
+        "--out",
+        str(output),
+        "--single",
+        single,
+    ]
+    if models_dir:
+        args.extend(["--models-dir", models_dir])
+    return args
+
+
+def transcribe_command(
+    project: Path, *, use_itn: bool, models_dir: str | None = None
+) -> list[str]:
+    """拼出 `bvr transcribe` 子进程参数，按配置决定是否关闭 ITN 喵。"""
+    args = ["-m", "bvr", "transcribe", str(project)]
+    if models_dir:
+        args.extend(["--models-dir", models_dir])
+    if not use_itn:
+        args.append("--no-itn")
+    return args
+
+
+def _project_has_speech(project: Path) -> bool:
+    """检查工程时间线里是否有 speech 轨，用来跳过无意义的 ASR 子进程喵。"""
+    try:
+        manifest = json.loads((project / "timeline.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(manifest, dict):
+        return False
+    tracks = manifest.get("tracks")
+    return isinstance(tracks, list) and any(
+        isinstance(track, dict) and track.get("kind") == TrackKind.SPEECH.value
+        for track in tracks
+    )
 
 
 class Loader(QThread):
@@ -117,12 +175,15 @@ class Window(QMainWindow):
         """
         super().__init__()
         self.models_dir = models_dir
+        self.config: GuiConfig = load_config()
         self.monitor = Monitor()
         self.session: Session | None = None
         self.loader: Loader | None = None
         self.stage: TemporaryDirectory | None = None
+        self._task: str | None = None  # decompose / asr / rerun，区分子进程阶段
+        self._pending_load_status: tuple[str, bool] | None = None
         self.process = QProcess(self)
-        self.process.finished.connect(self._decomposed)
+        self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
         self.rows: list[TrackRow] = []
         self.axis: TimeAxis | None = None
@@ -142,7 +203,7 @@ class Window(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # 顶部栏：品牌、文件名、格式信息和两个操作按钮
+        # 顶部栏：品牌、文件名、格式信息、配置和操作按钮
         header = QFrame()
         header.setObjectName("top")
         bar = QHBoxLayout(header)
@@ -165,9 +226,16 @@ class Window(QMainWindow):
         self.meta.setObjectName("meta")
         bar.addWidget(self.meta)
         bar.addSpacing(8)
+        self.config_button = button("配置")
+        self.config_button.clicked.connect(self.open_config)
+        bar.addWidget(self.config_button)
         self.open_button = button("打开…")
         self.open_button.clicked.connect(self.choose_file)
         bar.addWidget(self.open_button)
+        self.asr_button = button("重跑 ASR")
+        self.asr_button.clicked.connect(self.rerun_asr)
+        self.asr_button.hide()
+        bar.addWidget(self.asr_button)
         self.action = button("分解音轨")
         self.action.setObjectName("action")
         self.action.clicked.connect(self._action)
@@ -257,14 +325,34 @@ class Window(QMainWindow):
         QShortcut(QKeySequence.StandardKey.Open, self, self.choose_file)
         self._controls()
 
+    @property
+    def busy(self) -> bool:
+        """加载线程或任意后台子进程在跑时返回 True 喵。"""
+        return (
+            self.loader is not None or self.stage is not None or self._task is not None
+        )
+
     def _controls(self) -> None:
         """根据是否已加载会话、是否有后台任务，统一刷新各按钮的可见与可用状态喵。"""
         loaded = self.session is not None
         # 加载线程或分解子进程在跑时，禁止再触发新的打开/分解
-        free = self.loader is None and self.stage is None
+        free = not self.busy
+        self.config_button.setEnabled(free)
         self.open_button.setVisible(loaded)
         self.open_button.setEnabled(free)
         self.pick.setEnabled(free)
+        project = getattr(self.session, "project", None)
+        lanes = getattr(self.session, "lanes", ())
+        has_speech = any(
+            getattr(lane, "kind", None) is TrackKind.SPEECH for lane in lanes
+        )
+        self.asr_button.setVisible(project is not None and has_speech)
+        self.asr_button.setEnabled(free and project is not None and has_speech)
+        self.asr_button.setToolTip(
+            "按当前 ITN 设置重新转写 speech 轨并刷新字幕（ITN："
+            + ("开启" if self.config.use_itn else "关闭")
+            + "）"
+        )
         self.action.setVisible(loaded)
         self.action.setEnabled(free)
         self.footer.setVisible(loaded)
@@ -281,7 +369,7 @@ class Window(QMainWindow):
 
     def choose_file(self) -> None:
         """弹出文件选择框，选中后交给 `open_path`；后台忙时直接忽略喵。"""
-        if self.loader or self.stage:
+        if self.busy:
             return
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -295,12 +383,7 @@ class Window(QMainWindow):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         """只在空闲且拖入单个本地文件时接受拖放，其他情况让事件作废喵。"""
         urls = event.mimeData().urls()
-        if (
-            not self.stage
-            and not self.loader
-            and len(urls) == 1
-            and urls[0].isLocalFile()
-        ):
+        if not self.busy and len(urls) == 1 and urls[0].isLocalFile():
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
@@ -310,7 +393,7 @@ class Window(QMainWindow):
 
     def open_path(self, path: Path, *, keep_input: bool = False) -> None:
         """启动后台 `Loader` 读取 `path`；`keep_input` 会一路传给 `_loaded` 决定是否保留输入轨状态喵。"""
-        if self.loader or self.stage:
+        if self.busy:
             return
         self.status("正在读取音轨…")
         self.loader = Loader(path, self.monitor.rate)
@@ -334,6 +417,10 @@ class Window(QMainWindow):
                 if keep_input
                 else loader.error
             )
+            pending = self._pending_load_status
+            self._pending_load_status = None
+            if pending is not None and pending[0]:
+                detail = f"{pending[0]}；{detail}"
             self.status(detail, error=True)
             self._controls()
             return
@@ -354,6 +441,10 @@ class Window(QMainWindow):
         self.status(
             "未检出输出音轨" if session.project and len(session.lanes) == 1 else ""
         )
+        pending = self._pending_load_status
+        self._pending_load_status = None
+        if pending is not None and pending[0]:
+            self.status(pending[0], error=pending[1])
         self._build_lanes()
         self.subtitle.set_entries(self.entries)
         self.subtitle.setVisible(bool(self.entries))
@@ -488,7 +579,7 @@ class Window(QMainWindow):
 
     def _action(self) -> None:
         """主操作按钮：已打开工程时打开输出目录，否则选个父目录开始分解喵。"""
-        if self.session is None or self.loader or self.stage:
+        if self.session is None or self.busy:
             return
         if self.session.project:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.project)))
@@ -500,38 +591,94 @@ class Window(QMainWindow):
         if parent:
             self.decompose(Path(parent))
 
+    def open_config(self) -> None:
+        """打开处理配置对话框，确认后保存到本地并立即用于下一次处理喵。"""
+        if self.busy:
+            return
+        dialog = ConfigDialog(self.config, self)
+        dialog.setStyleSheet(STYLE)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        config = dialog.result_config()
+        try:
+            save_config(config)
+        except OSError as exc:
+            self.status(f"配置保存失败：{exc}", error=True)
+        else:
+            self.status("配置已保存，将在下次分解或重跑 ASR 时生效")
+        self.config = config
+        self._controls()
+
+    def rerun_asr(self) -> None:
+        """对当前工程按最新 ITN 配置重新运行 ASR，完成后重载字幕喵。"""
+        if self.session is None or self.session.project is None or self.busy:
+            return
+        self._start_asr(self.session.project, "rerun")
+
     def decompose(self, parent: Path) -> None:
         """在 `parent` 下建隐藏的临时目录，起子进程跑 `bvr decompose` 喵。
 
         临时目录前缀 `.bvr-`，分解产物先写到其中的 `project` 子目录，完成后再改名为正式工程。
         """
-        if self.session is None or self.stage or self.loader:
+        if self.session is None or self.busy:
             return
         try:
             self.stage = TemporaryDirectory(prefix=".bvr-", dir=parent)
         except OSError as exc:
             self.status(str(exc), error=True)
             return
-        args = [
-            "-m",
-            "bvr",
-            "decompose",
-            str(self.session.source),
-            "--out",
-            str(Path(self.stage.name) / "project"),
-        ]
-        if self.models_dir:
-            args.extend(["--models-dir", self.models_dir])
+        args = decompose_command(
+            self.session.source,
+            Path(self.stage.name) / "project",
+            self.config.single,
+            self.models_dir,
+        )
+        self._task = "decompose"
         self.status("正在分解音轨…")
         self._controls()
         # 用当前解释器跑模块入口，确保和界面同一套依赖
         self.process.start(sys.executable, args)
 
+    def _start_asr(self, project: Path, task: str) -> None:
+        """启动 ASR 子进程；`task` 区分首次分轨后的转写与已有工程的重跑喵。"""
+        args = transcribe_command(
+            project,
+            use_itn=self.config.use_itn,
+            models_dir=self.models_dir,
+        )
+        self._task = task
+        self.status("正在转写字幕…" if task == "asr" else "正在重新转写字幕…")
+        self._controls()
+        self.process.start(sys.executable, args)
+
+    def _stderr_line(self, default: str) -> str:
+        """取子进程 stderr 的最后一行作为错误提示，空输出时退回 `default` 喵。"""
+        details = (
+            bytes(self.process.readAllStandardError().data())
+            .decode(errors="replace")
+            .strip()
+        )
+        return details.splitlines()[-1] if details else default
+
     def _process_error(self, error: QProcess.ProcessError) -> None:
         """子进程启动失败时清理临时目录并提示错误喵。"""
-        if error == QProcess.ProcessError.FailedToStart:
+        if error != QProcess.ProcessError.FailedToStart:
+            return
+        message = self.process.errorString()
+        if self._task == "asr":
+            # 分轨已经成功，ASR 启动失败时保留并打开分轨工程，别让用户白等。
+            self._finalize_staged_project(
+                load_message=f"分轨已完成，但 ASR 启动失败：{message}",
+                load_error=True,
+            )
+            return
+        task = self._task
+        self._task = None
+        if task == "decompose":
             self._clear_stage()
-            self.status(self.process.errorString(), error=True)
+        else:
+            self._controls()
+        self.status(message, error=True)
 
     def _clear_stage(self) -> None:
         """清理并置空临时暂存目录，同时刷新按钮状态喵。"""
@@ -540,19 +687,66 @@ class Window(QMainWindow):
             self.stage = None
         self._controls()
 
-    def _decomposed(self, code: int, exit_status: QProcess.ExitStatus) -> None:
-        """分解子进程结束的回调：成功就把工程改名到最终位置并重新加载，失败则报错清场喵。"""
-        if self.closing or self.stage is None or self.session is None:
+    def _process_finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
+        """子进程结束回调：按阶段推进分轨、ASR 或重跑，并在成功后重载工程喵。"""
+        if self.closing or self._task is None:
             return
-        if code or exit_status != QProcess.ExitStatus.NormalExit:
-            # 只取 stderr 最后一行当提示，前面的堆栈太长了
-            details = (
-                bytes(self.process.readAllStandardError().data())
-                .decode(errors="replace")
-                .strip()
-            )
-            self.status(details.splitlines()[-1] if details else "分解失败", error=True)
-            self._clear_stage()
+        task = self._task
+        failed = bool(code) or exit_status != QProcess.ExitStatus.NormalExit
+        if task == "decompose":
+            if self.stage is None or self.session is None:
+                self._task = None
+                self._controls()
+                return
+            if failed:
+                message = self._stderr_line("分解失败")
+                self._task = None
+                self._clear_stage()
+                self.status(message, error=True)
+                return
+            staged = Path(self.stage.name) / "project"
+            # 关闭 ASR、仅 vocal 模式或没有 speech 轨时跳过转写，直接交付分轨工程。
+            if (
+                self.config.asr
+                and self.config.single != "vocal"
+                and _project_has_speech(staged)
+            ):
+                self._start_asr(staged, "asr")
+                return
+            self._finalize_staged_project()
+            return
+        if task == "asr":
+            if failed:
+                message = self._stderr_line("ASR 转写失败")
+                self._finalize_staged_project(
+                    load_message=f"分轨已完成，但 ASR 转写失败：{message}",
+                    load_error=True,
+                )
+            else:
+                self._finalize_staged_project()
+            return
+        if task == "rerun":
+            project = self.session.project if self.session is not None else None
+            self._task = None
+            if failed or project is None:
+                self._controls()
+                self.status(
+                    self._stderr_line("ASR 转写失败")
+                    if failed
+                    else "当前没有可重跑的工程",
+                    error=True,
+                )
+                return
+            self._pending_load_status = ("字幕已更新", False)
+            self.open_path(project, keep_input=True)
+
+    def _finalize_staged_project(
+        self, *, load_message: str = "", load_error: bool = False
+    ) -> None:
+        """把临时目录里的工程改名到最终位置并重载；失败时保留清晰错误提示喵。"""
+        if self.stage is None or self.session is None:
+            self._task = None
+            self._controls()
             return
         staged = Path(self.stage.name) / "project"
         base = self.session.source.stem + ".bvr"
@@ -571,10 +765,13 @@ class Window(QMainWindow):
                     raise
                 break
         except OSError as exc:
-            self.status(str(exc), error=True)
+            self._task = None
             self._clear_stage()
+            self.status(str(exc), error=True)
             return
+        self._task = None
         self._clear_stage()
+        self._pending_load_status = (load_message, load_error) if load_message else None
         # keep_input=True 让重载后保留原输入轨的静音和播放位置
         self.open_path(target, keep_input=True)
 

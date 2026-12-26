@@ -84,9 +84,24 @@ from .stereo_recovery import recover_stereo_speakers
 from .sung_transfer import transfer_sung_tracks
 from .turn_export import ORIGIN as TURN_ORIGIN
 from .turn_recovery import recover_turns
-from .types import _MusicFirstState
+from .types import _MusicFirstState, _RenderedTrack
 from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
+
+
+def _select_single_tracks(
+    tracks: list[_RenderedTrack], single: str
+) -> list[_RenderedTrack]:
+    """按 `single` 模式筛选最终导出的派生轨；母带始终由调用方另外保留喵。"""
+    if single == "all":
+        return tracks
+    if single == "speech":
+        allowed = {TrackKind.SPEECH, TrackKind.BACKGROUND}
+    elif single == "vocal":
+        allowed = {TrackKind.MUSIC_VOCALS}
+    else:
+        raise ValueError(f"不支持的 single 模式：{single}")
+    return [track for track in tracks if track.kind in allowed]
 
 
 class Decomposer(
@@ -477,6 +492,7 @@ class Decomposer(
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
+        rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
 
         # master.wav 原样写出解码结果；所有派生轨都按 master 采样率重采样并夹到 [-1, 1] 喵。
         master_path = output / "master.wav"

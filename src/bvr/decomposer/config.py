@@ -8,6 +8,9 @@ from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
 
+# `single` 输出模式：speech 只留说话人轨和背景残差，vocal 只留歌声轨，all 输出完整工程。
+SINGLE_MODES = ("speech", "vocal", "all")
+
 
 @dataclass(frozen=True)
 class DecompositionConfig:
@@ -54,6 +57,7 @@ class DecompositionConfig:
     enable_music_separation: bool = True
     enable_event_tracks: bool = True
     music_first_speaker_similarity: float = _MUSIC_FIRST_SPEAKER_SIMILARITY
+    single: str = "all"
 
     # 事件检测窗口、阈值与音频渲染参数
     event_window_seconds: float = 2.0
@@ -74,6 +78,12 @@ class DecompositionConfig:
 
     def __post_init__(self) -> None:
         """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
+        if self.single not in SINGLE_MODES:
+            raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
+        # 只要说话人轨时不需要音乐分离和事件分类，顺手关掉还能省下模型加载与推理。
+        if self.single == "speech":
+            object.__setattr__(self, "enable_music_separation", False)
+            object.__setattr__(self, "enable_event_tracks", False)
         if self.num_threads < 1:
             raise ValueError("num_threads must be positive")
         if self.max_speakers < 1:

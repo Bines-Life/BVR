@@ -33,6 +33,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         enable_blind_speaker_discovery=not args.no_blind_speakers,
         enable_music_separation=not args.no_music,
         enable_event_tracks=not args.no_events,
+        single=args.single,
         voiceprint_model=args.voiceprint_model,
         gallery_guided=args.gallery_guided,
         diarization_embedding=args.diarization_embedding,

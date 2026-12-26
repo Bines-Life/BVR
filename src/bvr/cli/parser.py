@@ -7,6 +7,7 @@ import argparse
 from .. import __version__
 from ..asr.service import LANGUAGES
 from ..config import SPEAKER_MODELS
+from ..decomposer.config import SINGLE_MODES
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
@@ -82,6 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--offline", action="store_true", help="禁止自动下载模型")
     transcribe.add_argument("--language", choices=LANGUAGES, default="auto")
     transcribe.add_argument("--threads", type=int, default=4, help="CPU 推理线程数")
+    transcribe.add_argument(
+        "--no-itn",
+        action="store_true",
+        help="关闭 ITN 文本规范化与标点，保留模型原始文本（默认开启 ITN）",
+    )
     transcribe.add_argument(
         "--json", action="store_true", help="将完整转写结果打印为 JSON"
     )
@@ -174,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")
+    decompose.add_argument(
+        "--single",
+        choices=SINGLE_MODES,
+        default="all",
+        help="输出分轨模式：speech 仅说话人轨与背景残差；vocal 仅歌声轨；all 输出完整工程",
+    )
     _add_context_options(decompose)
     decompose.add_argument(
         "--no-extraction-consistency",
