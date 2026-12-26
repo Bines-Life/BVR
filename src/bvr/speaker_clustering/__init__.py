@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 from scipy.cluster.hierarchy import linkage
@@ -16,15 +17,19 @@ from scipy.spatial.distance import squareform
 from ..embedding import l2_normalize
 from .constants import (
     CLUSTERING_COUNT_MODES,
+    MIN_CENTERING_COMMON_RATIO,
+    MIN_CENTERING_SAMPLES,
     SPEAKER_COUNT_MODES,
 )
 from .constrained import cluster_constrained_speaker_embeddings
 from .matching import match_to_prototypes
+from .metrics import center_embeddings as _center_embeddings
 from .metrics import centroids as _centroids
 from .metrics import cosine_distance as _cosine_distance
 from .metrics import normalize_embeddings as _normalize_embeddings
 from .metrics import partition as _partition_impl
 from .metrics import remap_labels as _remap_labels
+from .metrics import should_center_embeddings as _should_center_embeddings
 from .metrics import weighted_silhouette as _weighted_silhouette_impl
 from .spectral import (
     SpectralSearchConfig,
@@ -124,6 +129,12 @@ def cluster_speaker_embeddings(
     估计人数，再在该人数上用加权 silhouette 比较 AHC 与谱 k-means 两种划分并留更干净的那个；
     如果图给不出可用的多说话人间隙，就退回按时长加权 silhouette 选代表，
     而不是硬凑成单人。`num_speakers` 为正数时跳过模型选择，直接强制该人数。
+    样本数达到 `MIN_CENTERING_SAMPLES` 且平均向量明显强于各向同性噪声
+    （`MIN_CENTERING_COMMON_RATIO`）时，人数仍由原始空间决定，最终划分改用去掉公共均值
+    方向后的 embedding 重新计算；只有中心化划分在该空间里的加权轮廓分确实更高、且簇占比
+    仍满足 `min_cluster_weight_ratio` 时才会替换原始划分。原始空间判成单人时，允许
+    中心化空间尝试恢复被公共方向压住的第二个说话人。返回的 centroids 始终留在原始
+    embedding 空间，方便下游按原模型阈值继续匹配。
     """
     if max_speakers < 1:
         raise ValueError("max_speakers must be positive")
@@ -149,6 +160,125 @@ def cluster_speaker_embeddings(
         raise ValueError("num_speakers must be -1 or positive")
 
     matrix, weight_vector = _normalize_embeddings(embeddings, weights)
+    raw_matrix = matrix
+    use_centering = len(matrix) >= MIN_CENTERING_SAMPLES and _should_center_embeddings(
+        matrix, min_ratio=MIN_CENTERING_COMMON_RATIO
+    )
+
+    def run(space: np.ndarray, count: int) -> SpeakerClusteringResult:
+        """在指定空间中执行一次聚类，复用同一套已验证参数喵。"""
+        return _cluster_normalized_embeddings(
+            space,
+            weight_vector,
+            known_count=count,
+            max_speakers=max_speakers,
+            min_silhouette=min_silhouette,
+            min_cluster_weight_ratio=min_cluster_weight_ratio,
+            complexity_penalty=complexity_penalty,
+            count_mode=count_mode,
+            min_eigengap=min_eigengap,
+            relative_eigengap_ratio=relative_eigengap_ratio,
+            max_eigengap_candidates=max_eigengap_candidates,
+            spectral_neighbors=spectral_neighbors,
+            complete_linkage=complete_linkage,
+        )
+
+    result = run(raw_matrix, known_count)
+    if result.num_speakers == 0:
+        return result
+    if use_centering:
+        centered_matrix, _ = _center_embeddings(raw_matrix)
+        if known_count == -1 and result.num_speakers == 1:
+            # 原始空间只看到一个人时，才让中心化空间尝试恢复被公共方向压住的第二个人。
+            candidate = run(centered_matrix, -1)
+            if candidate.num_speakers > 1:
+                result = replace(candidate, method=f"{candidate.method}+centered")
+        else:
+            # 人数继续由原始空间决定，避免去均值后轮廓分整体抬高导致多拆一人。
+            result = _adopt_centered_partition(
+                result,
+                centered_matrix=centered_matrix,
+                weight_vector=weight_vector,
+                centered_result=run(centered_matrix, result.num_speakers),
+                min_cluster_weight_ratio=min_cluster_weight_ratio,
+            )
+    labels = np.asarray(result.labels, dtype=np.int64)
+    return replace(
+        result,
+        centroids=_centroids(
+            raw_matrix, labels, weight_vector, result.num_speakers
+        ),
+    )
+
+
+def _adopt_centered_partition(
+    raw_result: SpeakerClusteringResult,
+    *,
+    centered_matrix: np.ndarray,
+    weight_vector: np.ndarray,
+    centered_result: SpeakerClusteringResult,
+    min_cluster_weight_ratio: float,
+) -> SpeakerClusteringResult:
+    """人数沿用原始空间，只在中心化划分确实更干净且簇占比合法时替换最终标签喵。
+
+    比较统一在中心化空间做：先算原始划分在该空间里的加权轮廓分，再和同人数的
+    中心化划分比较，避免把两种距离空间下不可比的分数直接放在一起。
+    """
+    if centered_result.num_speakers != raw_result.num_speakers:
+        return raw_result
+    total_weight = float(np.sum(weight_vector))
+    if total_weight <= 0.0:
+        return raw_result
+    centered_labels = np.asarray(centered_result.labels, dtype=np.int64)
+    centered_totals = [
+        float(np.sum(weight_vector[centered_labels == label]))
+        for label in range(centered_result.num_speakers)
+    ]
+    if min(centered_totals) / total_weight < min_cluster_weight_ratio:
+        return raw_result
+    raw_labels = np.asarray(raw_result.labels, dtype=np.int64)
+    raw_centered_score, _ = _weighted_silhouette(
+        _cosine_distance(centered_matrix), raw_labels, weight_vector
+    )
+    if centered_result.silhouette <= raw_centered_score + 1e-9:
+        return raw_result
+    # 人数选择摘要仍来自原始空间；只有单候选时才同步最终划分的轮廓分。
+    candidate_scores = raw_result.candidate_scores
+    if (
+        len(candidate_scores) == 1
+        and candidate_scores[0][0] == centered_result.num_speakers
+    ):
+        candidate_scores = (
+            (centered_result.num_speakers, centered_result.selection_score),
+        )
+    return replace(
+        raw_result,
+        labels=centered_result.labels,
+        silhouette=centered_result.silhouette,
+        selection_score=centered_result.selection_score,
+        point_silhouettes=centered_result.point_silhouettes,
+        candidate_scores=candidate_scores,
+        method=f"{raw_result.method}+centered",
+    )
+
+
+def _cluster_normalized_embeddings(
+    matrix: np.ndarray,
+    weight_vector: np.ndarray,
+    *,
+    known_count: int,
+    max_speakers: int,
+    min_silhouette: float,
+    min_cluster_weight_ratio: float,
+    complexity_penalty: float,
+    count_mode: str,
+    min_eigengap: float,
+    relative_eigengap_ratio: float,
+    max_eigengap_candidates: int,
+    spectral_neighbors: int,
+    complete_linkage: bool,
+) -> SpeakerClusteringResult:
+    """在已经归一化、按需中心化的 embedding 矩阵上执行聚类喵。"""
     sample_count = len(matrix)
     # 退化情况：没有样本，或只有一个样本，下面单独短路，不进入聚类流程。
     if sample_count == 0:
