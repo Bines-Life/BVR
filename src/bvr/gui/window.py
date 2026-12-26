@@ -27,12 +27,14 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QScrollArea,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..errors import BvrError
+from .captions import CaptionEntry, CaptionPanel, SubtitleBar, build_caption_entries
 from .playback import Monitor
 from .session import Session, load_session
 from .timeline import ACCENT, SIDEBAR, TimeAxis, TrackRow, button, clock, icon
@@ -52,6 +54,9 @@ QLabel#position, QLabel#duration { font-family: 'IBM Plex Mono', Menlo, Consolas
 QLabel#position { font-size: 17px; }
 QLabel#message { color: #c2d0c9; padding: 3px 22px; }
 QLabel#error { color: #f2b39e; padding: 3px 22px; }
+QFrame#subtitle { background: #18211f; border-top: 1px solid #2c3836; }
+QLabel#subtitleTime { color: #8fa5a0; font-size: 12px; font-family: 'IBM Plex Mono', Menlo, Consolas, monospace; }
+QLabel#subtitleText { color: #f2f9f5; font-size: 15px; font-weight: 600; }
 QPushButton { background: #293133; border: 1px solid #394344; border-radius: 6px; padding: 7px 13px; }
 QPushButton:hover { background: #343f40; }
 QPushButton:pressed, QPushButton:checked { background: #374640; }
@@ -64,6 +69,19 @@ QPushButton#compact:checked { background: #394240; border-color: #53615d; }
 QPushButton:focus { border-color: #82cdaa; }
 QFrame#drop { background: #191f21; border: 1px dashed #45524f; border-radius: 10px; }
 QLabel#dropText { font-weight: 600; font-size: 17px; }
+QSplitter#workSplitter::handle { background: #252f31; }
+QFrame#captionPanel { background: #171e20; }
+QLabel#panelTitle { font-size: 14px; font-weight: 700; color: #e3f0e9; }
+QLabel#panelMeta, QLabel#panelHint { color: #8fa09b; font-size: 12px; }
+QLabel#panelHint { font-size: 11px; }
+QScrollArea#captionScroll, QScrollArea#captionScroll > QWidget > QWidget, QWidget#captionList { background: transparent; border: none; }
+QFrame#captionRow { background: #1c2426; border: 1px solid #263032; border-radius: 7px; }
+QFrame#captionRow:hover { background: #232e30; border-color: #364345; }
+QFrame#captionRow[active="true"] { background: #22362f; border-color: #426b5c; }
+QLabel#captionTime { color: #8fa5a0; font-size: 11px; font-family: 'IBM Plex Mono', Menlo, Consolas, monospace; }
+QLabel#captionLane { font-size: 11px; font-weight: 600; }
+QLabel#captionText { color: #dce6e1; font-size: 13px; }
+QFrame#captionRow[active="true"] QLabel#captionText { color: #f4fbf7; }
 QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: #44524e; border-radius: 4px; min-height: 24px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -108,12 +126,14 @@ class Window(QMainWindow):
         self.process.errorOccurred.connect(self._process_error)
         self.rows: list[TrackRow] = []
         self.axis: TimeAxis | None = None
+        self.entries: list[CaptionEntry] = []
+        self.transcript: CaptionPanel | None = None
         self.closing = False  # 置 True 后所有异步回调都直接返回，避免关窗后还动控件
         self.setWindowTitle("BVR")
         self.setWindowIcon(icon("wave", ACCENT))
         self.setAcceptDrops(True)
         self.setMinimumSize(620, 375)
-        self.resize(1000, 620)
+        self.resize(1180, 680)
         body = QWidget()
         body.setObjectName("workbench")
         body.setStyleSheet(STYLE)
@@ -184,7 +204,19 @@ class Window(QMainWindow):
         self.track_scroll = QScrollArea()
         self.track_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.track_scroll.setWidgetResizable(True)
-        self.stack.addWidget(self.track_scroll)
+        # 左侧音轨区与右侧字幕列表用可拖动分隔条并排
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setObjectName("workSplitter")
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+        self.splitter.addWidget(self.track_scroll)
+        self.splitter.setStretchFactor(0, 1)
+        self.stack.addWidget(self.splitter)
+
+        # 实时字幕栏：只有会话带字幕时才显示，位于音轨区和底部播放条之间
+        self.subtitle = SubtitleBar()
+        self.subtitle.hide()
+        layout.addWidget(self.subtitle)
 
         # 底部播放条：回到开头、输入/输出播放切换以及时间显示
         self.footer = QFrame()
@@ -306,11 +338,15 @@ class Window(QMainWindow):
             self._controls()
             return
         self.session = session
+        self.entries = build_caption_entries(session)
         self.monitor.load(session.lanes, keep_input=keep_input)
         self.title.setText(session.name)
         self.title.setToolTip(str(session.source))
         self.setWindowTitle(session.name + " · BVR")
-        self.meta.setText(f"{session.rate / 1000:g} kHz  ·  {session.channels} ch")
+        meta = f"{session.rate / 1000:g} kHz  ·  {session.channels} ch"
+        if self.entries:
+            meta += f"  ·  {len(self.entries)} 条字幕"
+        self.meta.setText(meta)
         # 已经打开工程时，主按钮变成“打开输出目录”；否则还是“分解音轨”
         self.action.setText("打开输出目录" if session.project else "分解音轨")
         self.action.setAccessibleName(self.action.text())
@@ -319,7 +355,9 @@ class Window(QMainWindow):
             "未检出输出音轨" if session.project and len(session.lanes) == 1 else ""
         )
         self._build_lanes()
-        self.stack.setCurrentWidget(self.track_scroll)
+        self.subtitle.set_entries(self.entries)
+        self.subtitle.setVisible(bool(self.entries))
+        self.stack.setCurrentWidget(self.splitter)
         self._controls()
         self.refresh()
 
@@ -357,6 +395,17 @@ class Window(QMainWindow):
             self.rows.append(row)
         layout.addStretch()
         self.track_scroll.setWidget(pane)
+        # 旧字幕面板随新会话重建，避免残留上一次打开的字幕
+        if self.transcript is not None:
+            self.transcript.setParent(None)
+            self.transcript.deleteLater()
+            self.transcript = None
+        if self.entries:
+            self.transcript = CaptionPanel(self.entries, seconds * 1000)
+            self.transcript.seek.connect(self.seek)
+            self.splitter.addWidget(self.transcript)
+            self.splitter.setStretchFactor(1, 0)
+            self.splitter.setSizes([max(360, self.width() - 344), 344])
         self.duration.setText("/ " + clock(seconds, True))
 
     def toggle(self, solo: int | None, *, audition: bool = False) -> None:
@@ -405,6 +454,11 @@ class Window(QMainWindow):
         self.position.setText(clock(frame / self.monitor.rate, True))
         self.axis.fraction = fraction
         self.axis.update()
+        # 字幕列表和实时字幕栏共用同一个播放头毫秒位置
+        milliseconds = frame / self.monitor.rate * 1000
+        if self.transcript is not None:
+            self.transcript.set_time(milliseconds)
+        self.subtitle.set_time(milliseconds)
         for index, row in enumerate(self.rows):
             # active 只有在“正在播且该轨有声”时才为真
             row.refresh(

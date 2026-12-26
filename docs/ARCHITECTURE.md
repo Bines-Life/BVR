@@ -16,7 +16,7 @@ BVR 的主目标是无参考地把混合音频按声纹拆成时间线多轨。�
 | `evaluation/` | 分离、干声核查、WSJ0-Mix、说话人 trial 与日志评测 |
 | `models/` | 模型清单、完整性校验、下载与同步 |
 | `gallery.py` | SQLite 声纹库、模型指纹约束与阈值校准 |
-| `gui/` | 基于 PySide6 与 sounddevice 的多轨试听工作台，可选依赖、懒加载 |
+| `gui/` | 基于 PySide6 与 sounddevice 的多轨试听与字幕工作台，可选依赖、懒加载 |
 | `timeline.py` | `TimelineProject`、`Track`、`Utterance`、`TimedToken` 等时间线模型 |
 
 `decomposer/` 通过 mixin 组合成 `Decomposer`：主流程在 `service.py`，跨阶段共享字段在 `context.py`，阶段状态与结果类型在 `types.py`。新功能落到对应职责模块，并由包入口导出稳定接口；测试目录与源码包保持镜像结构。
