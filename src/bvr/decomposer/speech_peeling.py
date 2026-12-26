@@ -49,6 +49,10 @@ class SpeechPeelingMixin(_DecomposerContext):
         # 盲剥离先提取主导声音：先对到匿名 prototype 并门控掉不一致区域，再从残差中减去。
         while attempts < max_attempts and len(state.candidates) < pool_limit:
             attempts += 1
+            self._conventional_progress(
+                0.64 + 0.16 * min(1.0, attempts / max_attempts),
+                f"盲剥离 {attempts}/{max_attempts}",
+            )
             # 残差 RMS 低于 -48 dBFS 视为没东西可挖。
             residual_level = rms_dbfs(search_residual)
             if residual_level is None or residual_level < -48.0:
@@ -111,6 +115,10 @@ class SpeechPeelingMixin(_DecomposerContext):
             anchor = max(scored_options, key=lambda item: item[0])[1]
             tried_anchors.add(anchor.start_sample)
             attempts += 1
+            self._conventional_progress(
+                0.64 + 0.16 * min(1.0, attempts / max_attempts),
+                f"盲剥离 {attempts}/{max_attempts}",
+            )
             reference = self._build_reference(
                 search_residual,
                 # 把锚点视作单人 diarization 段，借它构造 prompt 参考。
@@ -161,10 +169,15 @@ class SpeechPeelingMixin(_DecomposerContext):
         cfg = self.config
         all_segments = list(state.reference_diarization.segments)
         # 按每个说话人最早出现的时间排序处理。
-        for speaker, segments in sorted(
+        ordered = sorted(
             state.reference_diarization.by_speaker().items(),
             key=lambda item: min(seg.start for seg in item[1]),
-        ):
+        )
+        for index, (speaker, segments) in enumerate(ordered, 1):
+            self._conventional_progress(
+                0.84 + 0.06 * index / max(1, len(ordered)),
+                f"提取说话人 {index}/{len(ordered)}",
+            )
             # 候选已满或该说话人已在其他候选里覆盖过，直接继续。
             if len(state.candidates) >= state.target_count:
                 break

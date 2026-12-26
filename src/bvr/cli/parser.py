@@ -91,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument(
         "--json", action="store_true", help="将完整转写结果打印为 JSON"
     )
+    transcribe.add_argument(
+        "--progress", action="store_true", help="在 stderr 显示实时处理进度"
+    )
     transcribe.set_defaults(func=_cmd_transcribe)
 
     analyze = subparsers.add_parser("analyze", help="检查人声、环境音污染和质量")
@@ -201,6 +204,9 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--threads", type=int, default=None)
     decompose.add_argument("--overwrite", action="store_true")
     decompose.add_argument("--json", action="store_true")
+    decompose.add_argument(
+        "--progress", action="store_true", help="在 stderr 显示实时处理进度"
+    )
     decompose.set_defaults(func=_cmd_decompose)
 
     diarize = subparsers.add_parser("diarize", help="只运行说话人日志并输出 RTTM")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from threading import Lock
@@ -22,6 +22,7 @@ from ..models.manifest import (
     SENSE_VOICE_TOKENS,
     SILERO_VAD_MODEL,
 )
+from ..progress import ProgressCallback, ProgressStage, ProgressTracker
 from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
@@ -39,6 +40,12 @@ RATE = 16000
 STREAM_VAD_THRESHOLD = 0.5
 STREAM_MIN_SILENCE_MS = 200
 STREAM_MAX_SPEECH_SECONDS = 8.0
+
+# 转写任务的总体进度权重：模型加载通常很快，解码占绝大部分时间喵。
+ASR_STAGES = (
+    ProgressStage("prepare", "正在加载语音识别模型", 0.08),
+    ProgressStage("decode", "正在转写字幕", 0.92),
+)
 
 
 def _normalize_pcm(pcm: np.ndarray) -> np.ndarray:
@@ -101,6 +108,7 @@ class Transcriber:
         use_itn: bool = True,
         stream_semantic: bool = True,
         stream_semantic_policy: SemanticCutPolicy | None = None,
+        progress: ProgressCallback | None = None,
     ) -> None:
         """校验语种、准备模型文件并初始化 VAD 与离线识别器。
 
@@ -112,6 +120,12 @@ class Transcriber:
         """
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
+        self._tracker = (
+            ProgressTracker(progress, ASR_STAGES) if progress is not None else None
+        )
+        if self._tracker is not None:
+            self._tracker.start("prepare", detail="正在检查模型文件")
+            self._tracker.update("prepare", None, detail="正在检查或下载模型")
         # 单次推理上限 30 秒，和 `_windows` 的切分阈值保持一致。
         config = EngineConfig(num_threads=num_threads, max_speech_seconds=30)
         # 自动下载模式下把流式语义门控模型一并备齐；离线模式只校验 ASR 核心资产，
@@ -121,6 +135,10 @@ class Transcriber:
             download=auto_download,
             include_semantic=auto_download and stream_semantic,
         )
+        if self._tracker is not None:
+            self._tracker.update(
+                "prepare", 0.5, detail="模型文件已就绪，正在加载识别器"
+            )
         self.language = language
         self.use_itn = use_itn
         self.stream_semantic = stream_semantic
@@ -148,6 +166,13 @@ class Transcriber:
         )
         # sherpa-onnx 的识别器不是线程安全的，所有解码都要排队过这把锁。
         self._lock = Lock()
+        if self._tracker is not None:
+            self._tracker.finish("prepare", detail="模型已就绪")
+
+    @property
+    def progress_tracker(self) -> ProgressTracker | None:
+        """返回本实例的进度跟踪器；未传入进度回调时为 ``None``喵。"""
+        return self._tracker
 
     def transcribe(
         self,
@@ -157,6 +182,7 @@ class Transcriber:
         speaker_id: str | None = None,
         offset_ms: int = 0,
         clips: Iterable[TimelineClip] | None = None,
+        progress: Callable[[float | None, str], None] | None = None,
     ) -> tuple[Utterance, ...]:
         """转写单条音轨，返回 `Utterance` 元组；clips 是轨内局部时间，offset_ms 是它在主时间轴上的起点。
 
@@ -173,6 +199,8 @@ class Transcriber:
             source = (_normalize_pcm(source[0]), source[1])
         audio = load_audio(source, target_rate=RATE)
         if clips is None:
+            if progress is not None:
+                progress(None, "正在检测语音区间")
             regions = [
                 (s.start_sample, s.end_sample)
                 for s in self._vad.segments(audio.samples)
@@ -186,7 +214,10 @@ class Transcriber:
         recording_end_ms = offset_ms + round(
             1000 * (audio.duration_seconds if duration is None else duration)
         )
-        for start, end in _windows(audio.samples, regions):
+        windows = list(_windows(audio.samples, regions))
+        if progress is not None:
+            progress(0.0, f"共 {len(windows)} 段语音")
+        for index, (start, end) in enumerate(windows, 1):
             caption = self._decode(
                 audio.samples[start:end],
                 start,
@@ -197,6 +228,8 @@ class Transcriber:
             )
             if caption is not None:
                 utterances.append(caption)
+            if progress is not None:
+                progress(index / max(1, len(windows)), f"第 {index}/{len(windows)} 段")
         return tuple(utterances)
 
     def _decode(
@@ -274,9 +307,7 @@ class Transcriber:
                     config.vad_threshold if vad_threshold is None else vad_threshold
                 ),
                 min_silence_ms=(
-                    config.min_silence_ms
-                    if min_silence_ms is None
-                    else min_silence_ms
+                    config.min_silence_ms if min_silence_ms is None else min_silence_ms
                 ),
                 max_speech_seconds=(
                     config.max_speech_seconds

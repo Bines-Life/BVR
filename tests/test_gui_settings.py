@@ -89,8 +89,17 @@ def test_command_builders_and_project_speech_detection(tmp_path) -> None:
     assert decompose[decompose.index("--models-dir") + 1] == "/models"
 
     transcribe = transcribe_command(Path("project"), use_itn=False)
-    assert transcribe == ["-m", "bvr", "transcribe", "project", "--no-itn"]
+    assert transcribe == [
+        "-m",
+        "bvr",
+        "transcribe",
+        "project",
+        "--progress",
+        "--no-itn",
+    ]
     assert "--no-itn" not in transcribe_command(Path("project"), use_itn=True)
+    assert "--progress" in transcribe_command(Path("project"), use_itn=True)
+    assert "--progress" in decompose
 
     project = tmp_path / "project"
     project.mkdir()
@@ -306,6 +315,63 @@ class FakeProcess:
 
     def errorString(self) -> str:
         return "cannot start"
+
+
+def test_window_parses_child_progress_and_keeps_error_lines(
+    qt_app, monkeypatch
+) -> None:
+    """GUI 从子进程 stderr 解析进度行更新进度条，普通日志仍留给报错提示喵。"""
+    from bvr.gui.settings import GuiConfig
+    from bvr.gui.window import Window
+    from bvr.progress import ProgressEvent, encode_progress
+
+    monkeypatch.setattr("bvr.gui.window.load_config", lambda: GuiConfig())
+    window = Window()
+    fake = FakeProcess()
+    window.process = fake
+    window._begin_progress("正在分解音轨…")
+
+    first = ProgressEvent(
+        "speech",
+        "正在提取语音分轨",
+        0.42,
+        "正在用 SepFormer 分离说话人",
+        busy=False,
+    )
+    busy = ProgressEvent(
+        "speech",
+        "正在提取语音分轨",
+        0.42,
+        "盲剥离 2/10",
+        busy=True,
+    )
+    fake.stderr = (
+        encode_progress(first)
+        + "\n"
+        + "sherpa-onnx: output_sample_rate: 44100\n"
+        + encode_progress(busy)
+        + "\n"
+    ).encode("utf-8")
+    window._drain_stderr()
+
+    assert not window.progress_row.isHidden()
+    assert window.progress_label.text() == "正在提取语音分轨 · 盲剥离 2/10"
+    assert window.progress_meter.maximum() == 0  # 忙碌事件切到不确定进度动画
+    assert window.progress_percent.text() == "42%"
+    assert window._stderr_tail == ["sherpa-onnx: output_sample_rate: 44100"]
+    assert window._stderr_line("fallback") == "sherpa-onnx: output_sample_rate: 44100"
+
+    fake.stderr = encode_progress(first).encode("utf-8") + b"\n"
+    window._drain_stderr()
+    assert window.progress_meter.maximum() == 1000
+    assert window.progress_meter.value() == 420
+    assert window.progress_label.text() == (
+        "正在提取语音分轨 · 正在用 SepFormer 分离说话人"
+    )
+
+    window._end_progress()
+    assert window.progress_row.isHidden()
+    assert not window.progress_timer.isActive()
 
 
 @pytest.fixture

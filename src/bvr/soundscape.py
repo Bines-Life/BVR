@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,6 +56,7 @@ class SoundscapeAnalyzer:
         window_seconds: float = 2.0,
         hop_seconds: float = 1.0,
         confidence_threshold: float = 0.30,
+        progress: Callable[[int, int], None] | None = None,
     ):
         """保存分析器参数；窗口和步长必须为正，否则直接抛 ``ValueError``喵。"""
         if window_seconds <= 0 or hop_seconds <= 0:
@@ -64,9 +66,13 @@ class SoundscapeAnalyzer:
         self.hop_seconds = float(hop_seconds)
         # 最高 family 分数低于该阈值时统一判成 "unknown"。
         self.confidence_threshold = float(confidence_threshold)
+        # 可选的逐帧进度回调，每算完一帧回调一次 `(已完成帧数, 总帧数)`喵。
+        self.progress = progress
 
     def frames(
-        self, samples: np.ndarray, sample_rate: int = 16000
+        self,
+        samples: np.ndarray,
+        sample_rate: int = 16000,
     ) -> list[SoundscapeFrame]:
         """按步长输出每个时间格子的 ``SoundscapeFrame``，音频为空返回空列表喵。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
@@ -114,6 +120,8 @@ class SoundscapeAnalyzer:
                     scores=tuple(scores.items()),
                 )
             )
+            if self.progress is not None:
+                self.progress(index + 1, frame_count)
         return result
 
 

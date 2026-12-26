@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import sys
+import time
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QProgressBar,
     QScrollArea,
     QSizePolicy,
     QSplitter,
@@ -36,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..errors import BvrError
+from ..progress import ProgressEvent, decode_progress
 from ..timeline import TrackKind
 from .captions import CaptionEntry, CaptionPanel, SubtitleBar, build_caption_entries
 from .playback import Monitor
@@ -58,6 +61,11 @@ QLabel#position, QLabel#duration { font-family: 'IBM Plex Mono', Menlo, Consolas
 QLabel#position { font-size: 17px; }
 QLabel#message { color: #c2d0c9; padding: 3px 22px; }
 QLabel#error { color: #f2b39e; padding: 3px 22px; }
+QFrame#progressRow { background: #182022; border-bottom: 1px solid #2a3334; }
+QLabel#progressLabel { color: #d7e4de; }
+QLabel#progressPercent, QLabel#progressElapsed { color: #95a29e; font-family: 'IBM Plex Mono', Menlo, Consolas, monospace; font-size: 12px; }
+QProgressBar#progressMeter { background: #252f31; border: none; border-radius: 4px; }
+QProgressBar#progressMeter::chunk { background: #a6ebc8; border-radius: 4px; }
 QFrame#subtitle { background: #18211f; border-top: 1px solid #2c3836; }
 QLabel#subtitleTime { color: #8fa5a0; font-size: 12px; font-family: 'IBM Plex Mono', Menlo, Consolas, monospace; }
 QLabel#subtitleText { color: #f2f9f5; font-size: 15px; font-weight: 600; }
@@ -113,6 +121,7 @@ def decompose_command(
         str(output),
         "--single",
         single,
+        "--progress",
     ]
     if models_dir:
         args.extend(["--models-dir", models_dir])
@@ -123,7 +132,7 @@ def transcribe_command(
     project: Path, *, use_itn: bool, models_dir: str | None = None
 ) -> list[str]:
     """拼出 `bvr transcribe` 子进程参数，按配置决定是否关闭 ITN 喵。"""
-    args = ["-m", "bvr", "transcribe", str(project)]
+    args = ["-m", "bvr", "transcribe", str(project), "--progress"]
     if models_dir:
         args.extend(["--models-dir", models_dir])
     if not use_itn:
@@ -182,9 +191,14 @@ class Window(QMainWindow):
         self.stage: TemporaryDirectory | None = None
         self._task: str | None = None  # decompose / asr / rerun，区分子进程阶段
         self._pending_load_status: tuple[str, bool] | None = None
+        self._task_started: float | None = None
+        self._stderr_buffer = b""
+        self._stderr_tail: list[str] = []
         self.process = QProcess(self)
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
+        self.process.readyReadStandardError.connect(self._drain_stderr)
+        self.process.readyReadStandardOutput.connect(self._drain_stdout)
         self.rows: list[TrackRow] = []
         self.axis: TimeAxis | None = None
         self.entries: list[CaptionEntry] = []
@@ -247,6 +261,38 @@ class Window(QMainWindow):
         self.message.setWordWrap(True)
         self.message.hide()
         layout.addWidget(self.message)
+        # 后台任务进度条：显示当前阶段、总体百分比和已用时间
+        self.progress_row = QFrame()
+        self.progress_row.setObjectName("progressRow")
+        progress_layout = QHBoxLayout(self.progress_row)
+        progress_layout.setContentsMargins(22, 4, 22, 8)
+        progress_layout.setSpacing(10)
+        self.progress_label = QLabel()
+        self.progress_label.setObjectName("progressLabel")
+        self.progress_label.setTextFormat(Qt.TextFormat.PlainText)
+        progress_layout.addWidget(self.progress_label, 1)
+        self.progress_meter = QProgressBar()
+        self.progress_meter.setObjectName("progressMeter")
+        self.progress_meter.setRange(0, 1000)
+        self.progress_meter.setValue(0)
+        self.progress_meter.setTextVisible(False)
+        self.progress_meter.setFixedSize(240, 8)
+        progress_layout.addWidget(self.progress_meter)
+        self.progress_percent = QLabel()
+        self.progress_percent.setObjectName("progressPercent")
+        self.progress_percent.setFixedWidth(42)
+        self.progress_percent.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        progress_layout.addWidget(self.progress_percent)
+        self.progress_elapsed = QLabel("00:00")
+        self.progress_elapsed.setObjectName("progressElapsed")
+        progress_layout.addWidget(self.progress_elapsed)
+        self.progress_row.hide()
+        layout.addWidget(self.progress_row)
+        self.progress_timer = QTimer(self)
+        self.progress_timer.setInterval(250)
+        self.progress_timer.timeout.connect(self._tick_progress)
         # 页面栈：第 0 页是空白拖放卡片，第 1 页是加载后的音轨列表
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
@@ -367,6 +413,90 @@ class Window(QMainWindow):
         self.message.setText(value)
         self.message.setVisible(bool(value))
 
+    def _begin_progress(self, label: str) -> None:
+        """进入后台任务时显示进度条，初始为无法估算的忙碌动画喵。"""
+        self._task_started = time.monotonic()
+        self.message.hide()
+        self.progress_row.show()
+        self.progress_label.setText(label)
+        self.progress_meter.setRange(0, 0)
+        self.progress_percent.setText("")
+        self.progress_elapsed.setText("00:00")
+        self.progress_timer.start()
+
+    def _apply_progress(self, event: ProgressEvent) -> None:
+        """把子进程上报的进度事件画到进度条上喵。"""
+        if self.progress_row.isHidden():
+            self._begin_progress(event.label)
+        text = event.label
+        if event.detail:
+            text += " · " + event.detail
+        self.progress_label.setText(text)
+        if event.busy or event.fraction is None:
+            self.progress_meter.setRange(0, 0)
+        else:
+            self.progress_meter.setRange(0, 1000)
+            self.progress_meter.setValue(round(event.fraction * 1000))
+        self.progress_percent.setText(
+            "" if event.fraction is None else f"{event.fraction * 100:.0f}%"
+        )
+
+    def _tick_progress(self) -> None:
+        """定时刷新已用时间，让长时间单步推理也看得出仍在运行喵。"""
+        if self._task_started is None:
+            return
+        minutes, seconds = divmod(int(time.monotonic() - self._task_started), 60)
+        self.progress_elapsed.setText(f"{minutes:02d}:{seconds:02d}")
+
+    def _end_progress(self) -> None:
+        """任务结束时收起进度条并停掉计时器喵。"""
+        self.progress_timer.stop()
+        self._task_started = None
+        self.progress_row.hide()
+
+    def _reset_stderr(self) -> None:
+        """开始新的子进程任务前清空 stderr 缓存，避免串上一次的报错喵。"""
+        self._stderr_buffer = b""
+        self._stderr_tail.clear()
+
+    def _drain_stderr(self) -> None:
+        """读取子进程 stderr，解析进度行，其余内容留作错误提示喵。"""
+        if self.closing:
+            return
+        data = bytes(self.process.readAllStandardError().data())
+        if not data:
+            return
+        self._stderr_buffer += data
+        while b"\n" in self._stderr_buffer:
+            raw, _, self._stderr_buffer = self._stderr_buffer.partition(b"\n")
+            self._consume_stderr_line(
+                raw.decode("utf-8", errors="replace").rstrip("\r")
+            )
+
+    def _drain_stdout(self) -> None:
+        """持续读走子进程 stdout，避免长输出把管道写满喵。"""
+        self.process.readAllStandardOutput()
+
+    def _flush_stderr(self) -> None:
+        """子进程结束时把最后一段没有换行的 stderr 也解析掉喵。"""
+        self._drain_stderr()
+        if self._stderr_buffer:
+            line = self._stderr_buffer.decode("utf-8", errors="replace").rstrip("\r")
+            self._stderr_buffer = b""
+            self._consume_stderr_line(line)
+
+    def _consume_stderr_line(self, line: str) -> None:
+        """进度行转给进度条，普通 stderr 行保留最后 20 条用于报错喵。"""
+        event = decode_progress(line)
+        if event is not None:
+            self._apply_progress(event)
+            return
+        text = line.strip()
+        if text:
+            self._stderr_tail.append(text)
+            if len(self._stderr_tail) > 20:
+                del self._stderr_tail[:-20]
+
     def choose_file(self) -> None:
         """弹出文件选择框，选中后交给 `open_path`；后台忙时直接忽略喵。"""
         if self.busy:
@@ -395,7 +525,7 @@ class Window(QMainWindow):
         """启动后台 `Loader` 读取 `path`；`keep_input` 会一路传给 `_loaded` 决定是否保留输入轨状态喵。"""
         if self.busy:
             return
-        self.status("正在读取音轨…")
+        self._begin_progress("正在读取音轨…")
         self.loader = Loader(path, self.monitor.rate)
         self.loader.finished.connect(lambda: self._loaded(keep_input))
         self._controls()
@@ -409,6 +539,7 @@ class Window(QMainWindow):
             return
         self.loader = None
         loader.deleteLater()
+        self._end_progress()
         session = loader.result
         if session is None:
             # 分解后重载失败时提示工程已经保存到哪儿，避免用户以为白干了
@@ -634,7 +765,8 @@ class Window(QMainWindow):
             self.models_dir,
         )
         self._task = "decompose"
-        self.status("正在分解音轨…")
+        self._reset_stderr()
+        self._begin_progress("正在分解音轨…")
         self._controls()
         # 用当前解释器跑模块入口，确保和界面同一套依赖
         self.process.start(sys.executable, args)
@@ -647,24 +779,23 @@ class Window(QMainWindow):
             models_dir=self.models_dir,
         )
         self._task = task
-        self.status("正在转写字幕…" if task == "asr" else "正在重新转写字幕…")
+        self._reset_stderr()
+        self._begin_progress("正在转写字幕…" if task == "asr" else "正在重新转写字幕…")
         self._controls()
         self.process.start(sys.executable, args)
 
     def _stderr_line(self, default: str) -> str:
         """取子进程 stderr 的最后一行作为错误提示，空输出时退回 `default` 喵。"""
-        details = (
-            bytes(self.process.readAllStandardError().data())
-            .decode(errors="replace")
-            .strip()
-        )
-        return details.splitlines()[-1] if details else default
+        self._flush_stderr()
+        return self._stderr_tail[-1] if self._stderr_tail else default
 
     def _process_error(self, error: QProcess.ProcessError) -> None:
         """子进程启动失败时清理临时目录并提示错误喵。"""
         if error != QProcess.ProcessError.FailedToStart:
             return
+        self._flush_stderr()
         message = self.process.errorString()
+        self._end_progress()
         if self._task == "asr":
             # 分轨已经成功，ASR 启动失败时保留并打开分轨工程，别让用户白等。
             self._finalize_staged_project(
@@ -691,16 +822,19 @@ class Window(QMainWindow):
         """子进程结束回调：按阶段推进分轨、ASR 或重跑，并在成功后重载工程喵。"""
         if self.closing or self._task is None:
             return
+        self._flush_stderr()
         task = self._task
         failed = bool(code) or exit_status != QProcess.ExitStatus.NormalExit
         if task == "decompose":
             if self.stage is None or self.session is None:
                 self._task = None
+                self._end_progress()
                 self._controls()
                 return
             if failed:
                 message = self._stderr_line("分解失败")
                 self._task = None
+                self._end_progress()
                 self._clear_stage()
                 self.status(message, error=True)
                 return
@@ -729,6 +863,7 @@ class Window(QMainWindow):
             project = self.session.project if self.session is not None else None
             self._task = None
             if failed or project is None:
+                self._end_progress()
                 self._controls()
                 self.status(
                     self._stderr_line("ASR 转写失败")
@@ -738,6 +873,7 @@ class Window(QMainWindow):
                 )
                 return
             self._pending_load_status = ("字幕已更新", False)
+            self._end_progress()
             self.open_path(project, keep_input=True)
 
     def _finalize_staged_project(
@@ -746,6 +882,7 @@ class Window(QMainWindow):
         """把临时目录里的工程改名到最终位置并重载；失败时保留清晰错误提示喵。"""
         if self.stage is None or self.session is None:
             self._task = None
+            self._end_progress()
             self._controls()
             return
         staged = Path(self.stage.name) / "project"
@@ -766,6 +903,7 @@ class Window(QMainWindow):
                 break
         except OSError as exc:
             self._task = None
+            self._end_progress()
             self._clear_stage()
             self.status(str(exc), error=True)
             return
@@ -773,12 +911,14 @@ class Window(QMainWindow):
         self._clear_stage()
         self._pending_load_status = (load_message, load_error) if load_message else None
         # keep_input=True 让重载后保留原输入轨的静音和播放位置
+        self._end_progress()
         self.open_path(target, keep_input=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """关窗时停定时器、停播放、杀子进程、清临时目录，并等加载线程收尾喵。"""
         self.closing = True
         self.timer.stop()
+        self.progress_timer.stop()
         self.monitor.pause()
         if self.process.state() != QProcess.ProcessState.NotRunning:
             self.process.kill()

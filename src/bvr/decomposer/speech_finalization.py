@@ -25,6 +25,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
         self, state: _ConventionalState
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
         """走完常规路线的筛选与编号流程，返回候选列表、残差波形和诊断信息。"""
+        self._conventional_progress(0.94, "正在筛选并校验说话人候选")
         # 没有 extractor 时用 diarization 兜底生成候选。
         self._extract_diarization_without_extractor(state)
         windowed_diagnostics = list(
@@ -65,8 +66,10 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 f"crosstalk_gate_fallbacks:{state.crosstalk_fallbacks}"
             )
         candidates = state.candidates
+        self._conventional_progress(0.98, "正在匹配说话人身份")
         state.warnings.extend(self._assign_known_identities(candidates))
         candidates.sort(key=lambda item: item.start)
+        self._conventional_progress(1.0, "常规语音分轨完成")
         return candidates, state.residual, state.warnings
 
     def _refine_diarization_tracks(self, state: _ConventionalState) -> None:

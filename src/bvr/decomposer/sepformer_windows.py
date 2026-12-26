@@ -120,10 +120,19 @@ class SepFormerWindowMixin(_DecomposerContext):
         # origin 标签会写进候选的来源记录里，方便回溯是哪条路径产出的。
         origin = "sepformer:windowed_3mix"
         rows: list[_WindowedSpeakerStem] = []
+        # 多轮重试各自占一小段进度，避免每轮都从同一位置重新开始喵。
+        cursor = getattr(self, "_windowed_progress_cursor", 0.42)
+        span_end = min(0.60, cursor + 0.03)
+        self._windowed_progress_cursor = span_end
+        self._conventional_progress(None, f"正在滑窗分离 {len(starts)} 个窗口")
         for chunk_id, start in enumerate(starts):
             end = min(total_samples, start + window_samples)
             segment = mixture[start:end]
             raw_stems = self._blind_separator.separate(segment)
+            self._conventional_progress(
+                cursor + (span_end - cursor) * (chunk_id + 1) / len(starts),
+                f"滑窗分离 {chunk_id + 1}/{len(starts)}",
+            )
             mixture64 = remove_dc(segment).astype(np.float64)
             mixture_norm = float(np.linalg.norm(mixture64))
             # 整段近似静音时跳过，后面做归一化会除以零呢。
