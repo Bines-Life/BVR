@@ -10,5 +10,7 @@ CONSTRAINED_AGGLOMERATIVE_MAX_SAMPLES = 300
 MIN_CENTERING_SAMPLES = 8
 # 平均向量的模长超过各向同性随机向量期望的这么多倍，才认为存在值得去除的公共方向喵。
 MIN_CENTERING_COMMON_RATIO = 2.5
+# 中心化重划必须在中心化空间里带来足够的轮廓分提升才替换原划分，避免把内容变化误判成新说话人喵。
+MIN_CENTERING_SILHOUETTE_GAIN = 0.03
 # 谱模式下，较少人数若想翻盘，silhouette 必须比当前最优高出这个余量。
 SPECTRAL_LOWER_COUNT_OVERRIDE_MARGIN = 0.12

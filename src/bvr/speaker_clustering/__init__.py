@@ -19,6 +19,7 @@ from .constants import (
     CLUSTERING_COUNT_MODES,
     MIN_CENTERING_COMMON_RATIO,
     MIN_CENTERING_SAMPLES,
+    MIN_CENTERING_SILHOUETTE_GAIN,
     SPEAKER_COUNT_MODES,
 )
 from .constrained import cluster_constrained_speaker_embeddings
@@ -131,10 +132,10 @@ def cluster_speaker_embeddings(
     而不是硬凑成单人。`num_speakers` 为正数时跳过模型选择，直接强制该人数。
     样本数达到 `MIN_CENTERING_SAMPLES` 且平均向量明显强于各向同性噪声
     （`MIN_CENTERING_COMMON_RATIO`）时，人数仍由原始空间决定，最终划分改用去掉公共均值
-    方向后的 embedding 重新计算；只有中心化划分在该空间里的加权轮廓分确实更高、且簇占比
-    仍满足 `min_cluster_weight_ratio` 时才会替换原始划分。原始空间判成单人时，允许
-    中心化空间尝试恢复被公共方向压住的第二个说话人。返回的 centroids 始终留在原始
-    embedding 空间，方便下游按原模型阈值继续匹配。
+    方向后的 embedding 重新计算；只有中心化划分在该空间里的加权轮廓分至少提升
+    `MIN_CENTERING_SILHOUETTE_GAIN`、且簇占比仍满足 `min_cluster_weight_ratio` 时才会
+    替换原始划分。原始空间判成单人时保持单人，避免把同一说话人的内容或音高变化误拆成多人。
+    返回的 centroids 始终留在原始 embedding 空间，方便下游按原模型阈值继续匹配。
     """
     if max_speakers < 1:
         raise ValueError("max_speakers must be positive")
@@ -186,22 +187,16 @@ def cluster_speaker_embeddings(
     result = run(raw_matrix, known_count)
     if result.num_speakers == 0:
         return result
-    if use_centering:
+    if use_centering and result.num_speakers > 1:
         centered_matrix, _ = _center_embeddings(raw_matrix)
-        if known_count == -1 and result.num_speakers == 1:
-            # 原始空间只看到一个人时，才让中心化空间尝试恢复被公共方向压住的第二个人。
-            candidate = run(centered_matrix, -1)
-            if candidate.num_speakers > 1:
-                result = replace(candidate, method=f"{candidate.method}+centered")
-        else:
-            # 人数继续由原始空间决定，避免去均值后轮廓分整体抬高导致多拆一人。
-            result = _adopt_centered_partition(
-                result,
-                centered_matrix=centered_matrix,
-                weight_vector=weight_vector,
-                centered_result=run(centered_matrix, result.num_speakers),
-                min_cluster_weight_ratio=min_cluster_weight_ratio,
-            )
+        # 人数继续由原始空间决定，避免去均值后轮廓分整体抬高导致多拆一人。
+        result = _adopt_centered_partition(
+            result,
+            centered_matrix=centered_matrix,
+            weight_vector=weight_vector,
+            centered_result=run(centered_matrix, result.num_speakers),
+            min_cluster_weight_ratio=min_cluster_weight_ratio,
+        )
     labels = np.asarray(result.labels, dtype=np.int64)
     return replace(
         result,
@@ -240,7 +235,10 @@ def _adopt_centered_partition(
     raw_centered_score, _ = _weighted_silhouette(
         _cosine_distance(centered_matrix), raw_labels, weight_vector
     )
-    if centered_result.silhouette <= raw_centered_score + 1e-9:
+    if (
+        centered_result.silhouette
+        < raw_centered_score + MIN_CENTERING_SILHOUETTE_GAIN - 1e-9
+    ):
         return raw_result
     # 人数选择摘要仍来自原始空间；只有单候选时才同步最终划分的轮廓分。
     candidate_scores = raw_result.candidate_scores

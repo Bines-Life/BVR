@@ -1,4 +1,4 @@
-"""声纹公共方向去除与原型中心化排序的回归测试喵。"""
+"""声纹公共方向去除与中心化重划的回归测试喵。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import bvr.speaker_clustering as clustering_module
-from bvr.speaker_clustering import cluster_speaker_embeddings, match_to_prototypes
+from bvr.speaker_clustering import cluster_speaker_embeddings
 from bvr.speaker_clustering.metrics import (
     center_embeddings,
     should_center_embeddings,
@@ -194,8 +194,8 @@ def test_centered_repartition_rejected_when_cluster_is_too_small(monkeypatch) ->
     assert result.method == "raw-count"
 
 
-def test_raw_single_speaker_can_be_recovered_by_centering(monkeypatch) -> None:
-    """原始空间只判出单人时，中心化空间恢复出更多说话人应被采用喵。"""
+def test_raw_single_speaker_is_not_split_by_centering(monkeypatch) -> None:
+    """原始空间只判出单人时，中心化不能把内容或音高变化误拆成第二个说话人喵。"""
     matrix = _shared_direction_matrix()
     split_labels = (0,) * 8 + (1,) * 8
 
@@ -230,36 +230,54 @@ def test_raw_single_speaker_can_be_recovered_by_centering(monkeypatch) -> None:
 
     result = cluster_speaker_embeddings(matrix, max_speakers=3)
 
-    assert result.num_speakers == 2
-    assert result.labels == split_labels
-    assert result.method == "centered-auto+centered"
+    assert result.num_speakers == 1
+    assert result.labels == (0,) * 16
+    assert result.method == "raw-single"
 
 
-def test_prototype_matching_uses_centered_ranking_with_raw_scores() -> None:
-    """存在公共方向时中心化排序应选中真原型，同时保留原空间分数喵。"""
-    common = np.zeros(32)
-    common[0] = 1.0
-    first_axis = np.zeros(32)
-    first_axis[1] = 1.0
-    second_axis = np.zeros(32)
-    second_axis[2] = 1.0
-    query = (common + 0.25 * first_axis).astype(np.float32)
-    query /= np.linalg.norm(query)
-    prototypes = np.stack(
-        [
-            common + 0.40 * first_axis + 0.10 * second_axis,
-            common + 0.20 * first_axis - 0.10 * second_axis,
-            common - 0.20 * first_axis + 0.05 * second_axis,
-        ]
-    ).astype(np.float32)
-    prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True)
-
-    raw = match_to_prototypes(query, list(prototypes), center=False)
-    centered = match_to_prototypes(query, list(prototypes))
-
-    assert raw is not None and centered is not None
-    assert raw.index == 1
-    assert centered.index == 0
-    assert centered.similarity == pytest.approx(
-        float(prototypes[0] @ query), abs=1e-6
+def test_centered_repartition_rejected_when_gain_is_negligible(monkeypatch) -> None:
+    """中心化划分只比原划分好一点点时，不应替换已经稳定的原标签喵。"""
+    matrix = _shared_direction_matrix()
+    raw_labels = (0,) * 8 + (1,) * 8
+    alternative = tuple(index % 2 for index in range(16))
+    centered_matrix, _ = center_embeddings(matrix)
+    raw_centered_score, _ = clustering_module._weighted_silhouette(
+        clustering_module._cosine_distance(centered_matrix),
+        np.asarray(raw_labels, dtype=np.int64),
+        np.ones(len(matrix), dtype=np.float64),
     )
+    small_gain_score = raw_centered_score + 0.01
+
+    def fake_cluster(matrix_arg, weights, *, known_count, **kwargs):
+        if known_count == -1:
+            return SpeakerClusteringResult(
+                labels=raw_labels,
+                centroids=(np.ones(32), np.ones(32)),
+                num_speakers=2,
+                silhouette=0.3,
+                selection_score=0.3,
+                point_silhouettes=(0.3,) * 16,
+                candidate_scores=((2, 0.3),),
+                estimated=True,
+                method="raw-count",
+            )
+        return SpeakerClusteringResult(
+            labels=alternative,
+            centroids=(np.ones(32), np.ones(32)),
+            num_speakers=2,
+            silhouette=small_gain_score,
+            selection_score=small_gain_score,
+            point_silhouettes=(small_gain_score,) * 16,
+            candidate_scores=((2, small_gain_score),),
+            estimated=False,
+            method="centered-partition",
+        )
+
+    monkeypatch.setattr(
+        clustering_module, "_cluster_normalized_embeddings", fake_cluster
+    )
+
+    result = cluster_speaker_embeddings(matrix, max_speakers=3)
+
+    assert result.labels == raw_labels
+    assert result.method == "raw-count"
