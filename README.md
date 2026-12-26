@@ -219,3 +219,9 @@ project = decomposer.decompose("input.wav", "project/")
 - [多轨分解流程与输出格式](docs/DECOMPOSITION.md)
 - [基准评测](docs/EVALUATION.md)
 - [外部模型与校验值](docs/MODELS.md)
+
+## 许可证
+
+BVR 自有代码与文档依据 [Apache License 2.0](LICENSE) 授权，版权与归属声明见 [NOTICE](NOTICE)。该许可允许使用、修改和再分发，但要求保留适用声明，并包含商标限制、担保免责及责任限制条款。
+
+第三方模型、数据集、音频及可选依赖仍遵循各自上游许可，详见 [外部模型与校验值](docs/MODELS.md)。
