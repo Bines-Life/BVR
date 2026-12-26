@@ -125,6 +125,8 @@ class MusicFirstMixin(_DecomposerContext):
             self._progress_update("speech", 0.09, "音乐分离拟合失败，转用常规分轨")
             return None
         vocals_scaled, accompaniment_scaled, reconstruction_error = fitted
+        # 原始 Spleeter stem 已经拟合完，长音频下没必要继续占着两份整轨副本喵。
+        del raw_vocals, raw_accompaniment, fitted
         # 重建误差超标说明两条 stem 解释不了原 mixture，宁可不用喵。
         if reconstruction_error > _MUSIC_FIRST_MAX_RECONSTRUCTION_ERROR:
             self._progress_update("speech", 0.09, "音乐分离误差偏大，转用常规分轨")
@@ -394,8 +396,9 @@ class MusicFirstMixin(_DecomposerContext):
         # 残差 = 原 mixture 减掉全部 speech candidate，再减掉 vocal_music 段喵。
         residual = mixture_scaled.copy()
         for candidate in candidates:
-            residual = residual - candidate.audio
-        residual = np.ascontiguousarray(residual - vocal_music_audio, dtype=np.float32)
+            residual -= candidate.audio
+        residual -= vocal_music_audio
+        residual = np.ascontiguousarray(residual, dtype=np.float32)
         # 把这一轮的结果打包成 state，留给后面的 overlap 重试和 stereo 路线用。
         self._music_first_state = _MusicFirstState(
             vocals_scaled=vocals_scaled,

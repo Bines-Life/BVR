@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from ..audio import normalize_level
-from .audio_ops import _fade_regions
+from .audio_ops import _embed_engine_bounded, _fade_regions
 from .soundtrack_copy_wave import conform_to_song, corroborated
 from .soundtrack_cues import anchored_cues, spoken_cues
 from .soundtrack_gaps import diarized_segments, overlap
@@ -43,7 +43,9 @@ def _estimate(engine, prior, song, wet, core, own, others):
     """用 2/3 路分离器各自估算副本人声，双路一致后再叠加原始 song 校正；失败返回 `None`。"""
     def affinity(z):
         """返回 `z` 与本说话人参考的第二高相似度，以及和他人参考的最高相似度。"""
-        vec = engine._embedder.embed(normalize_level(z), engine.sample_rate)
+        vec = _embed_engine_bounded(
+            engine, normalize_level(z), engine.sample_rate
+        )
         # 必须有两段独立的干净 turn 支持同一个 owner；其他已有说话人不能和这第二票一样像。
         votes = sorted((float(c.vector @ vec) for c in own), reverse=True)
         return votes[1], max((float(c.vector @ vec) for c in others), default=-1.0)

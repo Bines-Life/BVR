@@ -364,7 +364,7 @@ class SpeechRoutingMixin(_DecomposerContext):
                 state.candidates = windowed_candidates
                 state.residual = state.mixture_scaled.copy()
                 for windowed_candidate in state.candidates:
-                    state.residual = state.residual - windowed_candidate.audio
+                    state.residual -= windowed_candidate.audio
                 state.allow_voxlock_residual = False
                 state.using_windowed_separation = True
                 state.frontend_candidates = list(state.candidates)
@@ -387,7 +387,32 @@ class SpeechRoutingMixin(_DecomposerContext):
             self.config.max_speakers,
         ):
             return windowed_candidates, windowed_silhouette
-        variants = [(windowed_candidates, windowed_silhouette)]
+        best_candidates = windowed_candidates
+        best_silhouette = windowed_silhouette
+        best_rank = self._windowed_result_rank(
+            (best_candidates, best_silhouette),
+            self.config.max_speakers,
+        )
+        candidate_counts = [len(best_candidates)]
+
+        def consider(
+            candidates: list[_SpeechCandidate], silhouette: float
+        ) -> None:
+            """只有排名更高才替换，立即释放较差变体的整轨音频喵。"""
+            nonlocal best_candidates, best_silhouette, best_rank
+            rank = self._windowed_result_rank(
+                (candidates, silhouette),
+                self.config.max_speakers,
+            )
+            if rank <= best_rank:
+                candidates.clear()
+                return
+            if best_candidates is not candidates:
+                best_candidates.clear()
+            best_candidates = candidates
+            best_silhouette = silhouette
+            best_rank = rank
+
         # 把重试阶段剩余的进度区间均分给四个变体，进度条才能反映真实耗时。
         progress_start = getattr(self, "_windowed_progress_cursor", 0.42)
         retry_end = min(0.60, max(progress_start, 0.57))
@@ -411,8 +436,9 @@ class SpeechRoutingMixin(_DecomposerContext):
                 ),
             )
             if short_candidates:
-                variants.append((short_candidates, short_silhouette))
-        if self._should_try_dense_overlap_window([len(item[0]) for item in variants]):
+                candidate_counts.append(len(short_candidates))
+                consider(short_candidates, short_silhouette)
+        if self._should_try_dense_overlap_window(candidate_counts):
             dense_candidates, dense_silhouette = self._separate_speakers_in_windows(
                 mixture_scaled,
                 window_seconds=_WINDOWED_DENSE_WINDOW_SECONDS,
@@ -420,8 +446,5 @@ class SpeechRoutingMixin(_DecomposerContext):
                 progress_span=(retry_end, 0.60),
             )
             if dense_candidates:
-                variants.append((dense_candidates, dense_silhouette))
-        return self._select_windowed_result(
-            variants,
-            max_speakers=self.config.max_speakers,
-        )
+                consider(dense_candidates, dense_silhouette)
+        return best_candidates, best_silhouette

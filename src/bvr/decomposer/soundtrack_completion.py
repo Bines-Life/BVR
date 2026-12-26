@@ -7,7 +7,11 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..timeline import merge_intervals
-from .audio_ops import _fade_regions, _frame_activity_intervals
+from .audio_ops import (
+    _embed_engine_bounded,
+    _fade_regions,
+    _frame_activity_intervals,
+)
 from .short_turn_identity import owned_fragments, reciprocal_owner
 from .soundtrack_cues import spoken_cues
 from .soundtrack_gaps import diarized_segments, overlap
@@ -82,7 +86,7 @@ def _gaps(tracks, confirmed, regions, blocked, duration):
 def _rivals(engine, tracks, cues, part, owner, lo, hi):
     """为这段待补音频挑出最多两个最像、但属于其他说话人的竞争参考波形喵。"""
     rate = engine.sample_rate
-    vec = engine._embedder.embed(normalize_level(part), rate)
+    vec = _embed_engine_bounded(engine, normalize_level(part), rate)
     ranked = sorted(
         (c for c in cues if c.owner != owner and (c.hi <= lo or c.lo >= hi)),
         key=lambda c: float(vec @ c.vector),

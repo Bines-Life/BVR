@@ -37,7 +37,7 @@ class _AdaptiveRuntimeMixin(_AdaptiveState):
         boundary_padding_seconds: float = 0.25,
         num_threads: int = 2,
         provider: str = "cpu",
-        batch_size: int = 32,
+        batch_size: int = 1,
     ):
         """校验超参数、加载两个 ONNX 模型并读取模型元数据，任一步失败都直接抛错。"""
         self.segmentation_model = Path(segmentation_model)
@@ -207,10 +207,12 @@ class _AdaptiveRuntimeMixin(_AdaptiveState):
         total = self._chunk_count(len(audio))
         if total == 0:
             return np.zeros((0, 0, self.local_speaker_slots), dtype=np.uint8)
+        # 分段模型的中间激活会随 batch 线性膨胀；默认逐个窗口跑，内存更低且耗时接近。
+        batch_size = max(1, int(getattr(self, "batch_size", 1)))
         output_frames: int | None = None
         raw_labels: np.ndarray | None = None
-        for batch_start in range(0, total, self.batch_size):
-            batch_end = min(total, batch_start + self.batch_size)
+        for batch_start in range(0, total, batch_size):
+            batch_end = min(total, batch_start + batch_size)
             windows = np.zeros(
                 (batch_end - batch_start, 1, self.window_size),
                 dtype=np.float32,

@@ -90,7 +90,7 @@ class SepFormerInitialMixin(_DecomposerContext):
             next_cluster_id += 1
         residual = mixture.copy()
         for candidate in candidates:
-            residual = residual - candidate.audio
+            residual -= candidate.audio
         return residual, candidates, next_cluster_id, set(), 0, False
 
     @staticmethod
@@ -404,7 +404,7 @@ class SepFormerInitialMixin(_DecomposerContext):
                 covered_clusters.add(matched_cluster)
             elif gated_ok is False:
                 crosstalk_fallbacks += 1
-            residual = residual - candidate.audio
+            residual -= candidate.audio
             next_cluster_id = self._store_blind_candidate(
                 candidate,
                 candidates,

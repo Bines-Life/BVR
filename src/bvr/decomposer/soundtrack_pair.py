@@ -6,6 +6,7 @@ import numpy as np
 from scipy.signal import istft, stft
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .soundtrack_cues import Cue
 from .sung_evidence import correlation, scores
 
@@ -87,7 +88,9 @@ def separate_roles(
         or min(agreement[i, k] for i, k in enumerate(witnesses)) < 0.68
     ):
         return None
-    vectors = [engine._embedder.embed(normalize_level(z), rate) for z in pair]
+    vectors = [
+        _embed_engine_bounded(engine, normalize_level(z), rate) for z in pair
+    ]
     opts = []
     for j in range(2):
         k = 1 - j

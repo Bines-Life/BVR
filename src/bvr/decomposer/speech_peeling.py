@@ -43,7 +43,8 @@ class SpeechPeelingMixin(_DecomposerContext):
         # 候选池允许比 max_speakers 多留 2 个位置，搜索次数也封顶在 10 次。
         pool_limit = cfg.max_speakers + 2
         # 搜索用单独的 `search_residual`：被拒的提案仍会扣除，避免反复提同一段，同时保留给下游。
-        search_residual = state.residual
+        # 搜索副本与已接受残差分开，后续原地扣减不再反复分配整段数组喵。
+        search_residual = state.residual.copy()
         attempts = 0
         max_attempts = min(cfg.max_speakers + 2, 10)
         # 盲剥离先提取主导声音：先对到匿名 prototype 并门控掉不一致区域，再从残差中减去。
@@ -69,12 +70,12 @@ class SpeechPeelingMixin(_DecomposerContext):
             if gated_ok is False:
                 state.crosstalk_fallbacks += 1
             # 只减掉被接受的候选语音；直接减原始提案会把门控成别人串扰的区域也抹掉，下一轮就挖不到了。
-            search_residual = search_residual - candidate.audio
+            search_residual -= candidate.audio
             if not self._residual_identity_supported(state, candidate):
                 continue
             if gated_ok is True and matched_cluster is not None:
                 state.covered_clusters.add(matched_cluster)
-            state.residual = state.residual - candidate.audio
+            state.residual -= candidate.audio
             state.next_cluster_id = self._store_blind_candidate(
                 candidate,
                 state.candidates,
@@ -141,12 +142,12 @@ class SpeechPeelingMixin(_DecomposerContext):
             )
             if gated_ok is False:
                 state.crosstalk_fallbacks += 1
-            search_residual = search_residual - candidate.audio
+            search_residual -= candidate.audio
             if not self._residual_identity_supported(state, candidate):
                 continue
             if gated_ok is True and matched_cluster is not None:
                 state.covered_clusters.add(matched_cluster)
-            state.residual = state.residual - candidate.audio
+            state.residual -= candidate.audio
             state.next_cluster_id = self._store_blind_candidate(
                 candidate,
                 state.candidates,
@@ -233,7 +234,7 @@ class SpeechPeelingMixin(_DecomposerContext):
                 candidate.embedding, state.frontend_candidates
             ):
                 continue
-            state.residual = state.residual - candidate.audio
+            state.residual -= candidate.audio
             state.covered_clusters.add(speaker)
             # 与已有候选重复就合并，不重复占位。
             duplicate = self._duplicate_index(candidate, state.candidates)

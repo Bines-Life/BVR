@@ -24,6 +24,7 @@ from ..timeline import (
     merge_intervals,
 )
 from .audio_ops import (
+    _embed_bounded,
     _fade_regions,
 )
 from .context import _DecomposerContext
@@ -157,7 +158,12 @@ class GatingMixin(_DecomposerContext):
             peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
         )
         try:
-            embedding = self._embedder.embed(combined, self.sample_rate)
+            embedding = _embed_bounded(
+                self._embedder,
+                combined,
+                self._engine_config,
+                self.sample_rate,
+            )
         except (BvrError, ValueError):
             return None
         # 置信度按各段时长加权平均，长片段话语权更大
@@ -245,7 +251,12 @@ class GatingMixin(_DecomposerContext):
         if speech_probability < self.config.semantic_speech_threshold:
             return None
         try:
-            embedding = self._embedder.embed(normalized, self.sample_rate)
+            embedding = _embed_bounded(
+                self._embedder,
+                normalized,
+                self._engine_config,
+                self.sample_rate,
+            )
         except (BvrError, ValueError):
             return None
         duration = len(array) / self.sample_rate

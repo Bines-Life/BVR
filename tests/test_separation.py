@@ -13,6 +13,7 @@ from bvr.decomposer import DecompositionConfig
 from bvr.separation import (
     DiarizationResult,
     DiarizationSegment,
+    SepFormerSeparator,
     SpleeterSeparator,
     pad_diarization_segments,
 )
@@ -353,3 +354,139 @@ def test_spleeter_separator_preserves_a_real_onset_at_sample_zero() -> None:
     # 没有脉冲时输出应与输入逐点相同，包括第 0 个采样。
     np.testing.assert_array_equal(vocals, samples)
     np.testing.assert_array_equal(accompaniment, -0.5 * samples)
+
+
+def test_spleeter_separator_chunks_long_audio_with_short_overlap() -> None:
+    """超过单块上限的长音频要分块处理，尾块收短并靠交叉淡化无缝拼回原长度。"""
+    sample_rate = 1000
+    samples = np.linspace(0.05, 0.25, 65 * sample_rate, dtype=np.float32)
+    calls: list[int] = []
+
+    class FakeSpleeter:
+        """替身 Spleeter：记录每块长度，并把输入原样作为两路 stem 返回。"""
+
+        def process(self, samples, sample_rate):
+            """校验双声道输入，返回按固定比例缩放的两条 stem。"""
+            assert samples.shape[0] == 2
+            assert sample_rate == 1000
+            calls.append(samples.shape[1])
+            mono = samples[0]
+            stems = (
+                SimpleNamespace(data=np.stack([mono, mono])),
+                SimpleNamespace(data=np.stack([-0.5 * mono, -0.5 * mono])),
+            )
+            return SimpleNamespace(stems=stems, sample_rate=sample_rate)
+
+    separator = object.__new__(SpleeterSeparator)
+    separator._separator = FakeSpleeter()
+
+    vocals, accompaniment = separator.separate(samples, sample_rate=sample_rate)
+
+    # 60 秒整块加一个 7 秒尾块，相邻两块共享 2 秒交叉淡化区。
+    assert calls == [60_000, 7_000]
+    assert vocals.shape == accompaniment.shape == samples.shape
+    assert vocals.dtype == accompaniment.dtype == np.float32
+    np.testing.assert_allclose(vocals, samples, rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(
+        accompaniment, -0.5 * samples, rtol=1e-6, atol=1e-7
+    )
+
+
+def test_spleeter_single_sample_crossfade_keeps_full_weight() -> None:
+    """交叉淡化区只剩一个采样点时不能把两端权重都乘成零喵。"""
+    np.testing.assert_array_equal(
+        SpleeterSeparator._crossfade_ramp(1, rising=True),
+        np.ones(1, dtype=np.float32),
+    )
+
+
+def test_spleeter_keeps_sixty_second_audio_in_a_single_call() -> None:
+    """不超过 60 秒的音频保持单次推理，避免分块边界改变原有分轨结果喵。"""
+    sample_rate = 1000
+    samples = np.linspace(0.05, 0.25, 60 * sample_rate, dtype=np.float32)
+    calls: list[int] = []
+
+    class FakeSpleeter:
+        """替身 Spleeter：记录单次输入长度并原样返回两条 stem。"""
+
+        def process(self, samples, sample_rate):
+            """返回与输入同长的两条 stem。"""
+            calls.append(samples.shape[1])
+            mono = samples[0]
+            stems = (
+                SimpleNamespace(data=np.stack([mono, mono])),
+                SimpleNamespace(data=np.stack([mono, mono])),
+            )
+            return SimpleNamespace(stems=stems, sample_rate=sample_rate)
+
+    separator = object.__new__(SpleeterSeparator)
+    separator._separator = FakeSpleeter()
+
+    vocals, accompaniment = separator.separate(samples, sample_rate=sample_rate)
+
+    assert calls == [60_000]
+    np.testing.assert_array_equal(vocals, samples)
+    np.testing.assert_array_equal(accompaniment, samples)
+
+
+def test_sepformer_chunks_long_audio_and_crossfades_each_source() -> None:
+    """超长输入会被限制在 8 秒块内，三路输出按权重拼回原始长度喵。"""
+    sample_rate = SepFormerSeparator.sample_rate
+    calls: list[int] = []
+    separator = object.__new__(SepFormerSeparator)
+
+    def fake_direct(audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """记录每次送入模型的长度，并返回三个不同常量作为三路输出。"""
+        calls.append(len(audio))
+        return tuple(
+            np.full(len(audio), float(index + 1), dtype=np.float32)
+            for index in range(separator.num_sources)
+        )
+
+    separator._separate_direct = fake_direct  # type: ignore[method-assign]
+    samples = np.zeros(13 * sample_rate, dtype=np.float32)
+
+    outputs = separator.separate(samples)
+
+    assert calls == [8 * sample_rate, 7 * sample_rate]
+    assert all(output.shape == samples.shape for output in outputs)
+    assert all(output.dtype == np.float32 for output in outputs)
+    for index, output in enumerate(outputs, 1):
+        np.testing.assert_allclose(output, index, rtol=1e-6, atol=1e-6)
+
+
+def test_sepformer_keeps_ten_second_audio_on_direct_path() -> None:
+    """不超过 10 秒的输入仍走单次模型推理，保持现有短音频行为喵。"""
+    sample_rate = SepFormerSeparator.sample_rate
+    calls: list[int] = []
+    separator = object.__new__(SepFormerSeparator)
+
+    def fake_direct(audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """记录单次输入长度并返回三路空信号。"""
+        calls.append(len(audio))
+        return tuple(np.zeros_like(audio) for _ in range(separator.num_sources))
+
+    separator._separate_direct = fake_direct  # type: ignore[method-assign]
+    separator.separate(np.zeros(10 * sample_rate, dtype=np.float32))
+
+    assert calls == [10 * sample_rate]
+
+
+def test_sepformer_separate_bounded_chunks_nine_second_audio() -> None:
+    """调用方可以要求更小的单次上限，九秒输入会被切成两块八秒以内的片段喵。"""
+    sample_rate = SepFormerSeparator.sample_rate
+    calls: list[int] = []
+    separator = object.__new__(SepFormerSeparator)
+
+    def fake_direct(audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """记录每块长度并返回三路常量信号。"""
+        calls.append(len(audio))
+        return tuple(np.ones_like(audio) for _ in range(separator.num_sources))
+
+    separator._separate_direct = fake_direct  # type: ignore[method-assign]
+    outputs = separator.separate_bounded(
+        np.zeros(9 * sample_rate, dtype=np.float32), max_seconds=8.0
+    )
+
+    assert calls == [8 * sample_rate, 3 * sample_rate]
+    assert all(len(output) == 9 * sample_rate for output in outputs)

@@ -50,7 +50,12 @@ def verified_music_pair(
     if np.linalg.norm(bed) < 0.03 * np.linalg.norm(mix):
         return None
     try:
-        raw = sep.separate(mix)
+        bounded = getattr(sep, "separate_bounded", None)
+        raw = (
+            bounded(mix, max_seconds=8.0)
+            if callable(bounded)
+            else sep.separate(mix)
+        )
         # 必须正好三路输出，而且每一路长度都和 mix 对齐。
         if len(raw) != 3 or any(len(s) != len(mix) for s in raw):
             return None

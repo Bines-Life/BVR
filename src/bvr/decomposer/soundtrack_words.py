@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..audio import normalize_level
-from .audio_ops import _fade_regions
+from .audio_ops import _embed_engine_bounded, _fade_regions
 from .soundtrack_cues import anchored_cues, spoken_cues
 from .soundtrack_gaps import diarized_segments, overlap
 from .soundtrack_interjection import _bursts
@@ -81,7 +81,7 @@ def _word(engine, start, end, lo, hi, window, mixture, lane, rival, tracks, know
     if result is None:
         return None
     token, wave = result
-    vec = lambda z: engine._embedder.embed(normalize_level(z), r)
+    vec = lambda z: _embed_engine_bounded(engine, normalize_level(z), r)
     identity, other = vec(token), vec(rival[s - lo : h - lo])
     # 用窗口里词前后较长的一侧（最多 2 秒）当歌手参考。
     before = window[: max(0, s - lo - round(0.1 * r))]

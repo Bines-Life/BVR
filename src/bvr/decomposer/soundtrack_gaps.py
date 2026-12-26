@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..audio import normalize_level
-from .audio_ops import _fade_regions
+from .audio_ops import _embed_engine_bounded, _fade_regions
 from .context import _DecomposerContext
 from .sung_evidence import scores
 from .types import _MusicFirstState, _SpeechCandidate
@@ -80,7 +80,9 @@ def recover_background_turns(
             ):
                 continue
             z = t.audio[round(a * r) : round(b * r)]
-            anchors.append((i, a, b, engine._embedder.embed(normalize_level(z), r)))
+            anchors.append(
+                (i, a, b, _embed_engine_bounded(engine, normalize_level(z), r))
+            )
     for s, e in holes:
         # 按每个说话人在空洞内的覆盖时长投票，选票数最高的那个。
         votes = {
@@ -102,7 +104,7 @@ def recover_background_turns(
             continue
         sl = slice(round(s * r), round(e * r))
         z = state.vocals_scaled[sl]
-        vec = engine._embedder.embed(normalize_level(z), r)
+        vec = _embed_engine_bounded(engine, normalize_level(z), r)
         owner_time = np.zeros(len(tracks))
         by_voice = np.full(len(tracks), -1.0)
         for i, a, b, other in anchors:

@@ -214,7 +214,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
         """从缩放后的 mix 里减掉所有候选音频，刷新连续存放的 float32 残差。"""
         residual = state.mixture_scaled.copy()
         for candidate in state.candidates:
-            residual = residual - candidate.audio
+            residual -= candidate.audio
         state.residual = np.ascontiguousarray(residual, dtype=np.float32)
 
     def _extract_diarization_without_extractor(self, state: _ConventionalState) -> None:

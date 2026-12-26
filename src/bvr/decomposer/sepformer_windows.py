@@ -50,6 +50,8 @@ from .types import (
     _WindowedSpeakerStem,
 )
 
+_STITCH_CHUNK_SAMPLES = 262_144
+
 
 def _interval_mask(
     sample_count: int,
@@ -322,9 +324,12 @@ class SepFormerWindowMixin(_DecomposerContext):
         if not kept_labels:
             return [], float(clustered.silhouette)
 
-        mixture64 = remove_dc(mixture).astype(np.float64)
+        mixture_mean = float(np.mean(mixture, dtype=np.float64))
         candidates: list[_SpeechCandidate] = []
         low_energy_clusters_dropped = 0
+        # 各簇复用同一对拼接缓冲区，避免上一簇的整段 float64 数组还占着内存喵。
+        stitched = np.zeros(total_samples, dtype=np.float64)
+        weight_sum = np.zeros(total_samples, dtype=np.float64)
         for label in kept_labels:
             indices = cluster_rows[label]
             group = sorted(
@@ -334,19 +339,18 @@ class SepFormerWindowMixin(_DecomposerContext):
             # 按窗口起点排序后做加权拼接：Tukey 窗在边缘渐隐，权重还带分数幂，
             # 让证据强的窗口占更大比重。
             max_score = max(max(row.score, 1e-4) for row in group)
-            stitched = np.zeros(total_samples, dtype=np.float64)
-            weight_sum = np.zeros(total_samples, dtype=np.float64)
+            stitched.fill(0.0)
+            weight_sum.fill(0.0)
             for row in group:
-                audio = row.audio.astype(np.float64).copy()
+                audio = row.audio.astype(np.float64)
                 span = slice(row.start_sample, row.end_sample)
                 existing_weight = weight_sum[span]
                 mask = existing_weight > 0.0
                 # 与已有轨道重叠超过半秒时检查极性，反相就先翻回来再叠加喵。
                 if int(np.count_nonzero(mask)) > round(0.5 * sample_rate):
-                    existing_track = np.zeros_like(audio)
-                    existing_track[mask] = stitched[span][mask] / existing_weight[mask]
+                    existing = stitched[span][mask] / existing_weight[mask]
                     left = remove_dc(audio[mask])
-                    right = remove_dc(existing_track[mask])
+                    right = remove_dc(existing)
                     if float(np.dot(left, right)) < 0.0:
                         audio = -audio
                 relative = max(row.score, 1e-4) / max_score
@@ -354,17 +358,22 @@ class SepFormerWindowMixin(_DecomposerContext):
                 weight = taper * (relative**_WINDOWED_WEIGHT_POWER)
                 stitched[span] += audio * weight
                 weight_sum[span] += weight
-            track = np.divide(
-                stitched,
-                weight_sum,
-                out=np.zeros_like(stitched),
-                where=weight_sum > 1e-9,
-            )
+            valid_weight = weight_sum > 1e-9
+            np.divide(stitched, weight_sum, out=stitched, where=valid_weight)
+            del valid_weight
+            track = stitched
             energy = float(np.dot(track, track))
             if energy <= 1e-12:
                 continue
             # 用最小二乘系数把拼接轨道缩放到混合信号的幅度，系数近似为零说明这条轨没东西。
-            coefficient = float(np.dot(track, mixture64) / energy)
+            centered_dot = 0.0
+            for start in range(0, total_samples, _STITCH_CHUNK_SAMPLES):
+                end = min(total_samples, start + _STITCH_CHUNK_SAMPLES)
+                mixture_chunk = (
+                    np.asarray(mixture[start:end], dtype=np.float64) - mixture_mean
+                )
+                centered_dot += float(np.dot(track[start:end], mixture_chunk))
+            coefficient = centered_dot / energy
             if abs(coefficient) <= 1e-8:
                 continue
             scaled = (track * coefficient).astype(np.float32)
@@ -519,29 +528,35 @@ class SepFormerWindowMixin(_DecomposerContext):
         """从多组 `(候选列表, silhouette)` 里挑出得分最高的一组返回，输入为空时返回空结果喵。"""
         if not results:
             return [], 0.0
+        return max(
+            results,
+            key=lambda item: SepFormerWindowMixin._windowed_result_rank(
+                item, max_speakers
+            ),
+        )
+
+    @staticmethod
+    def _windowed_result_rank(
+        item: tuple[list[_SpeechCandidate], float],
+        max_speakers: int,
+    ) -> tuple[float, float, int]:
+        """返回多尺度滑窗结果的排序键，供全量选择与增量重试共用喵。"""
         denominator = max(1, max_speakers)
-
-        def rank(
-            item: tuple[list[_SpeechCandidate], float],
-        ) -> tuple[float, float, int]:
-            """打分键：silhouette 加上按说话人上限缩放的召回奖励，并列时再比数量和原始 silhouette。"""
-            count = len(item[0])
-            silhouette = item[1]
-            recall_evidence = min(
-                1.0,
-                max(
-                    0.0,
-                    silhouette / _WINDOWED_MIN_REPLACEMENT_SILHOUETTE,
-                ),
-            )
-            return (
-                silhouette
-                + _WINDOWED_RECALL_WEIGHT * count / denominator * recall_evidence,
-                silhouette,
-                count,
-            )
-
-        return max(results, key=rank)
+        count = len(item[0])
+        silhouette = item[1]
+        recall_evidence = min(
+            1.0,
+            max(
+                0.0,
+                silhouette / _WINDOWED_MIN_REPLACEMENT_SILHOUETTE,
+            ),
+        )
+        return (
+            silhouette
+            + _WINDOWED_RECALL_WEIGHT * count / denominator * recall_evidence,
+            silhouette,
+            count,
+        )
 
     @staticmethod
     def _should_retry_short_windows(

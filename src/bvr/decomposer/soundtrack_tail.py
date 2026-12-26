@@ -4,6 +4,7 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..errors import BvrError
+from .audio_ops import _embed_engine_bounded
 from .boundary_identity import matches_boundary
 from .soundtrack_cues import spoken_cues
 from .sung_evidence import correlation, scores
@@ -74,7 +75,7 @@ def _sung_tails(engine, state, tracks, song):
             continue
         # 最长的干净 turn 是稳定反例：其他已确立说话人不能已经和这个孤儿匹配上。
         c = max(clean, key=lambda c: c.hi - c.lo)
-        v = engine._embedder.embed(normalize_level(part), r)
+        v = _embed_engine_bounded(engine, normalize_level(part), r)
         if any(
             v @ q.vector >= engine.config.music_first_speaker_similarity for q in clean
         ):
