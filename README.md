@@ -20,7 +20,7 @@ project/
     └── environment.wav        # 环境/机械/警报等区域切片
 ```
 
-所有派生轨都从 `t=0` 开始，并与母带保持相同采样率和总帧数。`timeline.json` 允许片段重叠：两个人同时说话时，两条语音轨在同一时间段都有内容。残差关系固定为 `master ≈ Σ speech.* + music.vocals + background`；`music.wav` 是伴奏平行视图，不参与这条重建和。
+所有派生轨都从 `t=0` 开始，并与母带保持相同采样率和总帧数。`timeline.json` 允许片段重叠：两个人同时说话时，两条语音轨在同一时间段都有内容。如需分别静音对白、歌声、伴奏和剩余背景，请运行 `bvr decompose input.wav --single remix --out project/`（需要 PyTorch 与 BandIt v2 模型，见[独立混音轨](docs/DECOMPOSITION.md#独立混音轨remix)）。默认 `all` 保持兼容，残差关系为 `master ≈ Σ speech.* + music.vocals + background`；`music.wav` 是伴奏平行视图，不参与这条重建和。
 
 ## 安装
 

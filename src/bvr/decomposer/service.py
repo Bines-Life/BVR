@@ -9,6 +9,10 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..separation.cinematic import CinematicSeparator
 
 import numpy as np
 import soundfile as sf
@@ -63,6 +67,7 @@ from .crowded_vocal_bus import recover_crowded_bus
 from .echo_recovery import recover_echo
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
+from .mix_stems import remix_tracks
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
@@ -169,12 +174,13 @@ class Decomposer(
             and find_spec("speechbrain") is not None
         )
         components = speaker_model_components(cfg.voiceprint_model)
-        if cfg.cinematic_vocals and find_spec("torch") is None:
-            raise ModelError("影视歌声复核需要 PyTorch，请安装 bvr[sepformer]")
-        self._cinematic = None
+        needs_film_model = cfg.cinematic_vocals or cfg.single == "remix"
+        if needs_film_model and find_spec("torch") is None:
+            raise ModelError("影视音乐分离需要 PyTorch，请安装 bvr[sepformer]")
+        self._cinematic: CinematicSeparator | None = None
         self.models: ModelPaths = ensure_models(
             self._models_dir,
-            include_cinematic=cfg.cinematic_vocals,
+            include_cinematic=needs_film_model,
             include_denoiser=False,
             include_semantic=cfg.enable_event_tracks,
             include_diarization=cfg.enable_diarization,
@@ -323,6 +329,13 @@ class Decomposer(
             else:
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
         self._progress_update("prepare", 0.9, "模型已就绪")
+
+    def _remix_music_head(self, samples: np.ndarray) -> np.ndarray:
+        if self._cinematic is None:
+            from ..separation.cinematic import CinematicSeparator
+
+            self._cinematic = CinematicSeparator(self.models.cinematic)
+        return self._cinematic.separate(samples)[1]
 
     def _open_identity_gallery(self, path: Path) -> None:
         """打开声纹库，并让 identity embedder 与库里记录的模型配方保持一致。
@@ -532,12 +545,20 @@ class Decomposer(
             if checked
             else None,
         )
-        self._progress_finish("background", "背景分析已完成")
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
-        rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
+        remix = self.config.single == "remix"
+        if remix:
+            self._progress_update("background", 0.99, "正在从伴奏中分离剩余环境声")
+            rendered_tracks, mix_warnings = remix_tracks(
+                rendered_tracks, mixture, self.sample_rate, self._remix_music_head
+            )
+            warnings.extend(mix_warnings)
+        else:
+            rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
+        self._progress_finish("background", "背景分析已完成")
 
-        # master.wav 原样写出解码结果；所有派生轨都按 master 采样率重采样并夹到 [-1, 1] 喵。
+        # Legacy stems are PCM24. Independent stems keep float headroom for summation.
         self._progress_start("write", "正在写出工程文件")
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
@@ -564,14 +585,28 @@ class Decomposer(
         )
         tracks: list[Track] = [master_track]
         track_total = max(1, len(rendered_tracks))
+        # Complete the remainder on the original-rate mono grid, *after* resampling the
+        # foreground: this preserves DC and high-band energy without reintroducing music twice.
+        master_remainder = (
+            master.samples.mean(axis=1, dtype=np.float64) if remix else None
+        )
         for track_index, item in enumerate(rendered_tracks, 1):
-            output_audio = _resample_to_master(item.audio, self.sample_rate, master)
-            output_audio = np.clip(output_audio, -1.0, 1.0).astype(
-                np.float32, copy=False
-            )
+            if master_remainder is not None and item.kind == TrackKind.BACKGROUND:
+                output_audio = master_remainder.astype(np.float32)
+            else:
+                output_audio = _resample_to_master(item.audio, self.sample_rate, master)
+                if master_remainder is not None:
+                    master_remainder -= output_audio
+                else:
+                    output_audio = np.clip(output_audio, -1.0, 1.0).astype(
+                        np.float32, copy=False
+                    )
             relative = f"tracks/{item.track_id}.wav"
             sf.write(
-                output / relative, output_audio, master.sample_rate, subtype="PCM_24"
+                output / relative,
+                output_audio,
+                master.sample_rate,
+                subtype="FLOAT" if remix else "PCM_24",
             )
             tracks.append(
                 Track(

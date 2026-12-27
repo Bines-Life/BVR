@@ -57,7 +57,13 @@ class Monitor:
             muted = {
                 i
                 for i, lane in enumerate(lanes)
-                if has_residual and lane.kind in parallel
+                if lane.kind != TrackKind.MASTER
+                and (
+                    lane.in_remix is False
+                    or (
+                        lane.in_remix is None and has_residual and lane.kind in parallel
+                    )
+                )
             }
             # 分解完成重载时，输入轨原来的静音选择要保留
             if keep_input and 0 in self.muted:

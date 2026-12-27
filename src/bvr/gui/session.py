@@ -22,6 +22,7 @@ class Lane:
     samples: np.ndarray  # 形状 (frames, channels)，已重采样到监听采样率
     spectrum: np.ndarray  # 纵轴高频在上，横轴时间从左到右的频谱总览
     utterances: tuple[Utterance, ...] = ()  # 这条轨上的字幕，按开始时间排序
+    in_remix: bool | None = None  # None = v1 旧工程：按轨道种类推断
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,7 @@ def load_session(path: Path, monitor_rate: int) -> Session:
     files: list[tuple[str, TrackKind, Path, object]] = [
         ("输入音频", TrackKind.MASTER, path, None)
     ]
+    membership: dict[Path, bool] = {}
     if path.suffix.lower() == ".json":
         project = path.parent.resolve()
         manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -187,6 +189,14 @@ def load_session(path: Path, monitor_rate: int) -> Session:
         ):
             raise ValueError("请选择 BVR 的 timeline.json")
         name = str(manifest.get("source_name") or project.name)
+        metadata = manifest.get("metadata")
+        remix_ids = (
+            metadata.get("remix_track_ids") if isinstance(metadata, dict) else None
+        )
+        if remix_ids is not None and not (
+            isinstance(remix_ids, list) and all(isinstance(x, str) for x in remix_ids)
+        ):
+            raise ValueError("工程的 remix_track_ids 必须是轨道 ID 列表")
         sidecar = _sidecar_utterances(path)
         files = []
         for track in manifest["tracks"]:
@@ -207,6 +217,8 @@ def load_session(path: Path, monitor_rate: int) -> Session:
                 raw_utterances = (
                     sidecar.get(track_id) if isinstance(track_id, str) else None
                 )
+            if remix_ids is not None:
+                membership[file] = track.get("track_id") in remix_ids
             files.append((label, kind, file, raw_utterances))
         if sum(kind == TrackKind.MASTER for _, kind, _, _ in files) != 1:
             raise ValueError("工程需要一条输入母带")
@@ -216,7 +228,7 @@ def load_session(path: Path, monitor_rate: int) -> Session:
     lanes: list[Lane] = []
     native_rate = channels = frames = 0
     for label, kind, file, raw_utterances in files:
-        audio = load_master_audio(file)
+        audio = load_master_audio(file, clip=not membership.get(file, False))
         if not audio.frame_count:
             raise ValueError(f"空音轨：{file.name}")
         if not lanes:
@@ -241,6 +253,7 @@ def load_session(path: Path, monitor_rate: int) -> Session:
                 samples,
                 spectrogram(samples, monitor_rate),
                 _utterances(raw_utterances),
+                membership.get(file),
             )
         )
     return Session(name, path, native_rate, channels, tuple(lanes), project)

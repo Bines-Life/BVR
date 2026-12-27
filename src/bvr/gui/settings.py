@@ -39,7 +39,12 @@ SINGLE_OPTIONS = (
     (
         "all",
         "全部（all）",
-        "输出 speech、music.vocals、music、background 以及动物/环境事件轨的完整工程。",
+        "传统多视图工程：背景包含伴奏，伴奏与事件轨默认不参与混音。",
+    ),
+    (
+        "remix",
+        "独立混音轨（remix）",
+        "对白、歌声、伴奏和其余背景可分别静音；不导出重复事件切片。需影视音乐模型与 PyTorch。",
     ),
 )
 

@@ -38,6 +38,16 @@ class ProjectMetadataMixin(_DecomposerContext):
             "analysis_sample_rate": self.sample_rate,
             "max_speakers": cfg.max_speakers,
             "single": cfg.single,
+            **(
+                {
+                    "remix_track_ids": [
+                        t.track_id for t in tracks if t.kind != TrackKind.MASTER
+                    ],
+                    "remix_target": "mono_master_channel_mean",
+                }
+                if cfg.single == "remix"
+                else {}
+            ),
             "speaker_count_estimated": cfg.num_speakers == -1,
             "speakers_extracted": len(candidates),
             "soundtrack_residual_copies": list(music_first.soundtrack_residual_copies)

@@ -283,7 +283,7 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
     )
 
 
-def load_master_audio(source: AudioInput) -> MasterAudio:
+def load_master_audio(source: AudioInput, *, clip: bool = True) -> MasterAudio:
     """尽量不做混单声道和重采样，直接解码出源音频。
 
     用于时间轴导出这类要按原样保留声道布局的场景。与 :func:`load_audio` 不
@@ -330,7 +330,9 @@ def load_master_audio(source: AudioInput) -> MasterAudio:
                 posinf=1.0,
                 neginf=-1.0,
             )
-        np.clip(chunk, -1.0, 1.0, out=chunk)
+        # Independent FLOAT stems can exceed full scale individually and cancel in the remix.
+        if clip:
+            np.clip(chunk, -1.0, 1.0, out=chunk)
     return MasterAudio(samples=cleaned, sample_rate=sample_rate)
 
 

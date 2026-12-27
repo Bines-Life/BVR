@@ -52,7 +52,17 @@ PROJECT_DIR/
 - `region_slice`：背景残差上的时间段切片；动物、环境、警报等尚无通用盲源分离。
 - `original_master`：未改写的解码母带。
 
-所有轨道都可以在时间线上重叠。重建和固定为 `master ≈ Σ speech.* + music.vocals + background`；`music.wav` 不参与该和。
+默认 `--single all` 仍遵循原有约定：`master ≈ Σ speech.* + music.vocals + background`；`music.wav` 是平行视图，不参与该和。时间上重叠和重复混入不是一回事。
+
+### 独立混音轨（remix）
+
+`bvr decompose INPUT --single remix --out PROJECT_DIR` 导出可直接相加的对白（可有多位说话人）、歌声、器乐和剩余背景。需要 `bvr[sepformer]` 的 PyTorch 和 BandIt v2 影视模型；离线部署可先执行 `bvr models download --cinematic-vocals`（此外需要常规分轨模型）。GUI 的“处理配置”中可选择“独立混音轨”。默认 `all` 和旧工程的播放方式不变。
+
+算法保留原有的对白和歌声候选，对已有伴奏再过一次影视模型的音乐头，降低其中的非音乐成分，再在已扣除对白/歌声的信号上进行有界时频投影。分块带上下文并交叉淡化；不会把简单的时间切片导出为独立音乐轨。证据不足可以不出歌声/伴奏，不补造声源。`background` 是扣除实际输出后的剩余，而非保证干净的环境声；漏分的人声、音乐和分析带宽以外的内容仍可能留在里面。
+
+新工程在 `metadata.remix_track_ids` 中显式列出参与混音的轨道（不含母带），同一段音频只在总和里计入一次。混音目标是 **母带各声道的算术平均、使用原采样率**，不是原立体声声像；派生轨为 FLOAT WAV，允许瞬时超过 0 dBFS 以避免逐轨削波破坏相加关系。`background` 在母带采样率计算，保留未分配频段与直流。验收时既要检查总和，也要用独立参考验证静音某一轨后目标声是否真的被去除。
+
+复跑对照：`python benchmarks/independent_stems.py SOURCES MODELS NEW_OUTPUT` 在同一版本、同一组权重上分别运行 `all` 和 `remix`，保存每个真实导出的 WAV 与 `scores.json`。`SOURCES` 是 `mandarin_soundtracks.py --extra-pairs` 准备的素材目录。加 `--field-recordings /path/to/ESC-50/audio` 可改跑三段实录环境声控制；脚本固定文件及哈希，不自动下载录音。分数包含逐源 SI-SDR、跨轨投影系数和重建误差；缺轨记录为 null，不是零误差。
 
 ## 关键选项
 

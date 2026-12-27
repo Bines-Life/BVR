@@ -194,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--single",
         choices=SINGLE_MODES,
         default="all",
-        help="输出分轨模式：speech 仅说话人轨与背景残差；vocal 仅歌声轨；all 输出完整工程",
+        help="speech 仅对白及残差；vocal 仅歌声；all 为传统多视图工程；remix 导出可相加的对白、歌声、伴奏及剩余背景（需 BandIt 模型）",
     )
     _add_context_options(decompose)
     decompose.add_argument(

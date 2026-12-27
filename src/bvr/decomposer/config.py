@@ -9,7 +9,7 @@ from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
 
 # `single` 输出模式：speech 只留说话人轨和背景残差，vocal 只留歌声轨，all 输出完整工程。
-SINGLE_MODES = ("speech", "vocal", "all")
+SINGLE_MODES = ("speech", "vocal", "all", "remix")
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,10 @@ class DecompositionConfig:
         if self.single not in SINGLE_MODES:
             raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
         # 只要说话人轨时不需要音乐分离和事件分类，顺手关掉还能省下模型加载与推理。
+        if self.single == "remix" and not (
+            self.enable_music_separation and self.enable_event_tracks
+        ):
+            raise ValueError("remix 依赖音乐分离和事件检测，不能同时关闭音乐或事件")
         if self.single == "speech":
             object.__setattr__(self, "enable_music_separation", False)
             object.__setattr__(self, "enable_event_tracks", False)
