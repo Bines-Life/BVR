@@ -32,6 +32,7 @@ from ..timeline import (
     merge_intervals,
 )
 from ..types import RecognitionStatus
+from .audio_ops import _BOUNDED_EMBED_MAX_SECONDS
 from .context import _DecomposerContext
 from .types import (
     _SpeechCandidate,
@@ -69,10 +70,13 @@ class PrototypeMixin(_DecomposerContext):
         )
         # 先算区间覆盖了多少样本，得到语音占比，再决定走全上下文还是逐窗口
         speech_ratio = covered_samples / len(audio) if len(audio) else 0.0
+        full_context_limit = min(
+            self._engine_config.full_context_max_seconds,
+            _BOUNDED_EMBED_MAX_SECONDS,
+        )
         if (
             self._engine_config.use_full_context_embedding
-            and len(audio)
-            <= round(self._engine_config.full_context_max_seconds * self.sample_rate)
+            and len(audio) <= round(full_context_limit * self.sample_rate)
             and speech_ratio >= self._engine_config.min_full_context_speech_ratio
         ):
             return self._embedder.embed(normalized, self.sample_rate)
@@ -346,8 +350,12 @@ class PrototypeMixin(_DecomposerContext):
                 else None
             )
         # 够短就用全上下文一次 embed，长音频则逐窗口加权聚合
+        full_context_limit = min(
+            cfg.full_context_max_seconds,
+            _BOUNDED_EMBED_MAX_SECONDS,
+        )
         if cfg.use_full_context_embedding and count <= round(
-            cfg.full_context_max_seconds * self.sample_rate
+            full_context_limit * self.sample_rate
         ):
             speech = normalize_level(
                 np.concatenate(pieces),

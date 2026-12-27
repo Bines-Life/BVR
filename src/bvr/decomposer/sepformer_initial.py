@@ -13,6 +13,7 @@ from ..audio import (
 from ..embedding import (
     l2_normalize,
 )
+from .constants import _SEPARATOR_FULL_PASS_MAX_SECONDS
 from .context import _DecomposerContext
 from .types import (
     _SpeechCandidate,
@@ -37,7 +38,9 @@ class SepFormerInitialMixin(_DecomposerContext):
         int,
         bool,
     ]:
-        """初始分离的总入口：按 `continuous_sepformer_stems` 配置走连续前端或 gated 前端喵。"""
+        """初始分离的总入口：长音频直接走滑窗，短音频按配置走连续前端或 gated 前端喵。"""
+        if len(mixture) > round(_SEPARATOR_FULL_PASS_MAX_SECONDS * self.sample_rate):
+            return self._separate_initial_speakers_windowed(mixture, next_cluster_id)
         if self.config.continuous_sepformer_stems:
             return self._separate_initial_speakers_continuous(
                 mixture,
@@ -53,6 +56,42 @@ class SepFormerInitialMixin(_DecomposerContext):
             estimated_target,
             next_cluster_id,
         )
+
+    def _separate_initial_speakers_windowed(
+        self,
+        mixture: np.ndarray,
+        next_cluster_id: int,
+    ) -> tuple[
+        np.ndarray,
+        list[_SpeechCandidate],
+        int,
+        set[int],
+        int,
+        bool,
+    ]:
+        """对长音频直接做滑窗分离，避免把整段音频塞进 SepFormer 撑爆内存喵。"""
+        if self._blind_separator is None:
+            return mixture.copy(), [], next_cluster_id, set(), 0, False
+        candidates, silhouette = self._separate_speakers_in_windows(
+            mixture,
+            progress_span=(0.20, 0.30),
+        )
+        if not candidates:
+            return mixture.copy(), [], next_cluster_id, set(), 0, False
+        candidates, silhouette = self._retry_windowed_variants(
+            mixture,
+            candidates,
+            silhouette,
+        )
+        if not candidates:
+            return mixture.copy(), [], next_cluster_id, set(), 0, False
+        for candidate in candidates:
+            candidate.cluster_id = next_cluster_id
+            next_cluster_id += 1
+        residual = mixture.copy()
+        for candidate in candidates:
+            residual -= candidate.audio
+        return residual, candidates, next_cluster_id, set(), 0, False
 
     @staticmethod
     def _lagged_waveform_correlation(
@@ -365,7 +404,7 @@ class SepFormerInitialMixin(_DecomposerContext):
                 covered_clusters.add(matched_cluster)
             elif gated_ok is False:
                 crosstalk_fallbacks += 1
-            residual = residual - candidate.audio
+            residual -= candidate.audio
             next_cluster_id = self._store_blind_candidate(
                 candidate,
                 candidates,

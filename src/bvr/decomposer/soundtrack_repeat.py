@@ -5,6 +5,7 @@ from scipy.ndimage import uniform_filter
 from scipy.signal import istft, stft
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .music_first_activity import _fit_music_stems
 from .soundtrack_copy import supported_copy
 from .sung_evidence import correlation, scores
@@ -57,7 +58,9 @@ def remaining_words(engine, mix, voice, prior, cues, owner, lo, hi):
     pair = engine._pair_separator.separate(left)
     if pair is None or len(pair) != 2:
         return None
-    vec = [engine._embedder.embed(normalize_level(lane), rate) for lane in pair]
+    vec = [
+        _embed_engine_bounded(engine, normalize_level(lane), rate) for lane in pair
+    ]
     found = []
     for j in range(2):
         a, b = vec[j], vec[1 - j]

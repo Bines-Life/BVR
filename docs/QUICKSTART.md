@@ -44,7 +44,7 @@ uv pip install -e .
 
 ```bash
 bvr models download                    # 默认：分解、声纹、日志、分离、音乐与事件
-bvr models download --asr-only         # 只下载 ASR 模型（约 240 MB）
+bvr models download --asr-only         # 下载 ASR 与流式语义门控模型（约 267 MB）
 bvr models download --voiceprint-only  # 只下载声纹相关模型
 bvr models download --titanet          # 额外下载 TitaNet-Large
 bvr models download --cinematic-vocals # 影视歌声复核模型
@@ -87,6 +87,9 @@ project/
 ```bash
 bvr decompose input.wav --out project/ --num-speakers 2        # 已知人数
 bvr decompose meeting.wav --out project/ --max-speakers 8     # 最多 8 人，默认自适应估计
+bvr decompose meeting.wav --out project/ --single speech      # 只保留说话人轨和背景残差
+bvr decompose song.wav --out project/ --single vocal          # 只保留 music.vocals 歌声轨
+bvr decompose input.wav --out project/ --single all           # 默认：输出完整工程
 bvr decompose input.wav --out project/ --no-music --no-events # 只要人声与背景
 bvr decompose input.wav --out project/ --overwrite --json     # 覆盖旧工程并打印完整 JSON
 bvr decompose reverb.wav --out project/ --continuous-sepformer-stems   # 混响/噪声场景
@@ -96,6 +99,8 @@ bvr decompose video.mp4 --out project/ --cinematic-vocals              # 复核�
 ```
 
 `--cinematic-vocals` 需要安装 `.[sepformer]` 并先运行 `bvr models download --cinematic-vocals`。
+
+`--single` 控制最终导出的轨道：`speech` 输出母带、`speech` 说话人轨与 `background` 残差，并关闭音乐分离与事件轨；`vocal` 只输出母带与 `music.vocals` 歌声轨；`all` 输出完整工程。
 
 用声纹库给说话人轨命名：
 
@@ -114,6 +119,7 @@ bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 | `--cluster-threshold`、`--min-speaker-eigengap` | 调整聚类阈值与多人判定门槛 |
 | `--diarization-embedding campplus\|eres2net_base` | 日志聚类使用的声纹模型 |
 | `--diarization-boundary-padding SECONDS` | 日志边界向空白扩展的时长，默认 0.25，`0` 关闭 |
+| `--diarization-batch-size N` | adaptive 日志分段模型每次推理的窗口数，默认 `1`；增大可提速但占用更多内存 |
 | `--voiceprint-model` | 声纹命名与复核使用的模型 |
 | `--no-target-extraction`、`--no-blind-separation` | 关闭目标说话人提取或 SepFormer 盲分离前端 |
 | `--no-extraction-consistency`、`--no-crosstalk-gating` | 关闭一致性检查或串音门控 |
@@ -131,11 +137,11 @@ bvr diarize meeting.wav --rttm meeting.rttm --num-speakers 4
 bvr diarize meeting.wav --speaker-count-mode adaptive --max-speakers 8
 ```
 
-`--rttm` 写出标准 RTTM 文件。`--embedding`、`--boundary-padding`、`--cluster-threshold`、`--min-speaker-eigengap` 的含义与分解命令一致。
+`--rttm` 写出标准 RTTM 文件。`--embedding`、`--boundary-padding`、`--diarization-batch-size`、`--cluster-threshold`、`--min-speaker-eigengap` 的含义与分解命令一致。
 
 ## 5. 语音转写
 
-使用 SenseVoiceSmall INT8 与 sherpa-onnx CPU 推理，支持 `auto`、`zh`、`en`、`yue`、`ja`、`ko`。
+使用 SenseVoiceSmall INT8 与 sherpa-onnx CPU 推理，支持 `auto`、`zh`、`en`、`yue`、`ja`、`ko`。默认开启 ITN，输出带标点和规范化数字的文本；命令行用 `--no-itn`、Python 调用用 `Transcriber(use_itn=False)` 关闭。
 
 ```bash
 bvr models download --asr-only
@@ -143,6 +149,7 @@ bvr models download --asr-only
 bvr transcribe interview.wav                      # 终端逐行输出 [起–止] 文本
 bvr transcribe interview.wav --json               # JSON，含 token 时间点
 bvr transcribe interview.wav --language zh --threads 4
+bvr transcribe interview.wav --no-itn             # 关闭 ITN，保留模型原始文本
 
 bvr transcribe project/ --offline                 # 生成 project/timeline.asr.json
 bvr transcribe project/ --json                    # 把完整时间线打印到标准输出
@@ -152,7 +159,7 @@ bvr transcribe project/ --json                    # 把完整时间线打印到�
 
 - 只处理 `kind == "speech"` 的轨道，沿用轨道里的 `clips` 作为识别区间。
 - 原 `timeline.json` 保持不变，结果写入同目录的 `timeline.asr.json`。
-- 每条语音轨新增 `utterances`，顶层 `metadata.asr` 记录模型、修订版本、运行时和语种。
+- 每条语音轨新增 `utterances`，顶层 `metadata.asr` 记录模型、修订版本、运行时、语种和 ITN 开关。
 - 每条字幕包含 `track_id`、`speaker_id`、`start_ms`、`end_ms`、`text`、`language` 和 `tokens[{text, time_ms}]`。
 - 字幕和 token 时间都是母带毫秒。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。
 - 多人同时说话时，不同轨道的字幕可以重叠。
@@ -169,14 +176,22 @@ asr = Transcriber(auto_download=False)
 stream = asr.open_stream(track_id="mic", speaker_id="alice", offset_ms=0)
 
 for chunk in microphone_chunks:          # 16 kHz 单声道 float 或 int16，块长任意
-    for caption in stream.accept(chunk):
+    captions = stream.accept(chunk)
+    activity = stream.activity
+    if activity.speech_detected:         # 当前仍在语音中，还没等到端点
+        print(activity.started_ms, activity.active_ms)
+    for span in activity.spans:          # 本块内结束的语音段，母带毫秒
+        print(span.start_ms, span.end_ms)
+    for caption in captions:
         handle_caption(caption.to_dict())
 
 for caption in stream.flush():           # 录音结束，取回最后一句
     handle_caption(caption.to_dict())
 ```
 
-停顿或达到单段最大时长时返回定稿字幕，不提供逐词草稿。每条字幕只输出一次，`flush()` 可重复调用。
+停顿、语义安全收口或达到单段最大时长时返回定稿字幕，不提供逐词草稿。流式默认用 200 ms 静音收句、单段最长 8 秒。AudioSet 音效标签模型可用时，流式门控每 0.5 秒用最近 1 秒窗口评估一次，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，避免切掉新起音。说话、带音乐说话、歌声以及音乐分数处于模糊区间的窗口继续收集；一次提前收口后会等待重新出现非安全内容，避免持续底噪反复切出空字幕。标签模型缺失时自动退回 VAD 加单段上限。需要适配具体环境时可在 `open_stream` 上传 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy`，或用 `Transcriber(stream_semantic=False)` 关闭语义门控。每条字幕只输出一次，`flush()` 可重复调用。
+
+每次 `accept()` 或 `flush()` 后，`stream.activity` 返回这一块处理完时的 `SpeechActivity`。`contains_speech` 表示本块内是否检测到语音（含仍在持续的语音），`speech_detected` 表示当前是否仍在语音中，`started_ms` 和 `active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束（自然端点、语义安全收口或单段上限）的语音段区间，`speech_ms` 是这条流累计检测到的语音时长。时间都是带 `offset_ms` 的母带毫秒；活动状态按逐帧 VAD 判定，适合在字幕定稿前触发下游推理或判断流里是否包含语音。
 
 ## 6. 声纹识别
 
@@ -233,6 +248,18 @@ bvr gui project/        # 直接打开已有工程
 ```
 
 界面提供频谱时间轴，点击或拖动游标定位，「播放输入」和「播放输出」从同一位置切换，每轨可单独试听、静音，有声时高亮。拖入音频后输出保存在新建的 `文件名.bvr/` 工程目录。
+
+工程轨道带有 `utterances`，或同目录存在 `timeline.asr.json` 时，界面会在语音轨底部画出字幕块，右侧列出全部字幕，底部实时显示播放头处的字幕。点击任意字幕可定位，多条语音轨同时说话时会同时显示各轨字幕。
+
+顶部「配置」按钮打开处理配置对话框，设置会保存到用户数据目录，下次打开继续沿用：
+
+| 配置项 | 说明 |
+| --- | --- |
+| `asr` | 开启后，分轨完成时对 `speech` 轨运行 SenseVoice，写出 `timeline.asr.json` 并刷新字幕；关闭后只做分轨。 |
+| `use_itn` | 控制 ITN 文本规范化与标点。关闭后保留模型原始文本，仅在 ASR 开启时生效。 |
+| `single` | `speech` 只保留说话人轨和背景残差，适合会议、访谈和转写；`vocal` 只保留 `music.vocals` 歌声轨，没有 `speech` 轨，不会运行 ASR；`all` 输出完整工程。 |
+
+打开已有工程且其中含 `speech` 轨时，顶部会出现「重跑 ASR」按钮，按当前 `use_itn` 设置重新生成字幕并刷新界面。当前 GUI 在分轨后统一使用离线 ASR，不提供流式处理开关。
 
 ## 8. 基准评测
 
@@ -333,7 +360,7 @@ CI 在每次 push 和 PR 时构建 sdist 与 wheel 并上传为 `bvr-dist` artif
 ```bash
 # 有网机器下载并校验
 bvr models download                    # 全量
-bvr models download --asr-only         # 只做转写，约 240 MB
+bvr models download --asr-only         # 只做转写，约 267 MB
 
 # 复制整个模型目录到目标机后
 bvr decompose input.wav --out project/ --models-dir /opt/bvr/models --offline

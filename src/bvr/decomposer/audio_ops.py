@@ -4,42 +4,129 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import gcd
+from typing import Any
 
 import numpy as np
 from scipy.signal import resample_poly
 
-from ..audio import MasterAudio, remove_dc
+from ..audio import MasterAudio, normalize_level_with_gain, remove_dc
+from ..config import EngineConfig
+from ..embedding import SpeakerEmbedder, extract_windows, weighted_aggregate
 from ..timeline import merge_intervals
+
+# 声纹模型的全上下文推理内存随输入时长增长；分解流程里超过 8 秒就改走定长窗口聚合喵。
+_BOUNDED_EMBED_MAX_SECONDS = 8.0
+# 滑动统计一次处理的窗口数，避免整段 float64 中间矩阵喵。
+_WINDOW_STAT_BATCH = 256
+_AUDIO_CHUNK_SAMPLES = 262_144
+
+
+def _embed_bounded(
+    embedder: SpeakerEmbedder,
+    samples: np.ndarray,
+    config: EngineConfig | None = None,
+    sample_rate: int = 16000,
+) -> np.ndarray:
+    """对短音频直接全上下文取声纹，对长音频改用滑窗加权聚合控制内存喵。"""
+    audio = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
+    if len(audio) <= round(_BOUNDED_EMBED_MAX_SECONDS * sample_rate):
+        return embedder.embed(audio, sample_rate)
+    windows = extract_windows(embedder, audio, config or EngineConfig())
+    if not windows:
+        raise ValueError("无法从空音频提取声纹")
+    return weighted_aggregate(
+        [window.embedding for window in windows],
+        [window.weight for window in windows],
+    )
+
+
+def _embed_engine_bounded(
+    engine: Any,
+    samples: np.ndarray,
+    sample_rate: int | None = None,
+    *,
+    embedder: SpeakerEmbedder | None = None,
+    config: EngineConfig | None = None,
+) -> np.ndarray:
+    """为真实引擎和测试替身提供统一的有界声纹入口喵。"""
+    rate = int(
+        getattr(engine, "sample_rate", 16000) if sample_rate is None else sample_rate
+    )
+    target = embedder if embedder is not None else getattr(engine, "_embedder", None)
+    if target is None:
+        raise AttributeError("engine 缺少 _embedder")
+    cfg = config if config is not None else getattr(engine, "_engine_config", None)
+    if not isinstance(cfg, EngineConfig):
+        cfg = getattr(engine, "config", None)
+    if not isinstance(cfg, EngineConfig):
+        cfg = EngineConfig()
+    return _embed_bounded(target, samples, cfg, rate)
 
 
 def _normalized_with_gain(samples: np.ndarray) -> tuple[np.ndarray, float]:
     """去直流后把样本归一到 -20 dBFS 左右，并返回应用过的增益喵。"""
-    centered = remove_dc(samples)
-    # 空输入直接原样返回，免得后面除零
-    if len(centered) == 0:
-        return centered.astype(np.float32), 1.0
-    rms = float(np.sqrt(np.mean(np.square(centered, dtype=np.float64))))
-    peak = float(np.max(np.abs(centered)))
-    # 全静音或近乎全静音的输入不放大底噪，直接返回全零
-    if rms <= 1e-9 or peak <= 1e-9:
-        return np.zeros_like(centered, dtype=np.float32), 1.0
-    # 目标 RMS 为 -20 dBFS，峰值上限不超过 -1 dBFS
-    target_rms = 10.0 ** (-20.0 / 20.0)
-    peak_ceiling = 10.0 ** (-1.0 / 20.0)
-    gain = min(target_rms / rms, peak_ceiling / peak)
-    scaled = np.ascontiguousarray(np.clip(centered * gain, -1.0, 1.0), dtype=np.float32)
-    return scaled, float(gain)
+    return normalize_level_with_gain(
+        samples,
+        target_rms_dbfs=-20.0,
+        peak_ceiling_dbfs=-1.0,
+    )
+
+
+def _centered_rms(samples: np.ndarray) -> float:
+    """分块计算去直流后的 RMS，避免整段 float64 副本喵。"""
+    flat = np.asarray(samples).reshape(-1)
+    if len(flat) == 0:
+        return 0.0
+    mean = float(np.mean(flat, dtype=np.float64))
+    energy = 0.0
+    for start in range(0, len(flat), _AUDIO_CHUNK_SAMPLES):
+        chunk = (
+            np.asarray(flat[start : start + _AUDIO_CHUNK_SAMPLES], dtype=np.float64)
+            - mean
+        )
+        energy += float(np.dot(chunk, chunk))
+    return float(np.sqrt(energy / len(flat)))
 
 
 def _relative_rms(samples: np.ndarray, reference: np.ndarray) -> float:
     """返回 `samples` 相对 `reference` 的 RMS 比值；参考段无能量时返回 0 喵。"""
-    left = remove_dc(samples).astype(np.float64)
-    right = remove_dc(reference).astype(np.float64)
-    denominator = float(np.sqrt(np.mean(right * right))) if len(right) else 0.0
+    denominator = _centered_rms(reference)
     if denominator <= 1e-12:
         return 0.0
-    numerator = float(np.sqrt(np.mean(left * left))) if len(left) else 0.0
-    return numerator / denominator
+    return _centered_rms(samples) / denominator
+
+
+def _window_variances(
+    samples: np.ndarray,
+    starts: np.ndarray,
+    frame_samples: int,
+) -> np.ndarray:
+    """按帧起点分块计算窗内方差，内存只随批大小增长喵。"""
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if len(starts) == 0:
+        return np.zeros(0, dtype=np.float64)
+    windows = np.lib.stride_tricks.sliding_window_view(audio, frame_samples)
+    energies = np.empty(len(starts), dtype=np.float64)
+    for batch_start in range(0, len(starts), _WINDOW_STAT_BATCH):
+        batch_end = min(len(starts), batch_start + _WINDOW_STAT_BATCH)
+        batch = windows[starts[batch_start:batch_end]]
+        sums = np.sum(batch, axis=1, dtype=np.float64)
+        squared = np.sum(np.square(batch, dtype=np.float64), axis=1)
+        means = sums / float(frame_samples)
+        energies[batch_start:batch_end] = np.maximum(
+            0.0,
+            squared / float(frame_samples) - means * means,
+        )
+    return energies
+
+
+def _has_signal_above(samples: np.ndarray, threshold: float) -> bool:
+    """分块判断是否至少有一个样本超过阈值喵。"""
+    flat = np.asarray(samples).reshape(-1)
+    for start in range(0, len(flat), _AUDIO_CHUNK_SAMPLES):
+        if bool(np.any(np.abs(flat[start : start + _AUDIO_CHUNK_SAMPLES]) > threshold)):
+            return True
+    return False
 
 
 def _fade_regions(
@@ -91,8 +178,8 @@ def _frame_activity_intervals(
     # 空输入、非法采样率或纯静音直接返回空，省掉后面的计算
     if len(samples) == 0 or sample_rate <= 0:
         return ()
-    audio = remove_dc(samples).astype(np.float64)
-    if not np.any(np.abs(audio) > 1e-12):
+    audio = remove_dc(samples)
+    if not _has_signal_above(audio, 1e-12):
         return ()
     frame_samples = min(
         len(audio),
@@ -105,19 +192,8 @@ def _frame_activity_intervals(
     if starts[-1] != last_start:
         starts.append(last_start)
     starts_array = np.asarray(starts, dtype=np.int64)
-    # 用前缀和 O(1) 地算每帧的均值与平方均值
-    cumulative = np.concatenate(([0.0], np.cumsum(audio)))
-    cumulative_square = np.concatenate(([0.0], np.cumsum(np.square(audio))))
-    sums = cumulative[starts_array + frame_samples] - cumulative[starts_array]
-    squared_sums = (
-        cumulative_square[starts_array + frame_samples]
-        - cumulative_square[starts_array]
-    )
     # 每帧先减掉自身均值，免得稀疏 clip 的全局直流偏移把静音帧也算成活跃
-    energies = np.maximum(
-        0.0,
-        squared_sums / float(frame_samples) - np.square(sums / float(frame_samples)),
-    )
+    energies = _window_variances(audio, starts_array, frame_samples)
     levels = 10.0 * np.log10(np.maximum(energies, 1e-20))
     # 直接以最响帧为基准，门限相对它下移；若改用若干帧的次序统计量，
     # stem 里只剩一小段边界瞬态时数字静音可能变成基准，结果整段补零尾巴
@@ -177,8 +253,12 @@ def _active_rms_dbfs(
         last = max(first, min(len(samples), round(end * sample_rate)))
         if last <= first:
             continue
-        chunk = np.asarray(samples[first:last], dtype=np.float64)
-        active_energy += float(np.sum(chunk * chunk))
+        flat = np.asarray(samples[first:last]).reshape(-1)
+        for offset in range(0, len(flat), _AUDIO_CHUNK_SAMPLES):
+            chunk = np.asarray(
+                flat[offset : offset + _AUDIO_CHUNK_SAMPLES], dtype=np.float64
+            )
+            active_energy += float(np.dot(chunk, chunk))
         active_samples += last - first
     # 区间全空或能量为零时没有可报告的电平
     if active_samples == 0 or active_energy <= 0.0:

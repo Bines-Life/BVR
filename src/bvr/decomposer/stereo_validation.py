@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .context import _DecomposerContext
 from .types import _SpeechCandidate
 
@@ -142,7 +143,7 @@ def _speech_excerpts(
             0.65, assessment.interference_probability + 0.10
         ):
             return None
-        vectors.append(engine._embedder.embed(norm, rate))
+        vectors.append(_embed_engine_bounded(engine, norm, rate))
     return np.stack(vectors)
 
 

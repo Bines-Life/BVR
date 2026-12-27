@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from functools import lru_cache
 
 import numpy as np
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..timeline import TrackKind
+from ..timeline import TrackKind, Utterance
 from .session import Lane
 
 # 左侧轨道信息栏的固定宽度（像素），标尺和轨道行都靠它对齐
@@ -148,16 +149,31 @@ class TimeAxis(QWidget):
 
     seek = Signal(float)
 
-    def __init__(self, seconds: float, image: QImage | None = None):
-        """记录总时长和可选频谱图，并按是否带图调整高度与无障碍名喵。"""
+    def __init__(
+        self,
+        seconds: float,
+        image: QImage | None = None,
+        captions: Sequence[Utterance] = (),
+        tint: QColor | None = None,
+    ):
+        """记录总时长、可选频谱图和字幕，并按内容调整高度与无障碍名喵。"""
         super().__init__()
         self.seconds = seconds
         self.image = image
+        self.captions = tuple(captions)
+        self.tint = tint or QColor(ACCENT)
         self.fraction = 0.0
         self.strength = 1.0  # 频谱底图不透明度，由 TrackRow 根据状态调整
+        # 频谱区高度固定，有字幕时在下方额外留一条窄带放字幕块
+        self.base_height = 76 if image is not None else 34
+        self.band_height = 18 if self.captions else 0
         self.setCursor(Qt.CursorShape.CrossCursor)
-        self.setFixedHeight(76 if image is not None else 34)
-        self.setAccessibleName("轨道时间轴" if image is not None else "时间标尺")
+        self.setFixedHeight(self.base_height + self.band_height)
+        self.setAccessibleName(
+            "轨道时间轴与字幕"
+            if self.captions
+            else ("轨道时间轴" if image is not None else "时间标尺")
+        )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """左键按下时按点击位置发出 `seek` 信号喵。"""
@@ -174,16 +190,22 @@ class TimeAxis(QWidget):
             )
 
     def paintEvent(self, event) -> None:
-        """绘制频谱底图、时间刻度以及当前位置的播放头喵。"""
+        """绘制频谱底图、时间刻度、字幕块以及当前位置的播放头喵。"""
         p = QPainter(self)
         w, h = self.width(), self.height()
+        base = self.base_height
         if self.image is not None:
             # 有底图：先铺深色背景，再按 strength 叠加频谱图
             p.fillRect(self.rect(), QColor("#111718"))
             p.setOpacity(self.strength)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.drawImage(self.rect(), self.image)
+            p.drawImage(QRectF(0, 0, w, base), self.image)
             p.setOpacity(1.0)
+        if self.band_height:
+            # 字幕窄带：和频谱区隔开，深色底上画字幕块
+            p.fillRect(QRectF(0, base, w, self.band_height), QColor("#12191b"))
+            p.setPen(QColor(209, 227, 221, 26))
+            p.drawLine(0, base, w, base)
         for x, seconds in ticks(self.seconds, w):
             if self.image is None:
                 # 纯标尺：画文字标签和短刻度线
@@ -197,7 +219,9 @@ class TimeAxis(QWidget):
             else:
                 # 带底图：只画贯穿全高的淡色竖线
                 p.setPen(QColor(209, 227, 221, 28))
-                p.drawLine(int(x), 0, int(x), h)
+                p.drawLine(int(x), 0, int(x), base)
+        if self.band_height and self.captions:
+            self._paint_captions(p, w, base)
         # 播放头：按 fraction 换算到像素位置，纯标尺还要多画一个三角指示
         cursor = round(self.fraction * (w - 1))
         p.fillRect(
@@ -215,6 +239,55 @@ class TimeAxis(QWidget):
                     ]
                 )
             )
+
+    def _paint_captions(self, p: QPainter, width: int, base: int) -> None:
+        """在频谱下方窄带里画字幕块，播放头所在的那条高亮并罩住对应频谱喵。"""
+        if self.seconds <= 0:
+            return
+        now_ms = self.fraction * self.seconds * 1000
+        top = base + 3
+        height = self.band_height - 6
+        tint = self.tint
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        for utterance in self.captions:
+            x0 = round(utterance.start_ms / 1000 / self.seconds * (width - 1))
+            x1 = round(utterance.end_ms / 1000 / self.seconds * (width - 1))
+            x0 = max(0, min(width - 1, x0))
+            x1 = max(x0 + 2, min(width, x1))
+            active = utterance.start_ms <= now_ms + 0.5 < utterance.end_ms
+            if active and self.image is not None:
+                # 当前字幕区间用半透明主题色罩住频谱，播放时一眼能看到归属
+                p.fillRect(
+                    QRectF(x0, 0, x1 - x0, base),
+                    QColor(tint.red(), tint.green(), tint.blue(), 46),
+                )
+            rect = QRectF(x0, top, max(2, x1 - x0), height)
+            if active:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(tint.red(), tint.green(), tint.blue(), 238))
+                p.drawRoundedRect(rect, 3, 3)
+                p.setPen(QColor("#0e1716"))
+            else:
+                p.setPen(QPen(QColor(tint.red(), tint.green(), tint.blue(), 150), 1))
+                p.setBrush(QColor(18, 25, 27, 170))
+                p.drawRoundedRect(rect, 3, 3)
+                p.setPen(QColor(tint.red(), tint.green(), tint.blue(), 220))
+            text_width = rect.width() - 8
+            if text_width >= 44:
+                text = metrics.elidedText(
+                    utterance.text, Qt.TextElideMode.ElideRight, int(text_width)
+                )
+                p.drawText(
+                    rect.adjusted(4, 0, -4, 0),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    text,
+                )
+        p.restore()
 
 
 def lane_color(kind: TrackKind, index: int) -> QColor:
@@ -250,7 +323,7 @@ class TrackRow(QFrame):
         high = [self.tint.red(), self.tint.green(), self.tint.blue()]
         red, green, blue = np.linspace(low, high, 256).round().astype(np.uint32).T
         image.setColorTable((0xFF000000 | (red << 16) | (green << 8) | blue).tolist())
-        self.axis = TimeAxis(seconds, image)
+        self.axis = TimeAxis(seconds, image, lane.utterances, self.tint)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

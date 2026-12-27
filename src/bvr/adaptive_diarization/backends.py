@@ -18,6 +18,8 @@ def _create_onnx_session(model: Path, *, num_threads: int, provider: str):
     options = ort.SessionOptions()
     options.intra_op_num_threads = int(num_threads)
     options.inter_op_num_threads = 1
+    # 分段模型单次激活很大，关闭 CPU 内存池避免一次推理后长期保留峰值占用喵。
+    options.enable_cpu_mem_arena = False
     # 日志级别压到只报 error，推理时的 warning 太吵了喵。
     options.log_severity_level = 3
     normalized = provider.strip().casefold()

@@ -57,6 +57,45 @@ def cosine_distance(matrix: np.ndarray) -> np.ndarray:
     return 0.5 * (distance + distance.T)
 
 
+def center_embeddings(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """去掉所有样本共享的均值方向并重新归一化，返回 `(中心化矩阵, 原均值)` 喵。
+
+    深度声纹的余弦相似度常被全体 embedding 的共同方向抬高，去掉均值能把个体差异
+    重新拉开。退化到零向量的行保留原单位向量，避免除零后整行失效。
+    """
+    array = np.asarray(matrix, dtype=np.float64)
+    if array.ndim != 2:
+        raise ValueError("embeddings 必须是二维矩阵")
+    if len(array) == 0:
+        return (
+            np.zeros_like(array, dtype=np.float32),
+            np.zeros(array.shape[1], dtype=np.float32),
+        )
+    mean = array.mean(axis=0)
+    delta = array - mean
+    norms = np.linalg.norm(delta, axis=1, keepdims=True)
+    centered = array.copy()
+    valid = norms[:, 0] > 1e-12
+    centered[valid] = delta[valid] / norms[valid]
+    return (
+        np.ascontiguousarray(centered, dtype=np.float32),
+        np.ascontiguousarray(mean, dtype=np.float32),
+    )
+
+
+def should_center_embeddings(matrix: np.ndarray, *, min_ratio: float) -> bool:
+    """判断平均向量是否强于各向同性噪声，值得做去公共均值喵。
+
+    单位向量的随机均值模长期望约为 `1 / sqrt(dim)`。把实际模长乘以 `sqrt(dim)`
+    得到相对倍数，只有明显高于噪声时才中心化，避免给随机噪声人为制造结构。
+    """
+    array = np.asarray(matrix, dtype=np.float64)
+    if len(array) < 2 or array.ndim != 2:
+        return False
+    mean_norm = float(np.linalg.norm(array.mean(axis=0)))
+    return bool(mean_norm * np.sqrt(array.shape[1]) >= float(min_ratio))
+
+
 def remap_labels(labels: np.ndarray) -> np.ndarray:
     """按首次出现顺序把任意簇标签重排成 `0..k-1` 的连续整数喵。"""
     mapping: dict[int, int] = {}

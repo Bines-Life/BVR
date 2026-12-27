@@ -11,13 +11,21 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from bvr.asr import Transcriber
+from bvr.asr import (
+    SemanticCutPolicy,
+    SpeechActivity,
+    SpeechSpan,
+    Transcriber,
+    TranscriptionStream,
+    Utterance,
+)
 from bvr.asr.service import _windows
 from bvr.cli import main
+from bvr.config import EngineConfig
 from bvr.errors import BvrError, ModelChecksumError, ModelUnavailableError
 from bvr.models import ensure_asr_models
 from bvr.models.manifest import SENSE_VOICE_MODEL
-from bvr.vad import SpeechSegment
+from bvr.vad import SileroSegmenter, SpeechSegment
 
 
 @pytest.fixture
@@ -31,12 +39,19 @@ def backend(monkeypatch, tmp_path):
     vad = Mock()
     # VAD 直接返回整段都是语音，省得真跑 Silero。
     vad.segments.side_effect = lambda a: [SpeechSegment(0, len(a))]
+    init_calls = []
+
+    def fake_from_sense_voice(**kwargs):
+        init_calls.append(kwargs)
+        return recognizer
+
     monkeypatch.setattr("bvr.asr.service.ensure_asr_models", lambda *a, **kw: tmp_path)
     monkeypatch.setattr("bvr.asr.service.SileroSegmenter", lambda *a: vad)
     monkeypatch.setattr(
         "bvr.asr.service.sherpa_onnx.OfflineRecognizer.from_sense_voice",
-        lambda **kw: recognizer,
+        fake_from_sense_voice,
     )
+    recognizer.init_calls = init_calls
     return recognizer
 
 
@@ -63,6 +78,15 @@ def test_sdk_pcm_and_absolute_token_times(backend):
     assert audio[500] == pytest.approx(0.25, abs=0.001)
     # 没给任何 clip 就不该干活，返回空元组。
     assert Transcriber().transcribe((pcm, 48000), clips=[]) == ()
+
+
+def test_transcriber_use_itn_defaults_true_and_can_disable(backend):
+    """SenseVoice 默认开启 ITN，调用方也可以在构造时显式关闭喵。"""
+    assert Transcriber().use_itn is True
+    assert backend.init_calls[-1]["use_itn"] is True
+
+    assert Transcriber(use_itn=False).use_itn is False
+    assert backend.init_calls[-1]["use_itn"] is False
 
 
 def test_decode_windows_cover_long_region_without_gaps():
@@ -208,3 +232,274 @@ def test_stream_chunks_keep_partial_tail_and_flush_once(backend):
     assert session.flush() == () and vad.flush.call_count == 1
     with pytest.raises(ValueError, match="结束"):
         session.accept(pcm)
+
+
+def test_stream_uses_shorter_vad_defaults_and_allows_overrides(backend):
+    """流式转写默认用更短的端点窗口，也允许调用方按环境覆盖喵。"""
+    transcriber = Transcriber()
+    transcriber.open_stream()
+    default = transcriber._vad.new_detector.call_args.args[0]
+    assert default.vad_threshold == 0.5
+    assert default.min_silence_ms == 200
+    assert default.max_speech_seconds == 8.0
+
+    transcriber.open_stream(
+        vad_threshold=0.7, min_silence_ms=120, max_speech_seconds=4.0
+    )
+    override = transcriber._vad.new_detector.call_args.args[0]
+    assert override.vad_threshold == 0.7
+    assert override.min_silence_ms == 120
+    assert override.max_speech_seconds == 4.0
+    stream = transcriber.open_stream(offset_ms=500)
+    assert stream._offset_ms == 500
+
+
+def test_stream_semantic_gate_is_optional_and_wired_when_model_available(backend):
+    """标签模型缺失时保持原有 VAD 路径，可用时按策略接入语义安全门控喵。"""
+
+    class FakeAssessor:
+        def probabilities(self, samples, sample_rate=16000):
+            return {}
+
+    transcriber = Transcriber()
+    assert transcriber.stream_semantic is True
+    # 测试缓存里没有音效标签模型，离线路径应直接退回 VAD，不尝试联网。
+    assert transcriber._get_stream_semantic() is None
+    assert transcriber.open_stream()._semantic_gate is None
+
+    transcriber._stream_semantic = FakeAssessor()
+    transcriber._stream_semantic_loaded = True
+    policy = SemanticCutPolicy(window_seconds=0.5, hop_seconds=0.25)
+    session = transcriber.open_stream(semantic_policy=policy)
+    assert session._semantic_gate is not None
+    assert session._semantic_gate._policy == policy
+
+    disabled = Transcriber(stream_semantic=False)
+    assert disabled._get_stream_semantic() is None
+
+
+def test_stream_activity_tracks_speech_start_end_and_offset():
+    """逐块读取活动状态即可知道何时在说话、何时结束以及累计语音时长喵。"""
+
+    class ScriptedVad:
+        """按 512 帧返回预设语音状态的假 VAD。"""
+
+        def __init__(self, states):
+            self.states = list(states)
+            self.index = 0
+            self.queue = []
+            self.received = 0
+            self.current = False
+            self.segment_start = 0
+            self.segment_len = 0
+
+        def accept_waveform(self, frame):
+            self.current = self.states[self.index]
+            self.index += 1
+            self.received += len(frame)
+            if self.current:
+                if self.segment_len == 0:
+                    self.segment_start = self.received - len(frame)
+                self.segment_len += len(frame)
+            elif self.segment_len:
+                self.queue.append(
+                    SimpleNamespace(
+                        start=self.segment_start,
+                        samples=[0.1] * self.segment_len,
+                    )
+                )
+                self.segment_len = 0
+
+        def empty(self):
+            return not self.queue
+
+        @property
+        def front(self):
+            return self.queue[0]
+
+        def pop(self):
+            self.queue.pop(0)
+
+        def flush(self):
+            if self.segment_len:
+                self.queue.append(
+                    SimpleNamespace(
+                        start=self.segment_start,
+                        samples=[0.1] * self.segment_len,
+                    )
+                )
+                self.segment_len = 0
+            self.current = False
+
+        def is_speech_detected(self):
+            return self.current
+
+    # 2 帧静音、3 帧语音、2 帧静音，每帧 32 ms。
+    states = [False, False, True, True, True, False, False]
+    vad = ScriptedVad(states)
+    stream = TranscriptionStream(vad, lambda samples, start: None, offset_ms=1000)
+    assert stream.activity == SpeechActivity()
+    assert stream.activity.contains_speech is False
+
+    frame = np.zeros(512, np.float32)
+    stream.accept(frame)
+    stream.accept(frame)
+    assert stream.activity.speech_detected is False
+    assert stream.activity.contains_speech is False
+    assert stream.activity.speech_ms == 0
+
+    # 第 3 帧进入语音：当前段从 64 ms 开始，加 offset 后是 1064 ms。
+    stream.accept(frame)
+    assert stream.activity.speech_detected is True
+    assert stream.activity.contains_speech is True
+    assert stream.activity.started_ms == 1064
+    assert stream.activity.active_ms == 32
+    assert stream.activity.spans == ()
+    assert stream.activity.speech_ms == 32
+
+    stream.accept(frame)
+    stream.accept(frame)
+    assert stream.activity.speech_detected is True
+    assert stream.activity.started_ms == 1064
+    assert stream.activity.active_ms == 96
+    assert stream.activity.speech_ms == 96
+
+    # 第 6 帧语音结束：本块给出完整区间，当前不再处于语音中。
+    stream.accept(frame)
+    assert stream.activity.speech_detected is False
+    assert stream.activity.contains_speech is True
+    assert stream.activity.started_ms is None
+    assert stream.activity.active_ms == 0
+    assert stream.activity.spans == (SpeechSpan(1064, 1160),)
+    assert stream.activity.speech_ms == 96
+
+    # 一次喂入整段也要得到相同的起止和累计时长。
+    whole = TranscriptionStream(
+        ScriptedVad(states), lambda samples, start: None, offset_ms=1000
+    )
+    whole.accept(np.zeros(512 * len(states), np.float32))
+    assert whole.activity.speech_detected is False
+    assert whole.activity.spans == (SpeechSpan(1064, 1160),)
+    assert whole.activity.speech_ms == 96
+
+
+def test_stream_force_cuts_continuous_speech_at_max_segment():
+    """持续背景声没有静音端点时，达到单段上限也要强制产出定稿字幕喵。"""
+
+    class ContinuousSpeechVad:
+        """一直判定为语音、只能靠 flush 收口的假 VAD。"""
+
+        def __init__(self):
+            self._queue = []
+            self._speech = False
+            self._start = 0
+            self._length = 0
+            self._received = 0
+            self.flushes = 0
+
+        def accept_waveform(self, frame):
+            if not self._speech:
+                self._speech = True
+                self._start = self._received
+                self._length = 0
+            self._received += len(frame)
+            self._length += len(frame)
+
+        def empty(self):
+            return not self._queue
+
+        @property
+        def front(self):
+            return self._queue[0]
+
+        def pop(self):
+            self._queue.pop(0)
+
+        def flush(self):
+            self.flushes += 1
+            if self._speech and self._length:
+                self._queue.append(
+                    SimpleNamespace(
+                        start=self._start,
+                        samples=[0.1] * self._length,
+                    )
+                )
+                self._speech = False
+                self._length = 0
+
+        def is_speech_detected(self):
+            return self._speech
+
+        @property
+        def current_segment(self):
+            return SimpleNamespace(
+                start=self._start,
+                samples=[0.1] * self._length,
+            )
+
+    vad = ContinuousSpeechVad()
+
+    def decode(samples, start):
+        return Utterance(
+            "mic",
+            None,
+            round(start * 1000 / 16000),
+            round((start + len(samples)) * 1000 / 16000),
+            "喂",
+            "zh",
+            (),
+        )
+
+    stream = TranscriptionStream(vad, decode, max_speech_seconds=8.0)
+    pcm = np.full(16000 * 9, 0.1, np.float32)
+    # 每 100 ms 喂一次，模拟宿主连续送入麦克风分块。
+    live = []
+    completed_spans = []
+    for offset in range(0, len(pcm), 1600):
+        live.extend(stream.accept(pcm[offset : offset + 1600]))
+        completed_spans.extend(stream.activity.spans)
+    assert len(live) == 1
+    assert (live[0].start_ms, live[0].end_ms) == (0, 8000)
+    assert vad.flushes == 1
+    assert tuple(completed_spans) == (SpeechSpan(0, 8000),)
+    # 强制收口会结束当前语音段；后续帧重新开始累计下一段。
+    assert stream.activity.speech_detected is True
+    assert stream.activity.started_ms == 8000
+    # 9 秒里只有 281 个完整 512 点帧，剩下 64 点留在尾巴里等 flush。
+    assert stream.activity.active_ms == 992
+    assert stream.activity.spans == ()
+    assert stream.activity.speech_ms == 8992
+
+    tail = stream.flush()
+    assert len(tail) == 1
+    assert (tail[0].start_ms, tail[0].end_ms) == (8000, 9000)
+    assert stream.activity.speech_detected is False
+    assert stream.activity.started_ms is None
+    assert stream.activity.active_ms == 0
+    assert stream.activity.spans == (SpeechSpan(8000, 9000),)
+    assert stream.activity.speech_ms == 8992
+
+
+def test_silero_segmenter_new_detector_accepts_stream_config(monkeypatch, tmp_path):
+    """VAD 可用单独的流式配置新建检测器，不需要重新加载模型喵。"""
+    model = tmp_path / "silero_vad.onnx"
+    model.write_bytes(b"fake")
+    captured = []
+
+    class FakeDetector:
+        def __init__(self, config, buffer_size_in_seconds=30):
+            captured.append((config, buffer_size_in_seconds))
+
+    monkeypatch.setattr("bvr.vad.sherpa_onnx.VoiceActivityDetector", FakeDetector)
+    segmenter = SileroSegmenter(model, EngineConfig(max_speech_seconds=30))
+    stream_config = EngineConfig(
+        max_speech_seconds=8.0,
+        min_silence_ms=200,
+        vad_threshold=0.6,
+    )
+    segmenter.new_detector(stream_config)
+    config, buffer_size = captured[-1]
+    assert config.silero_vad.max_speech_duration == 8.0
+    assert config.silero_vad.min_silence_duration == pytest.approx(0.2)
+    assert config.silero_vad.threshold == pytest.approx(0.6)
+    assert buffer_size == 32

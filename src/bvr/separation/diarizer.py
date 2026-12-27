@@ -41,10 +41,14 @@ class SherpaDiarizer:
         min_cluster_weight_ratio: float = 0.03,
         min_solo_evidence_seconds: float = 1.0,
         max_speakers: int = 8,
+        batch_size: int = 1,
         num_threads: int = 2,
         provider: str = "cpu",
     ):
-        """校验参数并择一初始化自适应后端或 sherpa 离线 diarization 配置。"""
+        """校验参数并择一初始化自适应后端或 sherpa 离线 diarization 配置。
+
+        `batch_size` 只控制 adaptive 后端分段模型每次推理的窗口数；threshold 后端没有该参数。
+        """
         segmentation_model = Path(segmentation_model)
         embedding_model = Path(embedding_model)
         if not segmentation_model.is_file():
@@ -65,10 +69,13 @@ class SherpaDiarizer:
             raise ValueError("Diarization durations must be valid")
         if max_speakers < 1:
             raise ValueError("max_speakers must be positive")
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
 
         self.num_speakers = int(num_speakers)
         self.speaker_count_mode = speaker_count_mode
         self.boundary_padding_seconds = float(boundary_padding_seconds)
+        self.batch_size = int(batch_size)
         self._adaptive: AdaptivePyannoteDiarizer | None = None
         self._diarizer = None
         # 只有 adaptive 模式且没指定人数时才用自研后端；否则退回 sherpa 原生实现。
@@ -86,6 +93,7 @@ class SherpaDiarizer:
                 boundary_padding_seconds=boundary_padding_seconds,
                 num_threads=num_threads,
                 provider=provider,
+                batch_size=batch_size,
             )
             self.sample_rate = self._adaptive.sample_rate
             return

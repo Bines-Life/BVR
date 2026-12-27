@@ -8,6 +8,7 @@ from math import ceil
 import numpy as np
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .context import _DecomposerContext
 
 
@@ -90,7 +91,9 @@ def same_talker(
             if not tight_sum or np.any(active & (p > 0.90 * total)):
                 return False
             continue
-        vectors.append(engine._embedder.embed(normalize_level(samples), rate))
+        vectors.append(
+            _embed_engine_bounded(engine, normalize_level(samples), rate)
+        )
     # 至少要有两个独立的身份向量，否则谈不上交叉验证。
     if len(vectors) < 2:
         return False

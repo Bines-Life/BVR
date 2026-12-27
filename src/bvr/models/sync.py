@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..errors import ModelChecksumError, ModelUnavailableError
 from .manifest import (
-    ASR_ASSETS,
+    ASR_CORE_ASSETS,
     AUDIO_TAGGER_ARCHIVE,
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
@@ -70,12 +70,16 @@ def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) ->
 
 
 def ensure_asr_models(
-    models_dir: Path | str | None = None, *, download: bool = True
+    models_dir: Path | str | None = None,
+    *,
+    download: bool = True,
+    include_semantic: bool = True,
 ) -> Path:
     """校验独立 ASR 资产并返回它们的缓存根目录喵。
 
-    `models_dir` 为空时用 `default_models_dir()`；`download=True` 时全程持有下载锁，
-    只检查或安装 `ASR_ASSETS`（SenseVoice 模型、词表与 VAD），不会碰别的模型。
+    `models_dir` 为空时用 `default_models_dir()`；`download=True` 时全程持有下载锁。
+    必装 `ASR_CORE_ASSETS`（SenseVoice 模型、词表与 VAD）。默认还会安装 AudioSet
+    音效标签器，供流式转写识别纯背景/纯音乐；`include_semantic=False` 可跳过它。
     """
     root = (
         Path(models_dir).expanduser()
@@ -85,8 +89,15 @@ def ensure_asr_models(
     # 不下载就不需要加锁，用 `nullcontext` 占位保持分支结构一致。
     lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
     with lock:
-        for asset in ASR_ASSETS:
+        for asset in ASR_CORE_ASSETS:
             _ensure_file(asset, root, download, "bvr models download --asr-only")
+        if include_semantic:
+            _ensure_archive(
+                root,
+                AUDIO_TAGGER_ARCHIVE,
+                download=download,
+                display_name="流式语义门控模型",
+            )
     return root
 
 

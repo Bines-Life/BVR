@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
-from .audio import normalize_level
+from .audio import normalization_parameters
 from .config import EngineConfig
 from .errors import ModelError
 from .models import SPEAKER_MODEL_IDS, ModelPaths, speaker_model_components
@@ -122,7 +122,8 @@ class CamPlusEmbedder:
             raise ValueError("不能从空音频提取嵌入")
         with self._lock:
             stream = self._extractor.create_stream()
-            stream.accept_waveform(float(sample_rate), audio.tolist())
+            # sherpa-onnx 直接接收 float32 numpy 数组，省掉整段 Python list 副本喵。
+            stream.accept_waveform(float(sample_rate), audio)
             stream.input_finished()
             if not self._extractor.is_ready(stream):
                 raise ModelError("说话人嵌入模型输入不足或模型未就绪")
@@ -191,13 +192,14 @@ def extract_windows(
     固定窗长是为了让输入尺寸稳定；尾部不足一窗的补零，并降低其聚合权重。
     音频为空时返回空列表。
     """
-    audio = normalize_level(
-        samples,
+    audio = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
+    if len(audio) == 0:
+        return []
+    mean, gain, silent = normalization_parameters(
+        audio,
         target_rms_dbfs=config.target_rms_dbfs,
         peak_ceiling_dbfs=config.peak_ceiling_dbfs,
     )
-    if len(audio) == 0:
-        return []
     window = round(config.embedding_window_seconds * config.sample_rate)
     hop = round(config.embedding_hop_seconds * config.sample_rate)
     if len(audio) <= window:
@@ -214,7 +216,15 @@ def extract_windows(
     windows: list[EmbeddingWindow] = []
     for start in starts:
         actual_end = min(len(audio), start + window)
-        chunk = audio[start:actual_end]
+        # 归一化参数来自整段音频，但只在当前窗口上落地，避免长音频整段副本喵。
+        chunk = (
+            np.asarray(audio[start:actual_end], dtype=np.float64) - mean
+        ).astype(np.float32)
+        if silent:
+            chunk.fill(0.0)
+        else:
+            np.multiply(chunk, gain, out=chunk)
+            np.clip(chunk, -1.0, 1.0, out=chunk)
         padded_end = start + window
         if len(chunk) < window:
             chunk = np.pad(chunk, (0, window - len(chunk)))

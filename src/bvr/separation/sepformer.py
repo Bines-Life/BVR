@@ -22,6 +22,10 @@ class SepFormerSeparator:
     sample_rate = 16000
     model_sample_rate = 8000
     num_sources = 3
+    # 单次模型推理的输入上限；超过后按 8 秒窗口重叠拼接，避免激活内存随音频长度增长喵。
+    _MAX_DIRECT_SECONDS = 10.0
+    _CHUNK_SECONDS = 8.0
+    _CHUNK_OVERLAP_SECONDS = 2.0
 
     def __init__(self, model_dir: Path | str):
         """校验模型文件齐全后加载 SpeechBrain 模型，固定在 CPU 上跑。"""
@@ -53,6 +57,36 @@ class SepFormerSeparator:
         audio = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
         if len(audio) == 0:
             return tuple(np.zeros(0, dtype=np.float32) for _ in range(self.num_sources))
+        max_direct = max(1, round(self._MAX_DIRECT_SECONDS * self.sample_rate))
+        if len(audio) <= max_direct:
+            return self._separate_direct(audio)
+        return self._separate_chunked(audio)
+
+    def separate_bounded(
+        self, samples: np.ndarray, *, max_seconds: float
+    ) -> tuple[np.ndarray, ...]:
+        """按调用方指定的单次时长上限分离，供局部验证路径主动压低峰值内存喵。"""
+        audio = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
+        if len(audio) == 0:
+            return tuple(np.zeros(0, dtype=np.float32) for _ in range(self.num_sources))
+        limit = max(1, round(max_seconds * self.sample_rate))
+        if len(audio) <= limit:
+            return self._separate_direct(audio)
+        return self._separate_chunked(audio, chunk_samples=limit)
+
+    @staticmethod
+    def _crossfade_ramp(length: int, *, rising: bool) -> np.ndarray:
+        """返回两端为 0 的余弦交叉淡化曲线喵。"""
+        if length <= 0:
+            return np.ones(0, dtype=np.float32)
+        if length == 1:
+            return np.ones(1, dtype=np.float32)
+        phase = np.linspace(0.0, np.pi, length, dtype=np.float32)
+        ramp = 0.5 - 0.5 * np.cos(phase)
+        return np.ascontiguousarray(ramp if rising else ramp[::-1], dtype=np.float32)
+
+    def _separate_direct(self, audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """对不超过单次上限的连续片段直接跑一次 SepFormer 喵。"""
         # 16 kHz 降到 8 kHz 送模型，用 gcd 约分得到最简重采样比。
         downsampled = resample_poly(
             audio,
@@ -79,3 +113,48 @@ class SepFormerSeparator:
                 np.ascontiguousarray(upsampled[: len(audio)], dtype=np.float32)
             )
         return tuple(separated)
+
+    def _separate_chunked(
+        self, audio: np.ndarray, *, chunk_samples: int | None = None
+    ) -> tuple[np.ndarray, ...]:
+        """把长音频切成重叠块逐块分离，再按交叉淡化权重拼回完整长度喵。"""
+        if chunk_samples is None:
+            chunk_samples = max(1, round(self._CHUNK_SECONDS * self.sample_rate))
+        overlap_samples = min(
+            max(1, chunk_samples - 1),
+            max(1, round(self._CHUNK_OVERLAP_SECONDS * self.sample_rate)),
+        )
+        chunks: list[tuple[int, int]] = []
+        start = 0
+        while start < len(audio):
+            end = min(len(audio), start + chunk_samples)
+            chunks.append((start, end))
+            if end == len(audio):
+                break
+            start = end - overlap_samples
+        sums = [
+            np.zeros(len(audio), dtype=np.float32) for _ in range(self.num_sources)
+        ]
+        weights = np.zeros(len(audio), dtype=np.float32)
+        for index, (start, end) in enumerate(chunks):
+            stems = self._separate_direct(audio[start:end])
+            if len(stems) != self.num_sources:
+                raise ModelError(
+                    f"SepFormer 输出通道数异常：期望 {self.num_sources}，实际 {len(stems)}"
+                )
+            weight = np.ones(end - start, dtype=np.float32)
+            if index > 0:
+                overlap = min(len(weight), chunks[index - 1][1] - start)
+                if overlap > 0:
+                    weight[:overlap] *= self._crossfade_ramp(overlap, rising=True)
+            if index + 1 < len(chunks):
+                overlap = min(len(weight), end - chunks[index + 1][0])
+                if overlap > 0:
+                    weight[-overlap:] *= self._crossfade_ramp(overlap, rising=False)
+            for stem, accumulator in zip(stems, sums, strict=True):
+                accumulator[start:end] += stem * weight
+            weights[start:end] += weight
+        valid = weights > 1e-8
+        for accumulator in sums:
+            np.divide(accumulator, weights, out=accumulator, where=valid)
+        return tuple(sums)

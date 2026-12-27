@@ -14,7 +14,7 @@ from ..embedding import l2_normalize
 from ..gallery import GallerySearchSnapshot, decide_match
 from ..timeline import merge_intervals
 from ..types import RecognitionStatus
-from .audio_ops import _fade_regions
+from .audio_ops import _embed_bounded, _fade_regions
 from .constants import _WINDOWED_SEPARATION_WINDOW_SECONDS
 from .context import _DecomposerContext
 from .gallery_overlap import _speech_band, share_upper_band
@@ -132,12 +132,14 @@ def _dominant_samples(
         excerpt = mixture[audible[i] & (power[i] >= 2 * power[1 - i])]
         if len(excerpt) < minimum:
             return []
-        vector = engine._identity_embedder.embed(
+        vector = _embed_bounded(
+            engine._identity_embedder,
             normalize_level(
                 excerpt,
                 target_rms_dbfs=cfg.target_rms_dbfs,
                 peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
             ),
+            cfg,
             rate,
         )
         ranked = profiles.search(vector, top_k=2)

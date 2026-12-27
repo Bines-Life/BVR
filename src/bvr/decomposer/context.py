@@ -5,6 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
+from ..progress import ProgressTracker
 from .config import DecompositionConfig
 from .types import _MusicFirstState
 
@@ -56,7 +59,58 @@ class _DecomposerContext:
     _identity_config: EngineConfig
     _identity_embedder: SpeakerEmbedder
     _gallery_warning: str
+    _progress_tracker: ProgressTracker | None
+    _speech_progress_span: tuple[float, float]
 
     def __getattr__(self, name: str) -> Any:
         """未知属性一律抛出 `AttributeError`，只做类型兜底不兜功能喵。"""
         raise AttributeError(name)
+
+    def _progress_start(self, stage: str, detail: str = "") -> None:
+        """开始一个顶层阶段；没有进度回调时什么也不做喵。"""
+        tracker = getattr(self, "_progress_tracker", None)
+        if tracker is not None:
+            tracker.start(stage, detail=detail)
+
+    def _progress_update(
+        self, stage: str, fraction: float | None, detail: str = ""
+    ) -> None:
+        """更新顶层阶段进度；``fraction=None`` 表示当前步骤无法细分喵。"""
+        tracker = getattr(self, "_progress_tracker", None)
+        if tracker is not None:
+            tracker.update(stage, fraction, detail=detail)
+
+    def _progress_finish(self, stage: str, detail: str = "") -> None:
+        """结束一个顶层阶段；没有进度回调时什么也不做喵。"""
+        tracker = getattr(self, "_progress_tracker", None)
+        if tracker is not None:
+            tracker.finish(stage, detail=detail)
+
+    def _conventional_progress(self, fraction: float | None, detail: str = "") -> None:
+        """把常规分轨内部的 0~1 进度映射到语音阶段的一段区间喵。"""
+        if fraction is None:
+            self._progress_update("speech", None, detail)
+            return
+        low, high = getattr(self, "_speech_progress_span", (0.08, 0.68))
+        bounded = min(1.0, max(0.0, float(fraction)))
+        self._progress_update("speech", low + (high - low) * bounded, detail)
+
+    def _embed_bounded(
+        self,
+        samples: np.ndarray,
+        sample_rate: int | None = None,
+        *,
+        embedder: SpeakerEmbedder | None = None,
+        config: EngineConfig | None = None,
+    ) -> np.ndarray:
+        """提取声纹时把长音频切成定长窗口，避免全上下文推理占用随长度增长喵。"""
+        from .audio_ops import _embed_engine_bounded
+
+        rate = self.sample_rate if sample_rate is None else sample_rate
+        return _embed_engine_bounded(
+            self,
+            samples,
+            rate,
+            embedder=self._embedder if embedder is None else embedder,
+            config=self._engine_config if config is None else config,
+        )

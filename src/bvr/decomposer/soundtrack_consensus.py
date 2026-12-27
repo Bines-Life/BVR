@@ -4,6 +4,7 @@ import numpy as np
 from scipy.ndimage import maximum_filter1d
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .soundtrack_pair import _same_turn
 from .sung_evidence import correlation, scores
 
@@ -80,7 +81,7 @@ def consensus_turn(engine, full, voice, lo, hi, cues, *, known_song, proposals=N
         return None
     blind = engine._blind_separator.separate(voice)
     opts = []
-    emb = lambda z: engine._embedder.embed(normalize_level(z), r)
+    emb = lambda z: _embed_engine_bounded(engine, normalize_level(z), r)
     for j in range(2):
         z, singer = pair[j], pair[1 - j]
         if scores(engine, z)["speech"] < 0.85:

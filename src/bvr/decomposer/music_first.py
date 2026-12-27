@@ -78,11 +78,22 @@ class MusicFirstMixin(_DecomposerContext):
             return None
         sample_rate = int(getattr(self, "sample_rate", 16000))
         duration = len(mixture_scaled) / float(sample_rate)
+        self._progress_update("speech", 0.02, "正在扫描音乐与语音")
+
+        def scan_progress(done: int, total: int) -> None:
+            """把语义帧扫描进度映射到语音阶段的 2%~8%喵。"""
+            self._progress_update(
+                "speech",
+                0.02 + 0.06 * done / max(1, total),
+                f"扫描音频帧 {done}/{total}",
+            )
+
         analyzer = SoundscapeAnalyzer(
             semantic,
             window_seconds=cfg.event_window_seconds,
             hop_seconds=cfg.event_hop_seconds,
             confidence_threshold=cfg.event_threshold,
+            progress=scan_progress,
         )
         mixture_frames = tuple(analyzer.frames(mixture_scaled, sample_rate))
         strong_music_seconds = 0.0
@@ -100,19 +111,27 @@ class MusicFirstMixin(_DecomposerContext):
             duration * _MUSIC_FIRST_MIN_MUSIC_EVIDENCE_RATIO,
         )
         if strong_music_seconds < required_music_seconds:
+            self._progress_update("speech", 0.08, "未检出持续音乐，转用常规分轨")
             return None
         # 分离失败或者模型报错就当没事发生，乖乖回退到常规路线，别在这里炸掉。
+        self._progress_update("speech", None, "正在分离人声与伴奏")
         try:
             raw_vocals, raw_accompaniment = music.separate(mixture_scaled, sample_rate)
         except (ModelError, OSError, RuntimeError, ValueError):
+            self._progress_update("speech", 0.09, "音乐分离失败，转用常规分轨")
             return None
         fitted = _fit_music_stems(mixture_scaled, raw_vocals, raw_accompaniment)
         if fitted is None:
+            self._progress_update("speech", 0.09, "音乐分离拟合失败，转用常规分轨")
             return None
         vocals_scaled, accompaniment_scaled, reconstruction_error = fitted
+        # 原始 Spleeter stem 已经拟合完，长音频下没必要继续占着两份整轨副本喵。
+        del raw_vocals, raw_accompaniment, fitted
         # 重建误差超标说明两条 stem 解释不了原 mixture，宁可不用喵。
         if reconstruction_error > _MUSIC_FIRST_MAX_RECONSTRUCTION_ERROR:
+            self._progress_update("speech", 0.09, "音乐分离误差偏大，转用常规分轨")
             return None
+        self._progress_update("speech", 0.12, "正在检测人声活动")
         # 先粗检人声活动，再补回孤立轻声短句，最后看总时长够不够继续。
         activity = _detect_vocal_activity(
             vocals_scaled, accompaniment_scaled, sample_rate
@@ -142,6 +161,7 @@ class MusicFirstMixin(_DecomposerContext):
             padding=cfg.diarization_boundary_padding_seconds,
             duration=duration,
         )
+        self._progress_update("speech", 0.16, "正在识别人声区域")
         # 活动检测本身已经带了保守的帧级保护，这里别再把整段静音/音乐保护算进 speech clip；
         # 不然短 turn 会从伴奏里就开始，人声还没出来呢，杂鱼。
         speech_regions = [
@@ -151,6 +171,7 @@ class MusicFirstMixin(_DecomposerContext):
         ]
         # 长 speech 区间里可能藏着换人，交给相似度切分试着把两个说话人拆开喵。
         if speech_regions:
+            self._progress_update("speech", None, "正在按说话人切分人声")
             speech_regions = _split_music_first_speech_regions(
                 speech_regions,
                 vocals_scaled,
@@ -160,6 +181,7 @@ class MusicFirstMixin(_DecomposerContext):
                 sample_rate,
                 similarity_threshold=cfg.music_first_speaker_similarity,
             )
+        self._progress_update("speech", 0.22, "正在整理人声片段")
         vocal_music_regions = [
             (region, start, end)
             for region, start, end in padded_regions
@@ -240,6 +262,7 @@ class MusicFirstMixin(_DecomposerContext):
         overlap_detected = False
         # 有 diarizer 也有 speech 区间时才跑重叠检测，process 抛异常就当作没检测到喵。
         if diarizer is not None and speech_regions:
+            self._progress_update("speech", None, "正在检测说话人重叠")
             try:
                 overlap_result = diarizer.process(
                     normalize_level(
@@ -261,8 +284,11 @@ class MusicFirstMixin(_DecomposerContext):
                 )
             except (BvrError, OSError, RuntimeError, ValueError):
                 overlap_detected = False
+        self._progress_update("speech", 0.26, "重叠检测完成，正在整理说话人轨")
         # 检测到两个说话人重叠：先走常规 overlap separation，成功就给 candidate 补上来源标记喵。
         if overlap_detected:
+            self._speech_progress_span = (0.28, 0.62)
+            self._progress_update("speech", 0.28, "检测到重叠，正在分离重叠说话人")
             conventional = self._extract_conventional_speech_tracks(speech_vocal_scaled)
             conventional_candidates, _, conventional_warnings = conventional
             if conventional_candidates:
@@ -293,9 +319,11 @@ class MusicFirstMixin(_DecomposerContext):
             else:
                 unresolved_overlap = True
                 warnings.append("possible_unresolved_overlap")
+            self._progress_update("speech", 0.64, "重叠分离完成，正在整理分轨")
 
         # overlap 没走通或者压根没检测到重叠，就回到 turn 分组这条路喵。
         if not candidates:
+            self._progress_update("speech", None, "正在按说话人分组")
             candidates, turn_warnings, conservative_embedding_fallbacks = (
                 _group_music_first_turns(
                     speech_regions,
@@ -307,6 +335,7 @@ class MusicFirstMixin(_DecomposerContext):
                     sample_rate,
                 )
             )
+            self._progress_update("speech", 0.67, "说话人分组完成")
             warnings.extend(turn_warnings)
             if getattr(self, "_gallery", None) is not None:
                 warnings.extend(self._assign_known_identities(candidates))
@@ -318,6 +347,7 @@ class MusicFirstMixin(_DecomposerContext):
             and self._gallery is not None
             and self._blind_separator is not None
         ):
+            self._progress_update("speech", None, "正在匹配声纹")
             try:
                 pair = recover_short_gallery_tracks(
                     self,
@@ -362,11 +392,13 @@ class MusicFirstMixin(_DecomposerContext):
                 if ambiguous:
                     warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
                 conservative_embedding_fallbacks = 0
+        self._progress_update("speech", 0.70, "音乐优先分轨完成")
         # 残差 = 原 mixture 减掉全部 speech candidate，再减掉 vocal_music 段喵。
         residual = mixture_scaled.copy()
         for candidate in candidates:
-            residual = residual - candidate.audio
-        residual = np.ascontiguousarray(residual - vocal_music_audio, dtype=np.float32)
+            residual -= candidate.audio
+        residual -= vocal_music_audio
+        residual = np.ascontiguousarray(residual, dtype=np.float32)
         # 把这一轮的结果打包成 state，留给后面的 overlap 重试和 stereo 路线用。
         self._music_first_state = _MusicFirstState(
             vocals_scaled=vocals_scaled,

@@ -13,7 +13,7 @@ from ..embedding import l2_normalize
 from ..gallery import GallerySearchSnapshot, decide_match
 from ..separation import SepFormerSeparator
 from ..types import RecognitionStatus
-from .audio_ops import _fade_regions, _frame_activity_intervals
+from .audio_ops import _embed_bounded, _fade_regions, _frame_activity_intervals
 from .context import _DecomposerContext
 from .types import _SpeechCandidate
 
@@ -76,7 +76,12 @@ def _rank_audio(
         target_rms_dbfs=cfg.target_rms_dbfs,
         peak_ceiling_dbfs=cfg.peak_ceiling_dbfs,
     )
-    vector = engine._identity_embedder.embed(piece, engine.sample_rate)
+    vector = _embed_bounded(
+        engine._identity_embedder,
+        piece,
+        cfg,
+        engine.sample_rate,
+    )
     ranked = gallery.search(vector, top_k=2)
     if local_reference is not None:
         # 文件本地的说话人会以同一个 mask 和次高差距标准参与竞争；

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .context import _DecomposerContext
 from .sung_evidence import correlation
 from .types import _SpeechCandidate
@@ -42,7 +43,9 @@ def holds_identity(
             return False
         halves.append(
             [
-                engine._embedder.embed(normalize_level(a), engine.sample_rate)
+                _embed_engine_bounded(
+                    engine, normalize_level(a), engine.sample_rate
+                )
                 for a in np.array_split(active, 2)
             ]
         )
@@ -106,7 +109,9 @@ def retained_voice_with_interjection(
             return False
         vectors.append(
             [
-                engine._embedder.embed(normalize_level(z[pos]), engine.sample_rate)
+                _embed_engine_bounded(
+                    engine, normalize_level(z[pos]), engine.sample_rate
+                )
                 for z in (primary, child)
             ]
         )
