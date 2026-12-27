@@ -68,6 +68,7 @@ PROJECT_DIR/
 
 | 选项 | 说明 |
 | --- | --- |
+| `--identity-review auto\|on\|off` | 用最终匿名轨的多次发言复核错拆/错并；默认仅复用本地已缓存的双模型。[阈值、评测与边界](SPEAKER_IDENTITY_REVIEW.md) |
 | `--num-speakers N` | 已知人数，约束日志聚类数 |
 | `--max-speakers N` | 最大提取轨数，默认 8 |
 | `--speaker-count-mode adaptive\|threshold` | 默认自适应估计；`threshold` 使用旧的固定阈值聚类 |

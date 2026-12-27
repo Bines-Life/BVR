@@ -170,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["campplus", "eres2net_base"],
         default="eres2net_base",
     )
+    decompose.add_argument(
+        "--identity-review",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="最终匿名声纹拆并：auto 仅用本地双模型；on 要求模型就绪；off 保留旧分轨",
+    )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
     decompose.add_argument(

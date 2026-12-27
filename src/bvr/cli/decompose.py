@@ -38,6 +38,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         enable_event_tracks=not args.no_events,
         single=args.single,
         voiceprint_model=args.voiceprint_model,
+        identity_review=args.identity_review,
         gallery_guided=args.gallery_guided,
         diarization_embedding=args.diarization_embedding,
         use_full_context_embedding=not args.no_full_context_embedding,

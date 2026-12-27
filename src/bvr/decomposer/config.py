@@ -76,9 +76,14 @@ class DecompositionConfig:
     recover_dialogue_gaps: bool = False
     legacy_raw_context: bool = False
     gallery_guided: bool = False
+    identity_review: str = (
+        "auto"  # cached dual-model review; 'on' explicitly requests required models
+    )
 
     def __post_init__(self) -> None:
         """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
+        if self.identity_review not in ("auto", "on", "off"):
+            raise ValueError("identity_review 必须是 auto、on 或 off")
         if self.single not in SINGLE_MODES:
             raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
         # 只要说话人轨时不需要音乐分离和事件分类，顺手关掉还能省下模型加载与推理。

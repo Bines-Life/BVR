@@ -25,7 +25,7 @@ from ..audio import (
     rms_dbfs,
 )
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
-from ..embedding import load_speaker_embedder
+from ..embedding import SpeakerEmbedder, load_speaker_embedder
 from ..errors import BvrError, GalleryError, ModelError, ModelMismatchError
 from ..gallery import Gallery
 from ..models import (
@@ -67,6 +67,7 @@ from .crowded_vocal_bus import recover_crowded_bus
 from .echo_recovery import recover_echo
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
+from .identity_review import review_tracks
 from .mix_stems import remix_tracks
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
@@ -177,6 +178,7 @@ class Decomposer(
         needs_film_model = cfg.cinematic_vocals or cfg.single == "remix"
         if needs_film_model and find_spec("torch") is None:
             raise ModelError("影视音乐分离需要 PyTorch，请安装 bvr[sepformer]")
+        self._review_embedders: list[SpeakerEmbedder] | None = None
         self._cinematic: CinematicSeparator | None = None
         self.models: ModelPaths = ensure_models(
             self._models_dir,
@@ -329,6 +331,66 @@ class Decomposer(
             else:
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
         self._progress_update("prepare", 0.9, "模型已就绪")
+
+    def _review_speaker_tracks(
+        self, tracks: list[_RenderedTrack]
+    ) -> tuple[list[_RenderedTrack], dict]:
+        from ..models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
+
+        cfg = self.config
+        if (
+            cfg.identity_review == "off"
+            or cfg.num_speakers != -1
+            or self._gallery is not None
+            or self._gallery_warning
+            or cfg.single == "vocal"
+            or not cfg.enable_blind_speaker_discovery
+        ):
+            return tracks, {"status": "disabled_or_fixed_identity"}
+        if not any(t.kind == TrackKind.SPEECH and len(t.clips) >= 3 for t in tracks):
+            return tracks, {"status": "insufficient_turns"}
+        if self._review_embedders is None:
+            root = self.models.campplus.parent
+            if cfg.identity_review == "auto" and not all(
+                (root / m.filename).is_file()
+                for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
+            ):
+                return tracks, {"status": "missing_cached_models"}
+            try:
+                paths = ensure_models(
+                    root,
+                    include_eres2net=True,
+                    include_wespeaker_en=True,
+                    include_denoiser=False,
+                    include_semantic=False,
+                    download=cfg.identity_review == "on" and cfg.auto_download,
+                )
+                self._review_embedders = [
+                    self._embedder
+                    if name == cfg.voiceprint_model
+                    else load_speaker_embedder(
+                        paths, replace(self._engine_config, embedding_model=name)
+                    )[0]
+                    for name in ("eres2net_base", "wespeaker_en_r34_lm")
+                ]
+            except (BvrError, RuntimeError, OSError, ValueError) as exc:
+                if cfg.identity_review == "on":
+                    raise
+                return tracks, {
+                    "status": "models_unavailable",
+                    "reason": type(exc).__name__,
+                }
+        reviewed, changes = review_tracks(
+            tracks,
+            self.sample_rate,
+            [m.embed for m in self._review_embedders],
+            cfg.max_speakers,
+        )
+        return reviewed, {
+            "status": "reviewed",
+            "changes": changes,
+            "recipe": "eres2net-wespeaker-turns-v1",
+        }
 
     def _remix_music_head(self, samples: np.ndarray) -> np.ndarray:
         if self._cinematic is None:
@@ -488,6 +550,9 @@ class Decomposer(
         )
         self._progress_update("speech", 0.97, "正在渲染语音轨")
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        self._progress_update("speech", 0.99, "正在复核跨话轮说话人身份")
+        rendered_tracks, identity_audit = self._review_speaker_tracks(rendered_tracks)
+        final_speakers = sum(t.kind == TrackKind.SPEECH for t in rendered_tracks)
         self._progress_finish("speech", "语音分轨已完成")
         music_first = self._music_first_state
         if music_first is not None and (
@@ -650,9 +715,11 @@ class Decomposer(
             warnings=tuple(dict.fromkeys(warnings)),
             models=used_models,
             processing_seconds=round(time.monotonic() - started, 3),
-            metadata=self._build_project_metadata(
-                tracks, candidates, music_first, gain
-            ),
+            metadata={
+                **self._build_project_metadata(tracks, candidates, music_first, gain),
+                "speakers_extracted": final_speakers,
+                "identity_review": identity_audit,
+            },
         )
         (output / "timeline.json").write_text(
             json.dumps(project.to_dict(), ensure_ascii=False, indent=2) + "\n",
