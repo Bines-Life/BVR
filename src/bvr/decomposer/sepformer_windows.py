@@ -135,7 +135,6 @@ class SepFormerWindowMixin(_DecomposerContext):
         for chunk_id, start in enumerate(starts):
             end = min(total_samples, start + window_samples)
             segment = mixture[start:end]
-            raw_stems = self._blind_separator.separate(segment)
             self._conventional_progress(
                 cursor + (span_end - cursor) * (chunk_id + 1) / len(starts),
                 f"滑窗分离 {chunk_id + 1}/{len(starts)}",
@@ -145,6 +144,7 @@ class SepFormerWindowMixin(_DecomposerContext):
             # 整段近似静音时跳过，后面做归一化会除以零呢。
             if mixture_norm <= 1e-12:
                 continue
+            raw_stems = self._blind_separator.separate(segment)
             # 每个 stem 先做长度对齐、去直流，再找出活跃采样点并算它与混合信号的相关性。
             prepared: list[
                 tuple[

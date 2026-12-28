@@ -64,6 +64,27 @@ PROJECT_DIR/
 
 复跑对照：`python benchmarks/independent_stems.py SOURCES MODELS NEW_OUTPUT` 在同一版本、同一组权重上分别运行 `all` 和 `remix`，保存每个真实导出的 WAV 与 `scores.json`。`SOURCES` 是 `mandarin_soundtracks.py --extra-pairs` 准备的素材目录。加 `--field-recordings /path/to/ESC-50/audio` 可改跑三段实录环境声控制；脚本固定文件及哈希，不自动下载录音。分数包含逐源 SI-SDR、跨轨投影系数和重建误差；缺轨记录为 null，不是零误差。
 
+### 分阶段计时与 Apple GPU
+
+Apple Silicon 上可在 GUI「处理配置」勾选「Apple GPU 加速多人分轨（MPS）」，或执行 `bvr decompose INPUT --out PROJECT_DIR --single remix --separator-device mps`。仅 SepFormer 使用 GPU；声纹、标签器、BandIt 和 ASR 的设备不变。不减少滑窗、不改人数、不关闭复核。CPU 仍是默认值，适合不支持 MPS 的环境或需要沿用原数值路径的回归。选择 MPS 而设备不可用或盲分离前端启动失败时会报错，不以跳过盲分离代替加速。
+
+`timeline.json` 的 `metadata.stage_seconds` 分别记录音频准备、语音分轨、身份复核、背景/混音、WAV 写出耗时。计时从 `decompose()` 开始，不含构造引擎加载模型、最后写清单或另行运行的 ASR。复测可用 `python benchmarks/decompose_speed.py AUDIO MODELS NEW_OUTPUT --device cpu`，再用同一文件、同一线程数和新目录将 `cpu` 换为 `mps`；脚本另记模型初始化和整体墙钟时间。异设备浮点结果可能略有不同，应同时比较每轨波形、片段边界和声纹决策。
+
+离线工程转写遇到带 clips 的稀疏 WAV 时，仅解码标注附近并保留重采样的滤波上下文；短轨、密集轨和普通媒体使用原路径。`python benchmarks/sparse_asr_speed.py PROJECT MODELS` 可在不写字幕的情况下交替比较全读和稀疏读，核对文字和时间戳。
+
+#### 实测：多人对白和配乐混合的视频
+
+同一台 Apple Silicon Mac，使用离线模型，启用 `remix` 和双模型身份复核。下表区分初始化口径；未运行的组合不从片段外推。
+
+| 对照 | 旧版 CPU（57c55ef） | 新版 CPU | 新版 MPS |
+| --- | ---: | ---: | ---: |
+| 完整 299.166 秒视频，分轨、混音、写 WAV（不含引擎初始化和 ASR） | 1240.119 s | 未重跑 | 570.847 s |
+| 同片开头 42 秒，含引擎初始化，2 线程 | 141.338 s | 133.477 s | 57.652 s |
+
+整片旧值来自同素材、同配置的历史导出；42 秒的新版 CPU/MPS 对照串行运行，每种一次。短片纯 CPU 少用 5.6%，不能据此推断所有文件；短片背景阶段约 16 秒，切换 MPS 并没有缩短它。整片 MPS 下，语音分轨 374.15 秒、身份复核 2.10 秒、背景/混音 190.31 秒。整片仍为六条对白：02 合并 05，其余编号不变；母带逐样本相同，各轨的片段边界一致，派生轨相对 L2 差异最大 0.0552%。这不是所有波形都逐位相同，也不是对未知输入的质量保证。
+
+另以 5 个有独立参考轨的双人、三人中英重叠混音比较 SepFormer 前端，逐说话人 SI-SDR 改善量在 CPU/MPS 间最大差约 0.000025 dB（不是整条流水线的评分）。在六条原视频对白轨上，另用同一个已加载的 SenseVoice 交替执行全读、稀疏、稀疏、全读：均值 2.736 → 2.391 秒，65 条字幕的文字和时间戳一致。字幕耗时不计入表内分轨数据。
+
 ## 关键选项
 
 | 选项 | 说明 |

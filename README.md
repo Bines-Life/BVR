@@ -72,6 +72,7 @@ bvr decompose input.wav --out project/ --gallery voices.sqlite3 # 可选：给�
 bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 bvr decompose input.wav --out project/ --no-music --no-events
 bvr decompose reverb.wav --out project/ --continuous-sepformer-stems   # 混响/噪声场景
+bvr decompose video.mp4 --out project/ --single remix --separator-device mps  # Apple Silicon 多人分轨加速，默认 cpu
 bvr decompose video.mp4 --out project/ --overwrite --json
 ```
 

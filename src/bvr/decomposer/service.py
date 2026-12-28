@@ -19,10 +19,8 @@ import soundfile as sf
 
 from ..audio import (
     AudioInput,
-    load_audio,
-    load_master_audio,
-    peak_dbfs,
-    rms_dbfs,
+    levels_dbfs,
+    load_audio_pair,
 )
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
 from ..embedding import SpeakerEmbedder, load_speaker_embedder
@@ -266,12 +264,16 @@ class Decomposer(
         if cfg.enable_blind_speaker_separation:
             separator_dir = self.models.sepformer_libri3mix
             if separator_dir is None:
+                if cfg.separator_device != "cpu":
+                    raise ModelError("显式 GPU 分离需要安装 bvr[sepformer] 并准备模型")
                 self._blind_separation_warning = (
                     "blind_speaker_separation_unavailable:install bvr[sepformer]"
                 )
             else:
                 try:
-                    self._blind_separator = SepFormerSeparator(separator_dir)
+                    self._blind_separator = SepFormerSeparator(
+                        separator_dir, device=cfg.separator_device
+                    )
                 except (
                     ImportError,
                     ModelError,
@@ -279,6 +281,10 @@ class Decomposer(
                     RuntimeError,
                     ValueError,
                 ) as exc:
+                    if cfg.separator_device != "cpu":
+                        raise ModelError(
+                            f"无法在 {cfg.separator_device} 初始化 SepFormer：{exc}"
+                        ) from exc
                     self._blind_separation_warning = (
                         f"blind_speaker_separation_unavailable:{exc}"
                     )
@@ -397,7 +403,7 @@ class Decomposer(
             from ..separation.cinematic import CinematicSeparator
 
             self._cinematic = CinematicSeparator(self.models.cinematic)
-        return self._cinematic.separate(samples)[1]
+        return self._cinematic.music_only(samples)
 
     def _open_identity_gallery(self, path: Path) -> None:
         """打开声纹库，并让 identity embedder 与库里记录的模型配方保持一致。
@@ -476,11 +482,11 @@ class Decomposer(
                 (output / name).unlink(missing_ok=True)
         output.mkdir(parents=True, exist_ok=True)
         self._progress_update("prepare", 0.92, "正在读取并解码音频")
-        master = load_master_audio(source)
-        analysis = load_audio(source, target_rate=self.sample_rate)
+        master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
         mixture = analysis.samples
         mixture_scaled, gain = _normalized_with_gain(mixture)
         duration = master.duration_seconds
+        decoded_at = time.monotonic()
         self._progress_finish("prepare", "音频已就绪")
 
         # 主流程：抽取语音候选后，依次尝试音乐重叠、节目对白、立体声、回声、单人/轮流等恢复手段喵。
@@ -550,8 +556,10 @@ class Decomposer(
         )
         self._progress_update("speech", 0.97, "正在渲染语音轨")
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        speech_at = time.monotonic()
         self._progress_update("speech", 0.99, "正在复核跨话轮说话人身份")
         rendered_tracks, identity_audit = self._review_speaker_tracks(rendered_tracks)
+        review_at = time.monotonic()
         final_speakers = sum(t.kind == TrackKind.SPEECH for t in rendered_tracks)
         self._progress_finish("speech", "语音分轨已完成")
         music_first = self._music_first_state
@@ -621,6 +629,7 @@ class Decomposer(
             warnings.extend(mix_warnings)
         else:
             rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
+        background_at = time.monotonic()
         self._progress_finish("background", "背景分析已完成")
 
         # Legacy stems are PCM24. Independent stems keep float headroom for summation.
@@ -631,6 +640,7 @@ class Decomposer(
         tracks_dir = output / "tracks"
         tracks_dir.mkdir(parents=True, exist_ok=True)
         full_duration_ms = round(duration * 1000)
+        master_rms, master_peak = levels_dbfs(np.mean(master.samples, axis=1))
         master_track = Track(
             track_id="master",
             kind=TrackKind.MASTER,
@@ -644,8 +654,8 @@ class Decomposer(
                 TimelineClip(0, full_duration_ms, labels=("master",), confidence=1.0),
             ),
             confidence=1.0,
-            rms_dbfs=rms_dbfs(np.mean(master.samples, axis=1)),
-            peak_dbfs=peak_dbfs(np.mean(master.samples, axis=1)),
+            rms_dbfs=master_rms,
+            peak_dbfs=master_peak,
             notes=("unedited decoded source; all derived tracks align to t=0",),
         )
         tracks: list[Track] = [master_track]
@@ -673,6 +683,7 @@ class Decomposer(
                 master.sample_rate,
                 subtype="FLOAT" if remix else "PCM_24",
             )
+            track_rms, track_peak = levels_dbfs(output_audio)
             tracks.append(
                 Track(
                     track_id=item.track_id,
@@ -688,8 +699,8 @@ class Decomposer(
                     display_name=item.display_name,
                     confidence=float(np.clip(item.confidence, 0.0, 1.0)),
                     identity_score=item.identity_score,
-                    rms_dbfs=rms_dbfs(output_audio),
-                    peak_dbfs=peak_dbfs(output_audio),
+                    rms_dbfs=track_rms,
+                    peak_dbfs=track_peak,
                     models=item.models,
                     notes=item.notes,
                 )
@@ -719,6 +730,19 @@ class Decomposer(
                 **self._build_project_metadata(tracks, candidates, music_first, gain),
                 "speakers_extracted": final_speakers,
                 "identity_review": identity_audit,
+                "separator_device": self.config.separator_device
+                if self._blind_separator is not None
+                else None,
+                "stage_seconds": {
+                    key: round(value, 4)
+                    for key, value in (
+                        ("prepare_audio", decoded_at - started),
+                        ("speech", speech_at - decoded_at),
+                        ("identity_review", review_at - speech_at),
+                        ("background_remix", background_at - review_at),
+                        ("write_wavs", time.monotonic() - background_at),
+                    )
+                },
             },
         )
         (output / "timeline.json").write_text(

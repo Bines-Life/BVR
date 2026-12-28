@@ -80,8 +80,16 @@ class DecompositionConfig:
         "auto"  # cached dual-model review; 'on' explicitly requests required models
     )
 
+    separator_device: str = (
+        "cpu"  # torch SepFormer only; other models keep their own provider
+    )
+
     def __post_init__(self) -> None:
         """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
+        if self.separator_device not in ("cpu", "mps"):
+            raise ValueError("separator_device 必须是 cpu 或 mps")
+        if self.separator_device != "cpu" and not self.enable_blind_speaker_separation:
+            raise ValueError("separator_device=mps 需要开启 SepFormer")
         if self.identity_review not in ("auto", "on", "off"):
             raise ValueError("identity_review 必须是 auto、on 或 off")
         if self.single not in SINGLE_MODES:

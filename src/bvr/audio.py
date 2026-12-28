@@ -84,9 +84,7 @@ def _rms_and_peak(samples: np.ndarray, *, mean: float = 0.0) -> tuple[float, flo
     energy = 0.0
     peak = 0.0
     for start in range(0, len(flat), _STAT_CHUNK_SAMPLES):
-        chunk = np.asarray(
-            flat[start : start + _STAT_CHUNK_SAMPLES], dtype=np.float64
-        )
+        chunk = np.asarray(flat[start : start + _STAT_CHUNK_SAMPLES], dtype=np.float64)
         if mean != 0.0:
             chunk -= mean
         energy += float(np.dot(chunk, chunk))
@@ -334,6 +332,26 @@ def load_master_audio(source: AudioInput, *, clip: bool = True) -> MasterAudio:
         if clip:
             np.clip(chunk, -1.0, 1.0, out=chunk)
     return MasterAudio(samples=cleaned, sample_rate=sample_rate)
+
+
+def load_audio_pair(
+    source: AudioInput, *, target_rate: int = 16000
+) -> tuple[MasterAudio, AudioData]:
+    """Decode a container once, then build the master and analysis from the *raw* samples.
+
+    Downmixing the already clipped master is not equivalent for float input with overshoot.
+    """
+    if isinstance(source, (str, Path)):
+        source = _read_file(Path(source).expanduser())
+    elif isinstance(source, bytes):
+        source = _from_bytes(source)
+    return load_master_audio(source), load_audio(source, target_rate=target_rate)
+
+
+def levels_dbfs(samples: np.ndarray) -> tuple[float | None, float | None]:
+    """RMS and peak in a single bounded scan."""
+    rms, peak = _rms_and_peak(samples)
+    return db_from_amplitude(rms), db_from_amplitude(peak)
 
 
 def remove_dc(samples: np.ndarray) -> np.ndarray:

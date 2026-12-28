@@ -56,6 +56,7 @@ class GuiConfig:
     use_itn: bool = True
     asr: bool = True
     single: str = "all"
+    mps: bool = False
 
     def __post_init__(self) -> None:
         """校验分轨模式，避免配置文件或调用方传入未知取值喵。"""
@@ -86,7 +87,9 @@ def load_config(path: Path | str | None = None) -> GuiConfig:
         asr = True
     if not isinstance(single, str) or single not in SINGLE_MODES:
         single = "all"
-    return GuiConfig(use_itn=use_itn, asr=asr, single=single)
+    return GuiConfig(
+        use_itn=use_itn, asr=asr, single=single, mps=data.get("mps") is True
+    )
 
 
 def save_config(config: GuiConfig, path: Path | str | None = None) -> Path:
@@ -97,6 +100,7 @@ def save_config(config: GuiConfig, path: Path | str | None = None) -> Path:
         "use_itn": config.use_itn,
         "asr": config.asr,
         "single": config.single,
+        **({"mps": True} if config.mps else {}),
     }
     temporary: Path | None = None
     try:
@@ -195,6 +199,12 @@ class ConfigDialog(QDialog):
                 radio.setChecked(True)
         layout.addWidget(single_box)
 
+        self.mps_check = QCheckBox("Apple GPU 加速多人分轨（MPS）")
+        self.mps_check.setChecked(self.initial.mps)
+        self.mps_check.setToolTip(
+            "需要支持 MPS 的 Apple Silicon 和 PyTorch；不改变分离窗口或声纹复核规则。"
+        )
+        layout.addWidget(self.mps_check)
         note = QLabel("当前版本分轨后统一使用离线 ASR，暂不提供流式处理开关。")
         note.setObjectName("dialogNote")
         note.setWordWrap(True)
@@ -229,6 +239,7 @@ class ConfigDialog(QDialog):
             use_itn=self.itn_check.isChecked(),
             asr=self.asr_check.isChecked(),
             single=self.single_value(),
+            mps=self.mps_check.isChecked(),
         )
 
     def _sync_dependencies(self) -> None:

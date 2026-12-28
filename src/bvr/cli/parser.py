@@ -193,6 +193,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="短单声道对白仍混有多人时，额外搜索并核验四至五人；较慢，无需指定人数",
     )
+    decompose.add_argument(
+        "--separator-device",
+        choices=("cpu", "mps"),
+        default="cpu",
+        help="仅为 SepFormer 指定设备；mps 使用 Apple Silicon GPU，CPU 为兼容默认值",
+    )
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")

@@ -252,6 +252,10 @@ class SpeechRoutingMixin(_DecomposerContext):
                     )
                     self._conventional_progress(0.42, "正在整理盲分离结果")
             except (BvrError, RuntimeError, ValueError, OSError) as exc:
+                if cfg.separator_device != "cpu":
+                    raise BvrError(
+                        f"SepFormer {cfg.separator_device} 推理失败；可改用 CPU 重试：{exc}"
+                    ) from exc
                 state.warnings.append(f"blind_speaker_separation_failed:{exc}")
 
         if not use_windowed_frontend:
@@ -395,9 +399,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         )
         candidate_counts = [len(best_candidates)]
 
-        def consider(
-            candidates: list[_SpeechCandidate], silhouette: float
-        ) -> None:
+        def consider(candidates: list[_SpeechCandidate], silhouette: float) -> None:
             """只有排名更高才替换，立即释放较差变体的整轨音频喵。"""
             nonlocal best_candidates, best_silhouette, best_rank
             rank = self._windowed_result_rank(

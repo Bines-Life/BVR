@@ -109,7 +109,12 @@ QLabel#dialogNote { color: #8fa09b; font-size: 12px; }
 
 
 def decompose_command(
-    source: Path, output: Path, single: str, models_dir: str | None = None
+    source: Path,
+    output: Path,
+    single: str,
+    models_dir: str | None = None,
+    *,
+    mps: bool = False,
 ) -> list[str]:
     """拼出 `bvr decompose` 子进程参数，GUI 与测试共用同一份规则喵。"""
     args = [
@@ -123,6 +128,8 @@ def decompose_command(
         single,
         "--progress",
     ]
+    if mps:
+        args.extend(["--separator-device", "mps"])
     if models_dir:
         args.extend(["--models-dir", models_dir])
     return args
@@ -774,6 +781,7 @@ class Window(QMainWindow):
             Path(self.stage.name) / "project",
             self.config.single,
             self.models_dir,
+            mps=self.config.mps,
         )
         self._task = "decompose"
         self._reset_stderr()

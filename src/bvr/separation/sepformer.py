@@ -27,11 +27,15 @@ class SepFormerSeparator:
     _CHUNK_SECONDS = 8.0
     _CHUNK_OVERLAP_SECONDS = 2.0
 
-    def __init__(self, model_dir: Path | str):
-        """校验模型文件齐全后加载 SpeechBrain 模型，固定在 CPU 上跑。"""
+    def __init__(self, model_dir: Path | str, *, device: str = "cpu"):
+        """在指定设备加载模型；除 Torch 分离前端外，不改变其他推理后端。"""
         import torch
         from speechbrain.inference.separation import SepformerSeparation
 
+        if device not in ("cpu", "mps") or (
+            device == "mps" and not torch.backends.mps.is_available()
+        ):
+            raise ModelError(f"SepFormer 设备不可用：{device}")
         self.model_dir = Path(model_dir)
         required = (
             "hyperparams.yaml",
@@ -46,7 +50,7 @@ class SepFormerSeparator:
             self._model = SepformerSeparation.from_hparams(
                 source=str(self.model_dir),
                 savedir=str(self.model_dir),
-                run_opts={"device": "cpu"},
+                run_opts={"device": device},
             )
         except Exception as exc:
             raise ModelError(f"无法加载 SepFormer 模型：{exc}") from exc
@@ -132,9 +136,7 @@ class SepFormerSeparator:
             if end == len(audio):
                 break
             start = end - overlap_samples
-        sums = [
-            np.zeros(len(audio), dtype=np.float32) for _ in range(self.num_sources)
-        ]
+        sums = [np.zeros(len(audio), dtype=np.float32) for _ in range(self.num_sources)]
         weights = np.zeros(len(audio), dtype=np.float32)
         for index, (start, end) in enumerate(chunks):
             stems = self._separate_direct(audio[start:end])
