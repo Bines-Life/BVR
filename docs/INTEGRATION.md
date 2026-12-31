@@ -4,7 +4,7 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 
 | 宿主系统 | 推荐方式 | 适用场景 |
 | --- | --- | --- |
-| Python 系统 | 安装后进程内 import | 同进程调用 `Decomposer`、`VoiceprintEngine`、`Transcriber` |
+| Python 系统 | 安装后进程内 import | 用 `BVRPipeline` 联合分轨与转写，或单独调用各模块 |
 | 任意语言，批量/离线 | 子进程调用 `bvr ... --json` | 任务式调用，进程隔离，接入成本最低 |
 | 任意语言，常驻/实时 | 常驻 Python worker，宿主通过 JSON 行或本地 HTTP/gRPC 通信 | 模型只加载一次，频繁请求或麦克风分块转写 |
 
@@ -90,6 +90,35 @@ bvr transcribe /data/project --models-dir /opt/bvr/models --offline
 - 声纹库用 `--gallery /data/bvr/voices.sqlite3` 或 `BVR_DATA_DIR` 指定，只保存聚合向量、模型指纹和质量元数据。
 
 ## 2. 方式一：Python 系统进程内接入
+
+### 一次调用生成分轨与字幕
+
+在 Bines 等宿主中，若任务完成的条件是同时取得音轨和逐轨字幕，可以常驻一个 `BVRPipeline`。先从包含该入口的提交安装或构建 wheel，再准备分轨和 ASR 模型。上文的历史提交示例仅用于说明安装语法。
+
+```python
+from bvr import BVRPipeline, DecompositionConfig
+
+pipeline = BVRPipeline(
+    DecompositionConfig(single="speech", auto_download=False, num_threads=4),
+    models_dir="/opt/bvr/models",
+    language="auto",
+    use_itn=True,
+)
+
+timeline = pipeline.process("call.wav", "jobs/call-001.bvr")
+for track in timeline["tracks"]:
+    if track["kind"] == "speech":
+        for row in track["utterances"]:
+            print(row["track_id"], row["speaker_id"], row["start_ms"], row["text"])
+```
+
+- **模型与网络**。构造时加载两套引擎，复用模型目录、下载策略和线程数。省略配置的 `BVRPipeline()` 默认离线。**传入 `DecompositionConfig()` 时，该配置的 `auto_download` 默认为 `True`，两阶段均可下载。** 可选的 `gallery_path` 供分轨阶段关联已注册姓名。带音乐的录音可用默认的 `single="all"`。歌声专用模式 `single="vocal"` 没有对白轨，联合入口会拒绝。
+- **输入**。支持文件路径、编码音频字节、`(numpy 数组, 采样率)` 和 `AudioData`。例如，宿主拿到完整录音后可调用 `pipeline.process((samples, 48000), "jobs/call-002.bvr", source_name="room-2")`。数组按帧排列，单声道形状为 `(frames,)`，多声道为 `(frames, channels)`。裸 PCM 不能直接当作编码字节传入。实时转写使用下文的 `open_stream`。
+- **结果**。返回的字典与工程中的 `timeline.asr.json` 一致。原始 `timeline.json` 不含字幕。轨道的 `file` 相对于工程目录，时间以母带毫秒计。字幕只写入 `speech` 轨。没有语音轨或字幕列表为空也是成功，宿主可以检查 `warnings` 和 `metadata`。原有 `processing_seconds` 只统计分轨。
+- **发布与失败**。将工程写入输出路径同一父目录下的临时目录，转写成功后整体改名。输出路径必须是新路径，父目录可自动创建。检测到已有文件、空目录或符号链接时抛出 `BvrError`，不接受 `overwrite=True`。任一阶段失败时清理本次暂存并传递原异常，例如 `AudioLoadError`、`ModelError` 或文件系统的 `OSError`，可继续用同一实例重试。若希望在 ASR 失败时保留分轨成果，请分别调用下文的两个接口。
+- **并发**。同一实例的 `process` 会串行执行。并行作业应使用独立实例和独立的输出路径。选择宿主管理的本地父目录，处理期间不要让其他程序改动目标路径。目录改名提供完整工程的可见性，进程被强制终止时可能遗留 `.bvr-*` 暂存目录。
+
+### 分别调用各模块
 
 ```python
 from bvr import Decomposer, DecompositionConfig

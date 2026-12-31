@@ -169,6 +169,22 @@ bvr decompose mix.wav --out project/ --gallery fused.sqlite3 --gallery-guided
 
 ## Python API
 
+宿主需要同时取得分轨文件与逐轨字幕时，可以复用一个 `BVRPipeline`。先用 `bvr models download` 准备模型。每次调用指定一个尚不存在的工程目录，分轨与转写都成功后才会生成该目录。
+
+```python
+from bvr import BVRPipeline
+
+pipeline = BVRPipeline()  # 不传配置时禁止联网下载
+timeline = pipeline.process("meeting.wav", "meeting.bvr")
+for track in timeline["tracks"]:
+    for row in track.get("utterances", []):
+        print(row["track_id"], row["start_ms"], row["text"])
+```
+
+`process` 也支持编码后的音频字节和 `(PCM 数组, 采样率)`，返回值与 `timeline.asr.json` 一致。**传入 `DecompositionConfig` 时两阶段都沿用其 `auto_download`，该配置项默认开启。** 离线部署请显式设为 `False`。详见[进程内接入](docs/INTEGRATION.md#2-方式一python-系统进程内接入)。
+
+也可以分别调用声纹和分轨接口。
+
 ```python
 from bvr import Decomposer, DecompositionConfig, EngineConfig, RecognitionStatus, VoiceprintEngine
 
@@ -221,8 +237,8 @@ project = decomposer.decompose("input.wav", "project/")
 - [ ] 分轨正确性优化
 - [x] asr
 - [x] 分轨asr
-- [ ] 流式asr
-- [ ] 外调接口
+- [x] 流式 ASR（端点定稿）
+- [x] Python 分轨与逐轨 ASR 联合接口
 
 ## 文档
 
