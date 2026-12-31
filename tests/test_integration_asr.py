@@ -99,6 +99,32 @@ def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
 
 
 @pytest.mark.integration
+def test_real_sensevoice_keeps_one_number_per_repeated_phrase(pinned_asr):
+    """连续三次报时，两次硬切都在数字旁边。原始窗口会把中间的 9 识别两遍。"""
+    root, wav = pinned_asr
+    x, rate = sf.read(wav, dtype="float32")
+    pcm = np.tile(x[600 * 16 : 5200 * 16], 3)
+    engine = Transcriber(models_dir=root, auto_download=False, stream_semantic=False)
+    stream = engine.open_stream(
+        offset_ms=197, max_speech_seconds=6.5, min_silence_ms=750
+    )
+    rows = []
+    for start in range(0, len(pcm), 1103):
+        rows.extend(stream.accept(pcm[start : start + 1103]))
+    rows.extend(stream.flush())
+    assert stream.flush() == ()
+    assert len(rows) == 3
+    assert all(a.end_ms == b.start_ms for a, b in pairwise(rows))
+    assert rows[-1].end_ms <= 197 + round(len(pcm) * 1000 / rate)
+    for row in rows:
+        times = [t.time_ms for t in row.tokens]
+        assert times == sorted(times)
+        assert row.start_ms <= times[0] <= times[-1] <= row.end_ms
+    text = "".join(c for row in rows for c in row.text if c.isalnum())
+    assert text.count("早上9点至下午5点") == text.count("9") == text.count("5") == 3
+
+
+@pytest.mark.integration
 def test_real_silero_pending_endpoint_and_continuous_speech(pinned_asr, capfd):
     """覆盖停止发声到静音确认之间硬切、再次起音及超过原生环形缓冲的连续输入。"""
     root, wav = pinned_asr

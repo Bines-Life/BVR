@@ -12,6 +12,8 @@ import pytest
 import soundfile as sf
 
 from bvr.asr import (
+    SemanticCut,
+    SemanticCutKind,
     SemanticCutPolicy,
     SpeechActivity,
     SpeechSpan,
@@ -332,6 +334,112 @@ def test_stream_uses_shorter_vad_defaults_and_allows_overrides(backend):
     assert override.max_speech_seconds == 4.0
     stream = transcriber.open_stream(offset_ms=500)
     assert stream._offset_ms == 500
+
+
+def _continuous_stream(cap=8.0):
+    stream = Transcriber().open_stream(
+        track_id="mic", speaker_id="alice", offset_ms=197, max_speech_seconds=cap
+    )
+    pcm = np.linspace(0.1, 0.5, round(cap * 16000) // 512 * 512, dtype=np.float32)
+    vad = stream._vad
+    vad.is_speech_detected.return_value = True
+    vad.empty.return_value = True
+    vad.front = SimpleNamespace(start=0, samples=pcm)
+
+    def expose_segment():
+        vad.empty.side_effect = [False, True]
+
+    vad.flush.side_effect = expose_segment
+    return stream, pcm
+
+
+@pytest.mark.parametrize(
+    "cap, pad",
+    [(0.8, 0), (4.99, 0), (5, 1600), (7.9, 1600), (8, 1600), (10, 1600), (10.01, 0)],
+)
+def test_stream_hard_cut_pads_only_model_input(backend, cap, pad):
+    stream, pcm = _continuous_stream(cap)
+    result = backend.create_stream.return_value.result
+    result.text, result.tokens = "猫。", ["猫", "。"]
+    result.timestamps = [0.25, len(pcm) / 16000 + 0.04]
+    assert stream.accept(pcm[:-1]) == ()
+    (row,) = stream.accept(pcm[-1:])
+    end = 197 + len(pcm) // 16
+    assert (row.start_ms, row.end_ms, row.track_id, row.speaker_id) == (
+        197,
+        end,
+        "mic",
+        "alice",
+    )
+    assert [t.time_ms for t in row.tokens] == [447, end]
+    assert stream.activity.speech_ms == len(pcm) // 16
+    assert stream.activity.spans == (SpeechSpan(197, end),)
+    assert stream.flush() == stream.flush() == ()
+    assert backend.decode_stream.call_count == 1
+    received = backend.create_stream.return_value.accept_waveform.call_args.args[1]
+    np.testing.assert_array_equal(received, np.pad(pcm, (0, pad)))
+    frames = stream._vad.accept_waveform.call_args_list
+    np.testing.assert_array_equal(np.concatenate([c.args[0] for c in frames]), pcm)
+
+
+@pytest.mark.parametrize("reason", ["semantic", "natural", "flush", "offline"])
+def test_stream_only_pads_an_actual_hard_cut(backend, reason):
+    stream, pcm = _continuous_stream()
+    vad = stream._vad
+    frames = len(pcm) // 512
+    if reason == "semantic":
+        gate = Mock(max_trailing_samples=0)
+        gate.accept.side_effect = [None] * (frames - 1) + [
+            SemanticCut(SemanticCutKind.BACKGROUND)
+        ]
+        stream._semantic_gate = gate
+    elif reason == "natural":
+        vad.is_speech_detected.side_effect = [True] * (frames - 1) + [False]
+        vad.empty.side_effect = [True] * (frames - 1) + [False, True]
+    elif reason == "flush":
+        pcm = pcm[:-1]
+    if reason == "offline":
+        rows = Transcriber().transcribe((pcm, 16000))
+    else:
+        rows = stream.accept(pcm) + stream.flush()
+    assert len(rows) == backend.decode_stream.call_count == 1
+    received = backend.create_stream.return_value.accept_waveform.call_args.args[1]
+    np.testing.assert_array_equal(received, pcm)
+
+
+@pytest.mark.parametrize("late", ["字", "%", "👋", "I"])
+def test_stream_retries_only_unpadded_audio_for_late_content(backend, late):
+    stream, pcm = _continuous_stream()
+    padded, original = Mock(), Mock()
+    # 比末尾晚不到一毫秒，舍入后再比较会漏判。
+    padded.result = SimpleNamespace(text=late, tokens=[late], timestamps=[8.0001])
+    original.result = backend.create_stream.return_value.result
+    backend.create_stream.side_effect = [padded, original]
+    (row,) = stream.accept(pcm)
+    assert (row.text, row.end_ms, row.tokens[0].time_ms) == ("猫", 8197, 447)
+    assert stream.flush() == () and backend.decode_stream.call_count == 2
+    np.testing.assert_array_equal(original.accept_waveform.call_args.args[1], pcm)
+    assert stream.activity.speech_ms == 8000
+
+
+@pytest.mark.parametrize("timestamps", [[], [np.nan], [np.inf]])
+def test_stream_padding_does_not_hide_model_errors(backend, timestamps):
+    stream, pcm = _continuous_stream()
+    backend.create_stream.return_value.result.timestamps = timestamps
+    with pytest.raises(ModelError, match="时间戳"):
+        stream.accept(pcm)
+    assert backend.decode_stream.call_count == 1
+
+
+def test_stream_reports_error_if_retry_has_invalid_timestamps(backend):
+    stream, pcm = _continuous_stream()
+    padded, original = Mock(), Mock()
+    padded.result = SimpleNamespace(text="字", tokens=["字"], timestamps=[8.04])
+    original.result = SimpleNamespace(text="字", tokens=["字"], timestamps=[])
+    backend.create_stream.side_effect = [padded, original]
+    with pytest.raises(ModelError, match="时间戳"):
+        stream.accept(pcm)
+    assert backend.decode_stream.call_count == 2
 
 
 def test_stream_semantic_gate_is_optional_and_wired_when_model_available(backend):

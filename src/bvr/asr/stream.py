@@ -19,6 +19,7 @@ _RATE = 16000
 _VAD_FRAME = 512
 # 原生 VAD 硬切后用约 1 秒的已解码音频重建状态，覆盖默认起音和静音确认时长。
 _VAD_CONTEXT_FRAMES = 32
+_Decode = Callable[[np.ndarray, int], Utterance | None]
 
 
 @dataclass(frozen=True)
@@ -58,13 +59,14 @@ class TranscriptionStream:
     def __init__(
         self,
         detector: sherpa_onnx.VoiceActivityDetector,
-        decode: Callable[[np.ndarray, int], Utterance | None],
+        decode: _Decode,
         *,
         max_speech_seconds: float | None = None,
         offset_ms: int = 0,
         semantic_gate: SemanticActivityGate | None = None,
+        decode_at_limit: _Decode | None = None,
     ) -> None:
-        """保存 VAD、解码回调与可选语义门控，并初始化跨块残留缓冲。"""
+        """初始化逐流状态。可选的 decode_at_limit 只替代硬切时的解码，收到相同的真实采样。"""
         if max_speech_seconds is not None and (
             not isfinite(max_speech_seconds) or max_speech_seconds <= 0
         ):
@@ -73,6 +75,7 @@ class TranscriptionStream:
             raise ValueError("offset_ms 必须是非负整数")
         self._vad = detector
         self._decode = decode
+        self._decode_at_limit = decode_at_limit
         self._offset_ms = offset_ms
         self._semantic_gate = semantic_gate
         # Silero 的 max_speech_duration 在持续语音上不会主动收口，这里按同一上限
@@ -227,7 +230,9 @@ class TranscriptionStream:
                 > self._max_speech_samples
             ):
                 # 再收一整帧就会超过上限。在当前帧末收口。
-                captions.extend(self._cut_active_segment(frame_end, spans))
+                captions.extend(
+                    self._cut_active_segment(frame_end, spans, at_limit=True)
+                )
         return captions
 
     def _update_activity(
@@ -270,7 +275,7 @@ class TranscriptionStream:
         self._segment_frames.clear()
 
     def _cut_active_segment(
-        self, cut_sample: int, spans: list[SpeechSpan]
+        self, cut_sample: int, spans: list[SpeechSpan], *, at_limit: bool = False
     ) -> list[Utterance]:
         """在指定采样点收口当前 VAD 段，必要时重放尾随音频喵。
 
@@ -290,6 +295,7 @@ class TranscriptionStream:
         self._end_activity(cut_sample, spans)
         captions = self._drain(
             limit_sample=cut_sample,
+            at_limit=at_limit,
             restart_native=not trailing
             and isinstance(self._vad, sherpa_onnx.VoiceActivityDetector),
         )
@@ -311,7 +317,11 @@ class TranscriptionStream:
         return captions
 
     def _drain(
-        self, limit_sample: int | None = None, *, restart_native: bool = False
+        self,
+        limit_sample: int | None = None,
+        *,
+        restart_native: bool = False,
+        at_limit: bool = False,
     ) -> list[Utterance]:
         """解码已结束片段。主动收口后可用末尾若干帧恢复原生检测器状态。"""
         captions = []
@@ -344,7 +354,18 @@ class TranscriptionStream:
             for i in range(parts):
                 left = first + i * length // parts
                 right = first + (i + 1) * length // parts
-                caption = self._decode(samples[left - start : right - start], left)
+                # 只有完整抵达上限的最后一个窗口才是硬切。自然端点、语义回退、
+                # flush 及确认过晚产生的额外分片都按普通窗口解码。
+                decode = self._decode
+                if (
+                    at_limit
+                    and self._decode_at_limit is not None
+                    and parts == 1
+                    and right == end_limit
+                    and right - left + _VAD_FRAME > limit
+                ):
+                    decode = self._decode_at_limit
+                caption = decode(samples[left - start : right - start], left)
                 if caption is not None:
                     captions.append(caption)
         if restart_native:
