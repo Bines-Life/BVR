@@ -6,10 +6,13 @@ import json
 import logging
 import stat
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
+from threading import RLock, local
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -393,6 +396,9 @@ class Decomposer(
                     f"声纹库不可用，未给轨道映射姓名：{gallery_path}"
                 )
         self._progress_update("prepare", 0.9, "模型已就绪")
+        # 构造阶段的回调结束后才允许启动第一份工程。
+        self._request_lock = RLock()
+        self._request_thread = local()
 
     def _review_speaker_tracks(
         self, tracks: list[_RenderedTrack]
@@ -520,6 +526,25 @@ class Decomposer(
             gallery,
         )
 
+    @contextmanager
+    def _exclusive_request(self) -> Iterator[None]:
+        running = getattr(self, "_request_thread", None)
+        if running is None:
+            raise BvrError("Decomposer 尚未完成初始化")
+        if getattr(running, "active", False):
+            raise BvrError("回调不能重入同一个 Decomposer 实例")
+        try:
+            running.active = True
+            # 回调可能提交另一个线程并同步等待，不能在此排队。
+            if not self._request_lock.acquire(blocking=False):
+                raise BvrError("同一个 Decomposer 实例正在分轨，请稍后重试")
+            yield
+        finally:
+            # 即使刚取得锁就收到中断也能释放。未取得锁的线程不能释放别人的 RLock。
+            with suppress(RuntimeError):
+                self._request_lock.release()
+            running.active = False
+
     def decompose(
         self,
         source: AudioInput,
@@ -531,16 +556,18 @@ class Decomposer(
         """完整跑一遍拆分流程，把音频和 `timeline.json` 写到 `output_dir` 并返回工程对象。
 
         `overwrite` 关闭时非空输出目录会抛 `BvrError`；开启时只更新已登记的工程文件。
+        同一实例一次只接受一个任务，并发调用或在回调中重入时立即抛出 `BvrError`。
         """
-        try:
-            return self._decompose(
-                source, output_dir, source_name=source_name, progress=progress
-            )
-        finally:
-            # 常驻实例只复用模型。分轨结束或中途失败后，不再持有本次录音的整轨波形。
-            self._music_first_state = None
-            self._pending_speech_bus = None
-            self._progress_tracker = None
+        with self._exclusive_request():
+            try:
+                return self._decompose(
+                    source, output_dir, source_name=source_name, progress=progress
+                )
+            finally:
+                # 只有当前任务能释放自己的整轨缓存和进度。
+                self._music_first_state = None
+                self._pending_speech_bus = None
+                self._progress_tracker = None
 
     def _decompose(
         self,

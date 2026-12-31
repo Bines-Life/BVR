@@ -6,7 +6,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, RLock, local
 from unittest.mock import Mock
 
 import numpy as np
@@ -32,6 +32,8 @@ from bvr.progress import ProgressEvent, ProgressStage, ProgressTracker
 
 def test_decomposer_releases_recording_buffers_after_error_and_success(tmp_path):
     engine = object.__new__(Decomposer)
+    engine._request_lock = RLock()
+    engine._request_thread = local()
     engine._music = model = object()
 
     def render(source, output_dir, *, source_name, progress):
