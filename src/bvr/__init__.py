@@ -34,6 +34,7 @@ from .evaluation import (
 )
 from .gallery import Gallery
 from .models import default_data_dir, default_models_dir, ensure_models, model_status
+from .pipeline import BVRPipeline
 from .speaker_clustering import (
     SpeakerClusteringResult,
     cluster_speaker_embeddings,
@@ -59,6 +60,7 @@ __all__ = [
     "AnalysisReport",
     "AnalysisStatus",
     "AudioLoadError",
+    "BVRPipeline",
     "BvrError",
     "CalibrationError",
     "CalibrationReport",
