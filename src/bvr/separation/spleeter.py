@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from math import gcd
+from math import lcm
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
-from scipy.signal import resample_poly
 
-from ..errors import ModelError
+from ..audio import _resample, _sample_rate
+from ..errors import AudioLoadError, ModelError
 
 
 def _suppress_boundary_outliers(
@@ -91,6 +91,7 @@ class SpleeterSeparator:
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if len(audio) == 0:
             return audio.copy(), audio.copy()
+        sample_rate = _sample_rate(sample_rate)
         chunk_samples = max(1, round(self._MAX_CHUNK_SECONDS * sample_rate))
         if len(audio) <= chunk_samples:
             return self._separate_chunk(audio, sample_rate)
@@ -111,13 +112,18 @@ class SpleeterSeparator:
         self, audio: np.ndarray, sample_rate: int
     ) -> tuple[np.ndarray, np.ndarray]:
         """对单个连续片段跑一次 Spleeter，并完成声道合并、重采样和边界脉冲清理喵。"""
-        # 模型只接受立体声，把单声道复制成两路送进去。
-        stereo = np.ascontiguousarray(np.stack([audio, audio]))
-        output = self._separator.process(samples=stereo, sample_rate=int(sample_rate))
+        # 锁定的 Spleeter 模型使用 44.1 kHz。原生转换时钟溢出时会静默输出全零。
+        rate, signal = sample_rate, audio
+        if lcm(sample_rate, 44100) > np.iinfo(np.int32).max:
+            rate, signal = 44100, _resample(audio, sample_rate, 44100)
+        stereo = np.stack([signal, signal])
+        output = self._separator.process(samples=stereo, sample_rate=rate)
         if len(output.stems) != 2:
             raise ModelError(f"Spleeter 应返回 2 条 stem，实际返回 {len(output.stems)}")
-        if output.sample_rate <= 0:
-            raise ModelError("Spleeter 返回了无效采样率")
+        try:
+            output_rate = _sample_rate(output.sample_rate)
+        except AudioLoadError as exc:
+            raise ModelError("Spleeter 返回了无效采样率") from exc
         result = []
         for stem in output.stems:
             # 先校验模型输出，避免将空轨补成静音或把非有限数送入拟合与回混。
@@ -129,13 +135,8 @@ class SpleeterSeparator:
             ):
                 raise ModelError("Spleeter 返回了无效声道或空波形")
             mono = np.mean(channels, axis=0)
-            if output.sample_rate != sample_rate:
-                divisor = gcd(int(output.sample_rate), int(sample_rate))
-                mono = resample_poly(
-                    mono,
-                    int(sample_rate) // divisor,
-                    int(output.sample_rate) // divisor,
-                ).astype(np.float32)
+            if output_rate != sample_rate:
+                mono = _resample(mono, output_rate, sample_rate)
             if not np.isfinite(mono).all():
                 raise ModelError("Spleeter 返回了非有限波形")
             if len(mono) < len(audio):

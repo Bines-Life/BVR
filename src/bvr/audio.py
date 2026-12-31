@@ -8,14 +8,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
-from math import ceil, gcd, nextafter
+from math import ceil, nextafter
 from pathlib import Path
 from typing import Union
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
 
+from ._resampling import resample
 from .errors import AudioLoadError
 from .media_decode import decode_media_channels
 
@@ -168,17 +168,10 @@ def peak_dbfs(samples: np.ndarray) -> float | None:
 
 
 def _resample(samples: np.ndarray, source_rate: int, target_rate: int) -> np.ndarray:
-    """用多相滤波把音频从 ``source_rate`` 重采样到 ``target_rate``喵。
-
-    采样率相同时直接返回（不复制）float32 视图；否则先约分得到整数上/下采样比，
-    避免大整数让 ``resample_poly`` 内存炸掉。
-    """
+    """沿时间轴重采样，采样率相同时复用原有 float32 波形。"""
     if source_rate == target_rate:
         return samples.astype(np.float32, copy=False)
-    divisor = gcd(int(source_rate), int(target_rate))
-    up = int(target_rate) // divisor
-    down = int(source_rate) // divisor
-    result = resample_poly(samples, up, down)
+    result = resample(samples, source_rate, target_rate)
     return np.ascontiguousarray(result, dtype=np.float32)
 
 

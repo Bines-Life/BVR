@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import gcd
 from typing import Any
 
 import numpy as np
-from scipy.signal import resample_poly
 
-from ..audio import MasterAudio, normalize_level_with_gain, remove_dc
+from ..audio import MasterAudio, _resample, normalize_level_with_gain, remove_dc
 from ..config import EngineConfig
 from ..embedding import SpeakerEmbedder, extract_windows, weighted_aggregate
 from ..timeline import merge_intervals
@@ -273,13 +271,7 @@ def _resample_to_master(
     """把样本重采样并补零/截断到主音频的采样率与帧数，返回连续的 float32 数组喵。"""
     audio = np.asarray(samples, dtype=np.float32)
     if source_rate != master.sample_rate and len(audio):
-        # 用最大公约数化简上下采样比，避免无理近似
-        divisor = gcd(int(source_rate), int(master.sample_rate))
-        audio = resample_poly(
-            audio,
-            int(master.sample_rate) // divisor,
-            int(source_rate) // divisor,
-        ).astype(np.float32, copy=False)
+        audio = _resample(audio, source_rate, master.sample_rate)
     # 不够长就尾部补零，太长就截掉，保证与主音频逐帧对齐
     if len(audio) < master.frame_count:
         audio = np.pad(audio, (0, master.frame_count - len(audio)))

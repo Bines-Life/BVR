@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from math import gcd
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
-from scipy.signal import resample_poly
 
 from ..adaptive_diarization import AdaptivePyannoteDiarizer
+from ..audio import _resample
 from ..diarization_types import (
     DiarizationResult,
     DiarizationSegment,
@@ -142,16 +141,7 @@ class SherpaDiarizer:
         """对单条波形跑说话人日志，按采样率重采样后分发给当前后端并统一成 `DiarizationResult`。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if sample_rate != self.sample_rate:
-            # gcd 约分后多相重采样，把输入对齐到后端采样率。
-            divisor = gcd(int(sample_rate), self.sample_rate)
-            audio = np.ascontiguousarray(
-                resample_poly(
-                    audio,
-                    self.sample_rate // divisor,
-                    int(sample_rate) // divisor,
-                ),
-                dtype=np.float32,
-            )
+            audio = _resample(audio, sample_rate, self.sample_rate)
         if self._adaptive is not None:
             return self._adaptive.process(audio, self.sample_rate)
         assert self._diarizer is not None

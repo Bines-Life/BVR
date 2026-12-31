@@ -10,8 +10,9 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import fftconvolve, resample_poly
+from scipy.signal import fftconvolve
 
+from .._resampling import resample
 from ..errors import AudioLoadError
 
 
@@ -99,16 +100,7 @@ def load_room_response(
     # 去直流，避免把偏置当成能量卷进混响尾巴
     response -= float(np.mean(response))
     if source_rate != sample_rate:
-        # 用最大公约数约简，把重采样比压到最简
-        divisor = math.gcd(int(source_rate), int(sample_rate))
-        response = np.asarray(
-            resample_poly(
-                response,
-                int(sample_rate) // divisor,
-                int(source_rate) // divisor,
-            ),
-            dtype=np.float64,
-        )
+        response = resample(response, source_rate, sample_rate)
     rms = float(np.sqrt(np.mean(np.square(response))))
     # RMS 低于 1e-8 视为静音，归一化只会把噪声放大
     if rms <= 1e-8:
