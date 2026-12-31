@@ -17,7 +17,7 @@ def _write_track(
     stamps: list[int],
     *,
     rate: int = 16000,
-    count: int = 1600,
+    count: int | list[int] = 1600,
     codec: str = "pcm_s16le",
     stereo: bool = False,
 ):
@@ -25,7 +25,8 @@ def _write_track(
         output = container.add_stream(codec, rate=rate)
         output.layout = "stereo" if stereo else "mono"
         for i, stamp in enumerate(stamps):
-            mono = np.full(count, 4000 + i, dtype="int16")
+            length = count[i] if isinstance(count, list) else count
+            mono = np.full(length, 4000 + i, dtype="int16")
             data = (
                 np.stack([mono, -mono], axis=-1).reshape(1, -1)
                 if stereo
@@ -306,3 +307,25 @@ def test_multi_step_return_can_cancel_a_sub_packet_jump(size):
         for i, offset in enumerate(offsets)
     ]
     assert 0 <= sum(changes) <= 16
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_truncated_durations_alternating_with_exact_packets(tmp_path, late):
+    # 511 点截至 31ms，480 点恰好 30ms。零误差包不会扭转前一包的偏差。
+    path = tmp_path / "variable.mkv"
+    lengths = [511, 480] * 1500
+    first = len(lengths) - 2 if late else 2
+    stamps = []
+    stamp = 0
+    for i, length in enumerate(lengths):
+        if i == first:
+            stamp += 1300
+        stamps.append(stamp * 16)
+        stamp += length // 16
+    _write_track(path, stamps, count=lengths)
+    y, rate = media_decode.decode_media(path)
+    start = sum(lengths[:first])
+    gap = len(y) - sum(lengths)
+    assert abs(gap / rate - 1.3) < 0.008
+    assert not y[start : start + gap].any()
+    assert np.count_nonzero(y) == sum(lengths)

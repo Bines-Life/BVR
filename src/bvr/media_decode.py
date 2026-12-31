@@ -61,7 +61,7 @@ class _FrameClock:
             # 不足一整包的突跳仍可能被多次小回摆抵消，暂不锁定它。
             if abs(jump) > jitter:
                 self._trend = Fraction(0)
-            elif self._trend * jump > 0:
+            elif self._trend * jump >= 0:  # 时长恰好对齐整格也不会改变偏差方向。
                 self._trend += jump
             else:
                 self._trend = jump
