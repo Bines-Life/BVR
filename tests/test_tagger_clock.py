@@ -76,6 +76,31 @@ def test_native_tagger_checks_duration_on_its_resampled_clock(tagger, rate, mini
     assert samples[0] == 1 and not any(samples[1:])
 
 
+@pytest.mark.parametrize("rate", [134219, 192001, 268438, 384001, 767999])
+def test_tagger_handles_large_clock_without_losing_source_alignment(tagger, rate):
+    minimum = 1359 * rate // 16000 + 1
+    samples = np.zeros(minimum, dtype="f4")
+    samples[round(rate / 20)] = 1
+    samples.setflags(write=False)
+    assert not tagger.probabilities(samples[:-1], rate)
+    tagger._tagger.compute.assert_not_called()
+    (frame,) = SoundscapeAnalyzer(tagger, window_seconds=minimum / rate).frames(
+        samples, rate
+    )
+    assert (frame.start, frame.end) == (0, minimum / rate)
+    feed = tagger._tagger.create_stream.return_value.accept_waveform
+    target, data = feed.call_args.args
+    assert target == 16000 and len(data) == 1360
+    assert np.argmax(data) == 800
+    # 跨内部块边界后，尾部脉冲仍落在正确的全局采样点。
+    long = np.zeros(262145, dtype="f4")
+    long[-235552] = 1
+    assert tagger.probabilities(long[::-1], rate)
+    target, data = feed.call_args.args
+    assert target == 16000 and len(data) == (len(long) * 16000 + rate - 1) // rate
+    assert np.argmax(data) == round(235551 * 16000 / rate)
+
+
 @pytest.mark.parametrize(
     "value", [1e-320, np.nan, np.inf, -1, True, np.bool_(False), 10**400]
 )
@@ -208,6 +233,33 @@ def test_missing_semantic_evidence_never_confirms_or_discards_speech(tagger):
     tagger._tagger.create_stream.assert_not_called()
 
 
+def test_full_window_no_labels_and_explicit_zero_are_distinct(tagger):
+    raw = np.full(16000, 0.15, np.float32)
+    d = object.__new__(Decomposer)
+    d.config = DecompositionConfig(semantic_speech_threshold=0)
+    d._engine_config = EngineConfig()
+    d._semantic = tagger
+    d._segmenter = Mock()
+    d._segmenter.segments.return_value = [SpeechSegment(0, len(raw))]
+    d._embed_track = Mock(return_value=np.ones(2))
+    tagger._label_count = 527
+    tagger._tagger.compute.return_value = []
+    assert tagger.speech_probability(raw) == 0.0
+    tagger._tagger.compute.reset_mock()
+    assert d._analyze_candidate(raw, "test") is None
+    tagger._tagger.compute.assert_called_once()
+    d._embed_track.assert_not_called()
+    tagger._tagger.compute.return_value = [SimpleNamespace(name="Speech", prob=0.0)]
+    candidate = d._analyze_candidate(raw, "test")
+    assert candidate is not None and candidate.clips == ((0, 1, 0.0),)
+    assert tagger._tagger.compute.call_count == 2
+    d._embed_track.assert_called_once()
+    d._semantic = Mock()
+    d._semantic.assess.return_value = SemanticAssessment()
+    assert d._analyze_candidate(raw, "test") is None
+    d._semantic.assess.assert_called_once()
+
+
 @pytest.mark.integration
 def test_real_tagger_minimum_and_short_voiceprint_region(tmp_path):
     if os.getenv("BVR_RUN_INTEGRATION") != "1" or not os.getenv("BVR_ASR_TEST_WAV"):
@@ -235,7 +287,13 @@ def test_real_tagger_minimum_and_short_voiceprint_region(tmp_path):
         (16001, 1360),
         (44100, 3746),
         (48000, 4078),
+        (134217, 11401),
+        (134219, 11401),
         (192000, 16309),
+        (192001, 16309),
+        (192002, 16309),
+        (384001, 32617),
+        (767999, 65232),
     ):
         x = np.full(minimum + 1, 0.001, dtype=np.float32)
         assert not assessor.probabilities(x[:-2], rate)

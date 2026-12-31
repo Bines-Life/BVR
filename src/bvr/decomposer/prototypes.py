@@ -9,7 +9,6 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from .._audio_clock import minimum_tagger_samples
 from ..audio import (
     normalize_level,
     rms_dbfs,
@@ -33,7 +32,7 @@ from ..speaker_clustering import (
 from ..timeline import (
     merge_intervals,
 )
-from ..types import RecognitionStatus
+from ..types import RecognitionStatus, SemanticAssessment
 from .audio_ops import _BOUNDED_EMBED_MAX_SECONDS
 from .context import _DecomposerContext
 from .types import (
@@ -49,11 +48,13 @@ class PrototypeMixin(_DecomposerContext):
         if self._semantic is None:
             return 1.0
         if isinstance(self._semantic, SemanticAssessor):
-            # 未配置标签器时只靠 VAD；已配置但有效音频不足时不能把 0 分当作通过。
-            if len(audio) < minimum_tagger_samples(self.sample_rate):
-                return None
-            return self._semantic.speech_probability(audio, self.sample_rate)
-        return self._semantic.assess(audio, self.sample_rate).speech_probability
+            return self._semantic._speech_probability_or_none(audio, self.sample_rate)
+        assessment = self._semantic.assess(audio, self.sample_rate)
+        return (
+            None
+            if assessment == SemanticAssessment()
+            else assessment.speech_probability
+        )
 
     def _embed_track(
         self, audio: np.ndarray, intervals: Sequence[tuple[float, float]]
