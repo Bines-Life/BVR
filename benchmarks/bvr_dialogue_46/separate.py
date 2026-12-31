@@ -23,25 +23,67 @@ def setup(models, threads):
     )
 
 
+def output_hashes(directory):
+    """只对本次分轨清单及它实际引用的波形逐个计算校验值，排除字幕和附加文件。"""
+    from bvr.asr.project_io import read_json
+
+    root = directory.resolve(strict=True)
+    outputs = {}
+
+    def include(name):
+        path = Path(name)
+        if (
+            name in outputs
+            or path.is_absolute()
+            or ".." in path.parts
+            or not (root / path).is_file()
+            or not (root / path).resolve().is_relative_to(root)
+        ):
+            raise ValueError("分轨产物重复、缺失或越界")
+        with (root / path).open("rb") as stream:
+            outputs[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+
+    include("timeline.json")
+    for track in read_json(root / "timeline.json")["tracks"]:
+        include(track["file"])
+    return outputs
+
+
 def separate(job):
     """处理一个用例：已有同配置结果就复用缓存，否则在临时目录里运行完后原子改名到目标目录喵。"""
     source, out, settings = job
     stamp = {**settings, "mix_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
     if out.exists():
         # 已有输出但配置或输入哈希变了，说明不是同一次实验，直接报错让用户换目录。
-        if json.loads((out / "run.json").read_text())["inputs"] != stamp:
+        from bvr.asr.project_io import read_json
+
+        record = read_json(out / "run.json")
+        if record["inputs"] != stamp:
             raise ValueError(
                 f"Run configuration changed for {out}. Choose a fresh output directory."
+            )
+        if record.get("outputs") != output_hashes(out):
+            raise ValueError(
+                f"Missing or changed outputs in {out}. Choose a fresh output directory."
             )
         return out.name, "cached"
     started = time.monotonic()
     # 先写到同级临时目录，结束后整个 rename，避免中途失败留下半成品工程。
-    with TemporaryDirectory(dir=out.parent, prefix="pending-") as tmp:
+    with TemporaryDirectory(
+        dir=out.parent.resolve(strict=True), prefix="pending-"
+    ) as tmp:
         stage = Path(tmp) / "project"
         result = engine.decompose(source, stage)
         seconds = round(time.monotonic() - started, 3)
         (stage / "run.json").write_text(
-            json.dumps({"inputs": stamp, "runtime_s": seconds}, indent=2)
+            json.dumps(
+                {
+                    "inputs": stamp,
+                    "runtime_s": seconds,
+                    "outputs": output_hashes(stage),
+                },
+                indent=2,
+            )
         )
         stage.rename(out)
     return out.name, (seconds, sum(t.kind.value == "speech" for t in result.tracks))
