@@ -20,6 +20,15 @@ _WINDOW = 10 * _RATE
 _SHIFT = 270
 _FIELD = 991
 _FRAMES = 589
+_METADATA = {
+    "sample_rate": str(_RATE),
+    "window_size": str(_WINDOW),
+    "receptive_field_size": str(_FIELD),
+    "receptive_field_shift": str(_SHIFT),
+    "num_speakers": "3",
+    "num_classes": "7",
+    "powerset_max_classes": "2",
+}
 _CENTERS = _FIELD // 2 + np.arange(_FRAMES) * _SHIFT
 
 
@@ -41,9 +50,11 @@ def valid_pair_activity(reading: object, count: int, size: int, offset: int) -> 
         and isinstance(hop, (float, np.floating))
         and abs(float(hop) * _RATE - _SHIFT) <= 1e-4
         and isinstance(centers, np.ndarray)
+        and not np.ma.isMaskedArray(centers)
         and centers.dtype.kind in "iu"
         and np.array_equal(centers, expected)
         and isinstance(labels, np.ndarray)
+        and not np.ma.isMaskedArray(labels)
         and labels.dtype.kind in "biuf"
         and labels.shape == (count, len(expected), 3)
         and np.all((labels == 0) | (labels == 1))
@@ -65,28 +76,27 @@ class PairActivity:
         asset = PYANNOTE_SEGMENTATION_MODEL
         # 使用校验过的同一份字节建会话，避免二次开路径时读成另一份模型。
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(self._path, flags), "rb") as stream:
-            state = os.fstat(stream.fileno())
+        fd = os.open(self._path, flags)
+        try:
+            state = os.fstat(fd)
             if not stat.S_ISREG(state.st_mode) or state.st_size != asset.size:
                 raise ModelError("分段模型大小或类型异常")
-            data = stream.read(asset.size + 1)
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read(asset.size + 1)
+        finally:
+            os.close(fd)
         if len(data) != asset.size or sha256(data).hexdigest() != asset.sha256:
             raise ModelError("分段模型校验失败")
-        runtime = _SegmentationWindows(
-            data,
-            num_threads=self._threads,
-            provider=self._provider,
-            expected_frames=_FRAMES,
-        )
-        if (
-            runtime.window_size != _WINDOW
-            or runtime.receptive_field_size != _FIELD
-            or runtime.receptive_field_shift != _SHIFT
-            or runtime.local_speaker_slots != 3
-            or runtime.powerset_max_classes != 2
-        ):
-            raise ModelError("分段模型的局部活动参数不符")
-        return runtime
+        try:
+            return _SegmentationWindows(
+                data,
+                num_threads=self._threads,
+                provider=self._provider,
+                expected_frames=_FRAMES,
+                expected_metadata=_METADATA,
+            )
+        except (AttributeError, IndexError, TypeError, KeyError) as exc:
+            raise ModelError("分段模型的输入输出或元数据不完整") from exc
 
     def read(
         self, signals: list[np.ndarray], offset: int
@@ -103,6 +113,7 @@ class PairActivity:
         size = len(signals[0])
         if not 0 < size <= _WINDOW - offset or any(
             not isinstance(s, np.ndarray)
+            or np.ma.isMaskedArray(s)
             or s.shape != (size,)
             or s.dtype.kind not in "fi"
             or not np.isfinite(s).all()

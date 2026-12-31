@@ -235,3 +235,72 @@ def test_fixed_pair_matches_automatic_frames_without_changing_native_process():
         ).pair_activity(signals, 0)
         is None
     )
+
+
+@pytest.mark.parametrize("failure", ["directory", "fstat", "fdopen"])
+def test_unusable_file_does_not_leak_descriptors(setup_reader, monkeypatch, failure):
+    reader, path, _, create, _ = setup_reader
+    opened = []
+    original_open = os.open
+    if failure == "directory":
+        path.unlink()
+        path.mkdir()
+
+    def record(*args, **kwargs):
+        fd = original_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    with monkeypatch.context() as changes:
+        changes.setattr(os, "open", record)
+        if failure != "directory":
+            changes.setattr(os, failure, Mock(side_effect=OSError("cannot read")))
+        for _ in range(4):
+            assert reader.read([np.zeros(16000, np.float32)], 0) is None
+    if failure != "directory" or os.name == "posix":
+        assert len(opened) == 4
+    for fd in opened:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "problem", ["inputs", "outputs", "map", "null", "missing", "slots"]
+)
+def test_missing_session_information_never_enters_inference(setup_reader, problem):
+    reader, _, _, _, backend = setup_reader
+    meta = backend.get_modelmeta.return_value
+    if problem == "inputs":
+        backend.get_inputs.return_value = []
+    if problem == "outputs":
+        backend.get_outputs.return_value = []
+    if problem == "map":
+        meta.custom_metadata_map = None
+    if problem == "null":
+        meta.custom_metadata_map["window_size"] = None
+    if problem == "missing":
+        del meta.custom_metadata_map["sample_rate"]
+    if problem == "slots":
+        meta.custom_metadata_map["num_speakers"] = "1200"
+    assert reader.read([np.ones(24000, np.float32)], 0) is None
+    backend.run.assert_not_called()
+
+
+def test_masked_arrays_cannot_hide_invalid_evidence(setup_reader):
+    reader, _, _, create, backend = setup_reader
+    x = np.zeros(16000, np.float32)
+    x[500] = np.nan
+    assert reader.read([np.ma.masked_invalid(x)], 0) is None
+    create.assert_not_called()
+    scores = backend.run.return_value[0]
+    scores[0, 5, 4] = np.nan
+    backend.run.return_value = [np.ma.masked_invalid(scores)]
+    assert reader.read([np.zeros_like(x)], 0) is None
+    centers = np.arange(495, 16000, 270)
+    labels = np.zeros((1, len(centers), 3))
+    hop = 270 / 16000
+    assert not valid_pair_activity((labels, np.ma.array(centers), hop), 1, len(x), 0)
+    labels[0, 11, 0] = np.nan
+    invalid = np.ma.masked_invalid(labels)
+    assert not valid_pair_activity((invalid, centers, hop), 1, len(x), 0)

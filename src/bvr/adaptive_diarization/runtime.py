@@ -23,6 +23,7 @@ class _SegmentationWindows:
         num_threads: int,
         provider: str,
         expected_frames: int | None = None,
+        expected_metadata: dict[str, str] | None = None,
     ):
         self._expected_frames = expected_frames
         # 可重入锁：process 持锁后会再次调用同类的分段方法，普通 Lock 会自锁。
@@ -36,6 +37,10 @@ class _SegmentationWindows:
         self._input_name = self._session.get_inputs()[0].name
         self._output_name = self._session.get_outputs()[0].name
         metadata = self._session.get_modelmeta().custom_metadata_map
+        if expected_metadata is not None and any(
+            metadata.get(k) != v for k, v in expected_metadata.items()
+        ):
+            raise ModelError("分段模型的局部活动参数不符")
         # 采样率以模型自带元数据为准，目前只支持 16 kHz 的模型喵。
         self.sample_rate = int(metadata.get("sample_rate", "16000"))
         if self.sample_rate != 16000:
@@ -89,6 +94,8 @@ class _SegmentationWindows:
             )[0]
         except Exception as exc:
             raise ModelError(f"pyannote 分段推理失败：{exc}") from exc
+        if self._expected_frames is not None and np.ma.isMaskedArray(output):
+            raise ModelError("分段模型返回了掩码数组")
         output = np.asarray(output)
         # 输出必须是 (batch, frames, classes) 三元组，形状不对就是模型或元数据对不上。
         if (
