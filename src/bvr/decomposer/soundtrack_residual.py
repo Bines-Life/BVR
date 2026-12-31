@@ -25,7 +25,11 @@ def unsupported_turn(engine: _DecomposerContext, c: _SpeechCandidate) -> bool:
     if not len(x):
         return False
     pad = round(0.40 * r)
-    speech = scores(engine, x)["speech"]
+    raw = scores(engine, x)
+    if not any(raw.values()):
+        # 窗口太短时没有可靠标签，不能仅凭补零后的音乐分类删掉这句。
+        return False
+    speech = raw["speech"]
     # 前后各补 0.40 秒静音，模拟 VAD 实际看到的上文语境。
     padded = normalize_level(np.pad(x, (pad, pad)))
     tag = scores(engine, padded)

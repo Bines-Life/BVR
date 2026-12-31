@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
+from ._audio_clock import integer, sample_grid, seconds
 from ._soundscape_taxonomy import family_scores
+from .audio import _sample_rate
 from .semantic import SemanticAssessor
 
 
@@ -59,6 +60,8 @@ class SoundscapeAnalyzer:
         progress: Callable[[int, int], None] | None = None,
     ):
         """保存分析器参数；窗口和步长必须为正，否则直接抛 ``ValueError``喵。"""
+        window_seconds = seconds(window_seconds, "window_seconds")
+        hop_seconds = seconds(hop_seconds, "hop_seconds")
         if window_seconds <= 0 or hop_seconds <= 0:
             raise ValueError("soundscape window and hop must be positive")
         self.assessor = assessor
@@ -75,25 +78,28 @@ class SoundscapeAnalyzer:
         sample_rate: int = 16000,
     ) -> list[SoundscapeFrame]:
         """按步长输出每个时间格子的 ``SoundscapeFrame``，音频为空返回空列表喵。"""
+        native = isinstance(self.assessor, SemanticAssessor)
+        if native:
+            sample_rate = _sample_rate(sample_rate)
+        else:
+            sample_rate = integer(sample_rate, "sample_rate")
+            if not 1 <= sample_rate <= 768000:
+                raise ValueError("sample_rate 必须为 1 至 768000 Hz 的整数")
+        target, hop = sample_grid(
+            self.window_seconds, self.hop_seconds, sample_rate, tagger=native
+        )
         audio = np.ascontiguousarray(samples, dtype=np.float32)
-        duration = len(audio) / float(sample_rate)
-        if duration <= 0:
-            return []
-        # 至少产出 1 帧：极短音频向上取整后也有一帧可看。
-        frame_count = max(1, math.ceil(duration / self.hop_seconds))
+        if audio.ndim != 1:
+            raise ValueError("音效分析需要一维单声道采样")
+        # 整数时间格避免浮点除法在末尾多算一帧。首尾窗口尽量使用真实音频，
+        # 补零只送入模型，标签和进度仍严格按原始采样时钟输出。
+        frame_count = (len(audio) + hop - 1) // hop
         result: list[SoundscapeFrame] = []
         for index in range(frame_count):
-            start = index * self.hop_seconds
-            end = min(duration, start + self.hop_seconds)
-            # 以当前格子中心为中心取一个完整窗，再把窗夹回 [0, duration] 内。
-            center = (start + end) / 2.0
-            window_start = max(0.0, center - self.window_seconds / 2.0)
-            window_end = min(duration, window_start + self.window_seconds)
-            window_start = max(0.0, window_end - self.window_seconds)
-            first = round(window_start * sample_rate)
-            last = round(window_end * sample_rate)
-            window = audio[first:last]
-            target = round(self.window_seconds * sample_rate)
+            left = index * hop
+            right = min(len(audio), left + hop)
+            first = max(0, min(len(audio) - target, round((left + right - target) / 2)))
+            window = audio[first : first + target]
             if len(window) < target:
                 # 首尾窗口不足整窗时补零，模型输入长度必须固定。
                 window = np.pad(window, (0, target - len(window)))
@@ -102,7 +108,7 @@ class SoundscapeAnalyzer:
             # speech 单独拎出来汇报，不参与后面「非语音 family」的竞争。
             speech = scores.pop("speech")
             family, confidence = max(scores.items(), key=lambda item: item[1])
-            if confidence < self.confidence_threshold:
+            if not probabilities or confidence < self.confidence_threshold:
                 family = "unknown"
             ranked_events = tuple(
                 sorted(probabilities.items(), key=lambda item: item[1], reverse=True)[
@@ -111,8 +117,8 @@ class SoundscapeAnalyzer:
             )
             result.append(
                 SoundscapeFrame(
-                    start=start,
-                    end=end,
+                    start=left / sample_rate,
+                    end=right / sample_rate,
                     family=family,
                     confidence=float(confidence),
                     speech_probability=float(speech),

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import csv
 import threading
+from math import lcm
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
 
+from ._audio_clock import minimum_tagger_samples
+from .audio import _sample_rate
 from .config import EngineConfig
 from .errors import ModelError
 from .types import SemanticAssessment, SemanticEvent
@@ -77,6 +80,44 @@ def classify_probabilities(
     )
 
 
+def _resample_for_tagger(audio: np.ndarray, rate: int) -> np.ndarray:
+    """只处理原生标签器时钟无法表示的采样率，保留源时间轴。"""
+    try:
+        import av
+    except (ImportError, OSError) as exc:  # pragma: no cover
+        raise ModelError("需要 PyAV 才能转换此采样率") from exc
+
+    # 这些采样率与 16 kHz 最小公倍数过大。按源采样率设计多相滤波器时，
+    # 一段 85 ms 的录音也可能需要超过 1 GiB 内存。这里固定 32 个插值相位。
+    target = 16000
+    length = (len(audio) * target + rate - 1) // rate
+    block = 131072
+    try:
+        converter = av.AudioResampler(
+            format="flt",
+            layout="mono",
+            rate=target,
+            threads=1,
+            options={"phase_shift": "5", "linear_interp": "1"},
+        )
+        parts: list[np.ndarray] = []
+        for start in range(0, len(audio), block):
+            chunk = np.ascontiguousarray(audio[start : start + block], dtype=np.float32)
+            if start + len(chunk) == len(audio):
+                # swresample 在结尾可能少于向上取整的样本数。多送一个输出采样
+                # 时长的静音，取回尾部滤波结果后只保留真实输入对应的采样。
+                chunk = np.pad(chunk, (0, (rate + target - 1) // target))
+            frame = av.AudioFrame.from_ndarray(chunk[None], format="flt", layout="mono")
+            frame.sample_rate = rate
+            parts.extend(f.to_ndarray()[0] for f in converter.resample(frame))
+        parts.extend(f.to_ndarray()[0] for f in converter.resample(None))
+    except (av.FFmpegError, OSError, ValueError) as exc:
+        raise ModelError("音效标签器输入重采样失败") from exc
+    if sum(len(part) for part in parts) < length:
+        raise ModelError("音效标签器输入重采样结果不完整")
+    return np.concatenate(parts)[:length]
+
+
 class SemanticAssessor:
     """本地 AudioSet 打标器，作为 VAD 之后的第二道防线喵。"""
 
@@ -130,8 +171,17 @@ class SemanticAssessor:
     def speech_probability(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> float:
-        """Same speech score as assess(), without clipping and sorting every non-speech label."""
+        """只计算语音类最高分，保持与 assess() 相同的空结果默认值。"""
+        score = self._speech_probability_or_none(samples, sample_rate)
+        return 0.0 if score is None else score
+
+    def _speech_probability_or_none(
+        self, samples: np.ndarray, sample_rate: int
+    ) -> float | None:
+        """一次推理即可区分没有标签和有标签但语音分为零。"""
         values = self.probabilities(samples, sample_rate)
+        if not values:
+            return None
         return max(
             (
                 float(np.clip(p, 0.0, 1.0))
@@ -144,10 +194,19 @@ class SemanticAssessor:
     def probabilities(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> dict[str, float]:
-        """返回 ``{标签名: 概率}`` 的原始打分字典，空音频返回空字典喵。"""
-        audio = np.ascontiguousarray(samples, dtype=np.float32)
-        if len(audio) == 0:
+        """音频不足锁定标签模型的一窗时不产生证据，避免把补零当作实际事件。"""
+        sample_rate = _sample_rate(sample_rate)
+        audio = np.asarray(samples)
+        if audio.ndim != 1:
+            raise ValueError("AudioSet 需要一维单声道采样")
+        if len(audio) < minimum_tagger_samples(sample_rate):
             return {}
+        # sherpa-onnx 使用 int32 表示原采样率与 16 kHz 的最小公倍数。
+        if lcm(sample_rate, 16000) > np.iinfo(np.int32).max:
+            audio = _resample_for_tagger(audio, sample_rate)
+            sample_rate = 16000
+        else:
+            audio = np.ascontiguousarray(audio, dtype=np.float32)
         with self._lock:
             stream = self._tagger.create_stream()
             stream.accept_waveform(float(sample_rate), audio.tolist())

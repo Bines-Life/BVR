@@ -248,7 +248,10 @@ class GatingMixin(_DecomposerContext):
             peak_ceiling_dbfs=self._engine_config.peak_ceiling_dbfs,
         )
         speech_probability = self._speech_probability(normalized)
-        if speech_probability < self.config.semantic_speech_threshold:
+        if (
+            speech_probability is None
+            or speech_probability < self.config.semantic_speech_threshold
+        ):
             return None
         try:
             embedding = _embed_bounded(

@@ -13,6 +13,7 @@ from ..timeline import (
     TimelineClip,
     TrackKind,
 )
+from ..types import SemanticAssessment
 from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
@@ -81,7 +82,8 @@ class SpeechRenderingMixin(_DecomposerContext):
         assessment = self._semantic.assess(combined, self.sample_rate)
         # 语音概率要过阈值，且不低于干扰（音乐等）概率才算未解决语音。
         return bool(
-            assessment.speech_probability >= self.config.semantic_speech_threshold
+            assessment != SemanticAssessment()
+            and assessment.speech_probability >= self.config.semantic_speech_threshold
             and assessment.speech_probability >= assessment.interference_probability
         )
 
