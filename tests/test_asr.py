@@ -324,6 +324,149 @@ def test_stream_chunks_keep_partial_tail_and_flush_once(backend):
         session.accept(pcm)
 
 
+@pytest.mark.parametrize("dtype", [">i2", "<i2", ">f4", "<f8", np.float16])
+def test_stream_wire_pcm_preserves_clock_when_a_block_is_rejected(backend, dtype):
+    engine = Transcriber()
+    session = engine.open_stream(offset_ms=np.uint32(4294967295))
+    vad = session._vad
+    vad.empty.return_value = True
+    vad.is_speech_detected.return_value = True
+    pcm = np.resize(np.array([-32768, -1, 0, 16384, 32767], np.int16), 1024)
+    source = pcm if np.dtype(dtype).kind == "i" else pcm.astype(np.float32) / 32768
+    wire = source.astype(dtype)[::-1].copy()[::-1]
+    wire.setflags(write=False)
+    assert not wire.flags.c_contiguous
+    session.accept(wire[:575])
+    activity = session.activity
+    assert activity.started_ms == 4294967295
+    assert type(activity.started_ms) is int
+    for bad in (
+        np.full(10, np.nan),
+        np.full(10, -np.inf),
+        np.full(10, np.finfo(np.float64).max),
+        np.ones(3, np.uint16),
+        np.ones(3, np.int32),
+        np.ones(3, bool),
+        np.ones(3, complex),
+        np.ones((3, 1)),
+        b"pcm",
+    ):
+        with np.errstate(all="raise"), pytest.raises(ValueError):
+            session.accept(bad)
+        assert session.activity == activity
+        assert session._received == 575
+        assert vad.accept_waveform.call_count == 1
+    session.accept(wire[575:575])
+    session.accept(wire[575:])
+    session.flush()
+    sent = np.concatenate([call.args[0] for call in vad.accept_waveform.call_args_list])
+    expected = wire.astype(np.float32)
+    if wire.dtype.kind == "i":
+        expected /= 32768
+    np.testing.assert_array_equal(sent, expected)
+    assert session.activity.spans == (SpeechSpan(4294967295, 4294967359),)
+
+
+def test_integer_offset_is_serializable_and_checked_before_loading(backend):
+    engine = Transcriber()
+    n = np.uint64(2**64 - 1)
+    (row,) = engine.transcribe((np.ones(16000), 16000), offset_ms=n)
+    assert json.loads(json.dumps(row.to_dict()))["end_ms"] == int(n) + 1000
+    for value in (True, np.bool_(False), -1, np.int8(-1), 1.0, np.nan, np.inf):
+        with pytest.raises(ValueError, match="offset_ms"):
+            engine.transcribe("not-read.wav", offset_ms=value)
+        with pytest.raises(ValueError, match="offset_ms"):
+            engine.open_stream(offset_ms=value)
+        with pytest.raises(ValueError, match="offset_ms"):
+            TranscriptionStream(Mock(), Mock(), offset_ms=value)
+
+
+def test_stream_rejects_invalid_limits_before_reading_models(backend, monkeypatch):
+    engine = Transcriber()
+    verify = Mock(side_effect=AssertionError("invalid configuration read a model"))
+    monkeypatch.setattr("bvr.asr.service.verify_stream_vad", verify)
+    common = (False, True, np.bool_(True), np.nan, np.inf, -np.inf, 10**400, "1", 1j)
+    for field, more in (
+        ("min_silence_ms", (0, -1, 1.25, 134217727)),
+        ("vad_threshold", (0, 0.01, 1, np.nextafter(1.0, 0.0))),
+        ("max_speech_seconds", (0, 0.5, 0.7999, 60.01)),
+    ):
+        for value in common + more:
+            with pytest.raises(ValueError, match=field):
+                engine.open_stream(**{field: value})
+    for value in common + (1e308,):
+        with pytest.raises(ValueError, match="max_speech_seconds"):
+            TranscriptionStream(Mock(), Mock(), max_speech_seconds=value)
+    with pytest.raises(TypeError, match="semantic_policy"):
+        engine.open_stream(semantic_policy=False)
+    verify.assert_not_called()
+    engine._vad.new_detector.assert_not_called()
+    assert not engine._stream_semantic_loaded
+
+
+def test_stream_preserves_valid_native_boundaries_and_numpy_scalars(backend):
+    transcriber = Transcriber(num_threads=np.int16(2))
+    for threshold, silence, limit in (
+        (0.0101, np.int32(1), 0.8),
+        (np.float32(0.9999), np.uint32(134217720), np.int8(60)),
+    ):
+        transcriber.open_stream(
+            vad_threshold=threshold, min_silence_ms=silence, max_speech_seconds=limit
+        )
+        config = transcriber._vad.new_detector.call_args.args[0]
+        assert type(config.vad_threshold) is float
+        assert type(config.max_speech_seconds) is float
+        assert type(config.min_silence_ms) is int
+        assert config.min_silence_ms == silence
+        assert config.max_speech_seconds == limit
+        assert config.vad_threshold == threshold
+
+
+def test_invalid_numeric_settings_fail_before_asr_setup(monkeypatch):
+    setup = Mock(side_effect=AssertionError("invalid arguments reached model setup"))
+    monkeypatch.setattr("bvr.asr.service.ensure_asr_models", setup)
+    for n in (0, True, np.bool_(True), 1.5, np.inf, np.nan, 2**31):
+        with pytest.raises(ValueError, match="num_threads"):
+            Transcriber(num_threads=n)
+    with pytest.raises(TypeError, match="stream_semantic_policy"):
+        Transcriber(stream_semantic_policy={})
+    setup.assert_not_called()
+
+
+def test_semantic_cut_policy_requires_finite_parameters_and_exact_counts():
+    for field in vars(SemanticCutPolicy()):
+        for bad in (np.nan, np.inf, 1e308, True, np.bool_(False), "1", 1j):
+            with pytest.raises(ValueError, match=field):
+                SemanticCutPolicy(**{field: bad})
+    with pytest.raises(ValueError, match="min_safe_windows"):
+        SemanticCutPolicy(min_safe_windows=1.5)
+    policy = SemanticCutPolicy(
+        min_safe_windows=np.int16(4),
+        window_seconds=np.int16(3),
+        hop_seconds=np.float32(1),
+        min_active_seconds=np.int16(3),
+    )
+    assert type(policy.min_safe_windows) is int
+    assert policy.window_seconds * 16000 == policy.min_active_seconds * 16000 == 48000
+
+
+def test_stream_checks_tagger_size_only_for_enabled_semantics(backend, monkeypatch):
+    short = SemanticCutPolicy(window_seconds=1359 / 16000, hop_seconds=1 / 16000)
+    with pytest.raises(ValueError, match="1360"):
+        Transcriber(stream_semantic_policy=short)
+    assert not backend.init_calls
+    verify = Mock()
+    monkeypatch.setattr("bvr.asr.service.verify_stream_vad", verify)
+    engine = Transcriber()
+    with pytest.raises(ValueError, match="1360"):
+        engine.open_stream(semantic_policy=short)
+    assert not engine._stream_semantic_loaded
+    verify.assert_not_called()
+    engine._vad.new_detector.assert_not_called()
+    disabled = Transcriber(stream_semantic=False, stream_semantic_policy=short)
+    assert disabled.open_stream(semantic_policy=short)._semantic_gate is None
+
+
 def test_stream_uses_shorter_vad_defaults_and_allows_overrides(backend):
     """流式转写默认用更短的端点窗口，也允许调用方按环境覆盖喵。"""
     transcriber = Transcriber()

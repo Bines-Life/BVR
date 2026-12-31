@@ -119,6 +119,28 @@ def _decode(samples: np.ndarray, start: int) -> Utterance:
     )
 
 
+def test_semantic_windows_and_hops_must_span_at_least_one_sample():
+    for duration in (1e-320, 1e-6, np.nextafter(1 / 16000, 0)):
+        with pytest.raises(ValueError, match="window_seconds"):
+            SemanticCutPolicy(window_seconds=duration, hop_seconds=duration)
+        with pytest.raises(ValueError, match="hop_seconds"):
+            SemanticCutPolicy(hop_seconds=duration)
+
+
+@pytest.mark.parametrize("duration", [1 / 16000, 1.7 / 16000, 0.03199, 0.032 - 1e-12])
+def test_custom_semantic_analyzer_processes_a_rounded_window_once(duration):
+    policy = SemanticCutPolicy(window_seconds=duration, hop_seconds=duration)
+    assessor = ScriptedAssessor([{"Speech": 1.0}])
+    analyzer = SoundscapeAnalyzer(
+        assessor, window_seconds=duration, hop_seconds=duration
+    )
+    gate = SemanticActivityGate(analyzer, policy)
+    samples = round(duration * 16000)
+    assert policy.window_seconds == policy.hop_seconds == samples / 16000
+    assert gate.accept(np.ones(samples, dtype=np.float32), active=True) is None
+    assert assessor.calls == 1
+
+
 def test_semantic_cut_classification_only_accepts_clear_background_or_music() -> None:
     """纯背景、纯音乐可切；语音、歌声、音乐模糊带和边界值都继续收集喵。"""
     policy = SemanticCutPolicy()

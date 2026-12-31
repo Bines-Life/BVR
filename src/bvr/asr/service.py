@@ -9,7 +9,7 @@ from dataclasses import replace
 from math import isfinite
 from pathlib import Path
 from threading import Lock, local
-from typing import Any
+from typing import Any, SupportsIndex
 from unicodedata import category
 
 import numpy as np
@@ -31,6 +31,7 @@ from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
+from ._numbers import finite_real, integer, offset_millis
 from .activity import SemanticActivityGate, SemanticCutPolicy
 from .clip_audio import clip_windows, padded_regions, split_long_region
 from .project import write_project_transcript
@@ -158,7 +159,7 @@ class Transcriber:
         models_dir: Path | str | None = None,
         auto_download: bool = True,
         language: str = "auto",
-        num_threads: int = 4,
+        num_threads: SupportsIndex = 4,
         use_itn: bool = True,
         stream_semantic: bool = True,
         stream_semantic_policy: SemanticCutPolicy | None = None,
@@ -174,6 +175,15 @@ class Transcriber:
         """
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
+        num_threads = integer(num_threads, "num_threads")
+        if not 1 <= num_threads <= np.iinfo(np.int32).max:
+            raise ValueError("num_threads 必须是 int32 范围内的正整数")
+        if stream_semantic_policy is not None and not isinstance(
+            stream_semantic_policy, SemanticCutPolicy
+        ):
+            raise TypeError("stream_semantic_policy 必须是 SemanticCutPolicy")
+        if stream_semantic and stream_semantic_policy is not None:
+            stream_semantic_policy._check_tagger_window()
         root = resolve_models_dir(models_dir)
         self._tracker = (
             ProgressTracker(progress, ASR_STAGES) if progress is not None else None
@@ -236,7 +246,7 @@ class Transcriber:
         *,
         track_id: str = "speech",
         speaker_id: str | None = None,
-        offset_ms: int = 0,
+        offset_ms: SupportsIndex = 0,
         clips: Iterable[TimelineClip] | None = None,
         quiet_vad: bool = False,
         progress: Callable[[float | None, str], None] | None = None,
@@ -252,8 +262,7 @@ class Transcriber:
             raise TypeError("quiet_vad 必须是布尔值")
         if quiet_vad and clips is not None:
             raise ValueError("指定 clips 后不运行语音检测，不能同时启用 quiet_vad")
-        if not isinstance(offset_ms, int) or offset_ms < 0:
-            raise ValueError("offset_ms 必须是非负整数")
+        offset_ms = offset_millis(offset_ms)
         if clips is not None:
             regions = [
                 (_clip_sample(c.start_ms), _clip_sample(c.end_ms)) for c in clips
@@ -362,9 +371,9 @@ class Transcriber:
         *,
         track_id: str = "speech",
         speaker_id: str | None = None,
-        offset_ms: int = 0,
+        offset_ms: SupportsIndex = 0,
         vad_threshold: float | None = None,
-        min_silence_ms: int | None = None,
+        min_silence_ms: SupportsIndex | None = None,
         max_speech_seconds: float | None = None,
         semantic_policy: SemanticCutPolicy | None = None,
     ) -> TranscriptionStream:
@@ -376,11 +385,38 @@ class Transcriber:
         后在首个安全窗结束处提前收口，切点之后的音频重新交给 VAD 判定；说话、
         歌声和模糊窗口继续由 VAD 与上限处理。需要适配具体环境时可以用
         ``vad_threshold``、``min_silence_ms``、``max_speech_seconds`` 和
-        ``semantic_policy`` 覆盖喵。
+        ``semantic_policy`` 覆盖。静音时长须为正整数毫秒，单段上限为 0.8 至 60 秒。
         """
-        if not isinstance(offset_ms, int) or offset_ms < 0:
-            raise ValueError("offset_ms 必须是非负整数")
+        offset_ms = offset_millis(offset_ms)
+        policy = (
+            self.stream_semantic_policy if semantic_policy is None else semantic_policy
+        )
+        if not isinstance(policy, SemanticCutPolicy):
+            raise TypeError("semantic_policy 必须是 SemanticCutPolicy")
+        if self.stream_semantic:
+            policy._check_tagger_window()
         config = self._stream_vad_config
+        if vad_threshold is not None:
+            vad_threshold = finite_real(vad_threshold, "vad_threshold")
+            # Silero 在 float32 下判断阈值。紧贴 1 的双精度数也可能被舍入到 1。
+            if (
+                not 0.01 < vad_threshold < 1
+                or not 0.01 < float(np.float32(vad_threshold)) < 1
+            ):
+                raise ValueError("vad_threshold 按 float32 换算后须大于 0.01 且小于 1")
+        if min_silence_ms is not None:
+            min_silence_ms = integer(min_silence_ms, "min_silence_ms")
+            # 原生检测器将 float32 秒数换算为 int32 样本数，边界处须考虑舍入。
+            if (
+                not 0 < min_silence_ms <= np.iinfo(np.int32).max // (RATE // 1000)
+                or float(np.float32(min_silence_ms / 1000) * np.float32(RATE))
+                > np.iinfo(np.int32).max
+            ):
+                raise ValueError("min_silence_ms 必须是正整数，采样数须在 int32 范围内")
+        if max_speech_seconds is not None:
+            max_speech_seconds = finite_real(max_speech_seconds, "max_speech_seconds")
+            if not config.min_speech_seconds <= max_speech_seconds <= 60:
+                raise ValueError("max_speech_seconds 必须在 0.8 到 60 秒之间")
         if (
             vad_threshold is not None
             or min_silence_ms is not None
@@ -388,12 +424,12 @@ class Transcriber:
         ):
             config = replace(
                 config,
-                vad_threshold=(
-                    config.vad_threshold if vad_threshold is None else vad_threshold
-                ),
-                min_silence_ms=(
-                    config.min_silence_ms if min_silence_ms is None else min_silence_ms
-                ),
+                vad_threshold=config.vad_threshold
+                if vad_threshold is None
+                else vad_threshold,
+                min_silence_ms=config.min_silence_ms
+                if min_silence_ms is None
+                else min_silence_ms,
                 max_speech_seconds=(
                     config.max_speech_seconds
                     if max_speech_seconds is None
@@ -415,7 +451,6 @@ class Transcriber:
         semantic_gate = None
         assessor = self._get_stream_semantic()
         if assessor is not None:
-            policy = semantic_policy or self.stream_semantic_policy
             analyzer = SoundscapeAnalyzer(
                 assessor,
                 window_seconds=policy.window_seconds,

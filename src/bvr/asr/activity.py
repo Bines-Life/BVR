@@ -7,14 +7,15 @@
 
 from __future__ import annotations
 
-import math
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
 
+from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer, SoundscapeFrame
+from ._numbers import finite_real, integer, seconds
 
 
 class SemanticCutKind(str, Enum):
@@ -47,17 +48,28 @@ class SemanticCutPolicy:
 
     def __post_init__(self) -> None:
         """校验窗口和概率阈值，配置错误时立刻抛 ``ValueError``喵。"""
-        if self.window_seconds <= 0:
-            raise ValueError("window_seconds 必须为正数")
-        if not 0 < self.hop_seconds <= self.window_seconds:
-            raise ValueError("hop_seconds 必须大于 0 且不超过 window_seconds")
+        # 固定为 Python 标量，避免 NumPy 窄整数与采样率相乘时回绕。
+        for name in ("window_seconds", "hop_seconds", "min_active_seconds"):
+            object.__setattr__(self, name, seconds(getattr(self, name), name))
+        object.__setattr__(
+            self, "min_safe_windows", integer(self.min_safe_windows, "min_safe_windows")
+        )
+        if self.window_seconds < 1 / 16000:
+            raise ValueError("window_seconds 至少需要一个 16 kHz 采样")
+        if not 1 / 16000 <= self.hop_seconds <= self.window_seconds:
+            raise ValueError("hop_seconds 至少需要一个采样且不超过 window_seconds")
+        # 与滚动缓冲使用同一个采样时钟。否则窗口向上舍入后，分析器可能
+        # 把一个窗再次拆成两帧，甚至对长度为零的切片运行推理。
+        for name in ("window_seconds", "hop_seconds"):
+            object.__setattr__(self, name, round(getattr(self, name) * 16000) / 16000)
         for name in (
             "speech_threshold",
             "singing_threshold",
             "music_threshold",
             "background_music_threshold",
         ):
-            value = float(getattr(self, name))
+            value = finite_real(getattr(self, name), name)
+            object.__setattr__(self, name, value)
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} 必须在 0 到 1 之间")
         if self.background_music_threshold >= self.music_threshold:
@@ -68,6 +80,11 @@ class SemanticCutPolicy:
             raise ValueError("min_safe_windows 至少为 1")
         if self.min_active_seconds < 0:
             raise ValueError("min_active_seconds 不能为负数")
+
+    def _check_tagger_window(self) -> None:
+        # 固定的 AudioSet 模型在 1359 点时报卷积输入形状错误，1360 点能输出 527 类。
+        if round(self.window_seconds * 16000) < 1360:
+            raise ValueError("window_seconds 对 AudioSet 至少需要 1360 个采样（85 ms）")
 
 
 @dataclass(frozen=True)
@@ -123,16 +140,12 @@ class SemanticActivityGate:
         self._sample_rate = sample_rate
         # 门控每次只评一个完整窗，分析器窗口和步长必须与策略一致；不一致时用同一
         # 个 assessor 重建一个单窗分析器，避免调用方误传默认的 2 秒窗配置。
-        if math.isclose(
-            analyzer.window_seconds,
-            self._policy.window_seconds,
-            rel_tol=0.0,
-            abs_tol=1e-9,
-        ) and math.isclose(
-            analyzer.hop_seconds,
-            self._policy.window_seconds,
-            rel_tol=0.0,
-            abs_tol=1e-9,
+        if isinstance(getattr(analyzer, "assessor", None), SemanticAssessor):
+            self._policy._check_tagger_window()
+        if (
+            analyzer.window_seconds
+            == analyzer.hop_seconds
+            == self._policy.window_seconds
         ):
             self._analyzer = analyzer
         else:
@@ -142,9 +155,7 @@ class SemanticActivityGate:
                 hop_seconds=self._policy.window_seconds,
                 confidence_threshold=0.0,
             )
-        self._window_samples = max(
-            1, round(self._policy.window_seconds * sample_rate)
-        )
+        self._window_samples = max(1, round(self._policy.window_seconds * sample_rate))
         self._hop_samples = max(1, round(self._policy.hop_seconds * sample_rate))
         self._chunks: deque[np.ndarray] = deque()
         self._buffered_samples = 0
@@ -230,9 +241,7 @@ class SemanticActivityGate:
         observed = frames[0]
         # 模型没有返回任何标签时按无法确认处理，别把空结果误判成纯背景。
         kind = (
-            classify_semantic_frame(observed, self._policy)
-            if observed.events
-            else None
+            classify_semantic_frame(observed, self._policy) if observed.events else None
         )
         self._last_kind = kind
         if kind is None:

@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import isfinite
+from typing import SupportsIndex
 
 import numpy as np
 import sherpa_onnx
 
 from ..timeline import Utterance
+from ._numbers import offset_millis, seconds
 from .activity import SemanticActivityGate, SemanticCut
 
 # 流式输入统一按 16 kHz 采样点计数。
@@ -62,21 +63,19 @@ class TranscriptionStream:
         decode: _Decode,
         *,
         max_speech_seconds: float | None = None,
-        offset_ms: int = 0,
+        offset_ms: SupportsIndex = 0,
         semantic_gate: SemanticActivityGate | None = None,
         decode_at_limit: _Decode | None = None,
     ) -> None:
         """初始化逐流状态。可选的 decode_at_limit 只替代硬切时的解码，收到相同的真实采样。"""
-        if max_speech_seconds is not None and (
-            not isfinite(max_speech_seconds) or max_speech_seconds <= 0
-        ):
-            raise ValueError("max_speech_seconds 必须为正数")
-        if not isinstance(offset_ms, int) or offset_ms < 0:
-            raise ValueError("offset_ms 必须是非负整数")
+        if max_speech_seconds is not None:
+            max_speech_seconds = seconds(max_speech_seconds, "max_speech_seconds")
+            if max_speech_seconds <= 0:
+                raise ValueError("max_speech_seconds 必须为正数")
         self._vad = detector
         self._decode = decode
         self._decode_at_limit = decode_at_limit
-        self._offset_ms = offset_ms
+        self._offset_ms = offset_millis(offset_ms)
         self._semantic_gate = semantic_gate
         # Silero 的 max_speech_duration 在持续语音上不会主动收口，这里按同一上限
         # 做硬切，保证背景声一直不停时也能在有限时间内产出定稿字幕喵。
@@ -116,11 +115,13 @@ class TranscriptionStream:
         chunk = np.asarray(samples)
         if chunk.ndim != 1:
             raise ValueError("流式输入需要 16 kHz 单声道 PCM")
-        if chunk.dtype == np.int16:
+        if chunk.dtype.kind == "i" and chunk.dtype.itemsize == 2:
             # int16 除以 32768 归一到 [-1, 1)，和浮点输入的约定一致。
             chunk = chunk.astype(np.float32) / 32768.0
         elif np.issubdtype(chunk.dtype, np.floating):
-            chunk = np.asarray(chunk, dtype=np.float32)
+            # 宽浮点可能在转成 float32 时溢出，统一由下方的有限性校验拒绝。
+            with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+                chunk = np.ascontiguousarray(chunk, dtype=np.float32)
         else:
             raise ValueError("流式 PCM 需要浮点或 int16 采样")
         if not np.isfinite(chunk).all():
