@@ -796,3 +796,69 @@ def test_interrupt_just_after_claiming_pipeline_releases_owner(
     with ThreadPoolExecutor(1) as pool:
         assert pool.submit(probe).result(timeout=2)
     pipeline.process("sample.wav", tmp_path / "job")
+
+
+@pytest.mark.parametrize("bad", ["ordinary/..", "missing/..", "hidden", "loop"])
+def test_automatic_parent_creation_cannot_validate_an_inaccessible_path(
+    engines, tmp_path, bad
+):
+    (tmp_path / "ordinary").write_text("file")
+    prefix = tmp_path / bad
+    if bad in {"hidden", "loop"}:
+        try:
+            prefix.symlink_to(
+                "missing/.." if bad == "hidden" else "loop", target_is_directory=True
+            )
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    handler = BVRPipeline()
+    with pytest.raises(BvrError):
+        handler.process("source.wav", prefix / "new" / "job")
+    with pytest.raises(AudioLoadError):
+        handler.process(prefix / "source.wav", tmp_path / "missing" / "job")
+    engines[0].return_value.decompose.assert_not_called()
+    assert not (tmp_path / "missing").exists()
+    assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize("raw", ["", "bad\0name", "~/job"])
+def test_invalid_paths_preserve_cancel_and_original_workdir(
+    engines, tmp_path, monkeypatch, raw
+):
+    monkeypatch.chdir(tmp_path)
+    handler = BVRPipeline()
+    if raw.startswith("~"):
+        expanduser = Path.expanduser
+
+        def no_home(path):
+            if str(path).startswith("~"):
+                raise RuntimeError("home unavailable")
+            return expanduser(path)
+
+        monkeypatch.setattr(Path, "expanduser", no_home)
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(PipelineCancelledError):
+        handler.process(raw, raw, cancel=cancel)
+    with pytest.raises(BvrError):
+        handler.process("source.wav", raw)
+    for path in [raw, "source.wav/", "source.wav/."]:
+        with pytest.raises(AudioLoadError):
+            handler.process(path, "nested/new")
+    assert not list(tmp_path.iterdir())
+    engines[0].return_value.decompose.assert_not_called()
+
+
+def test_linked_audio_cannot_be_fixed_by_creating_output_parent(engines, tmp_path):
+    original = tmp_path / "source.wav"
+    original.write_bytes(b"keep")
+    alias = tmp_path / "link.wav"
+    try:
+        alias.symlink_to("missing/../source.wav")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    with pytest.raises(AudioLoadError):
+        BVRPipeline().process(alias, tmp_path / "missing" / "new")
+    engines[0].return_value.decompose.assert_not_called()
+    assert original.read_bytes() == b"keep"
+    assert not (tmp_path / "missing").exists()

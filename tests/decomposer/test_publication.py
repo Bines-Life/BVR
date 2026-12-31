@@ -470,3 +470,141 @@ def test_decode_pins_input_before_callbacks_but_keeps_alias_name(
     assert redirected and result.source_name == alias.name
     assert sf.info(project / "master.wav").frames == 8000
     assert sf.info(original).frames == 8000
+
+
+@pytest.mark.parametrize(
+    "bad", ["missing/..", "ordinary/..", "broken", "loop", "hidden", "denied/.."]
+)
+def test_untraversable_paths_cannot_replace_a_nearby_project(
+    engine, project, tmp_path, bad
+):
+    source = tmp_path / "source.wav"
+    sf.write(source, *SILENCE)
+    (tmp_path / "ordinary").write_text("file")
+    prefix = tmp_path / bad
+    denied = tmp_path / "denied"
+    if bad == "denied/..":
+        denied.mkdir()
+        denied.chmod(0)
+    elif bad in {"broken", "hidden", "loop"}:
+        try:
+            prefix.symlink_to(
+                {"broken": "missing/..", "hidden": "ordinary/..", "loop": "loop"}[bad],
+                target_is_directory=True,
+            )
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    previous = snapshot(project)
+    try:
+        if bad == "denied/..":
+            try:
+                prefix.stat()
+            except PermissionError:
+                pass
+            else:
+                pytest.skip("current user can traverse chmod 000")
+        with pytest.raises(AudioLoadError):
+            engine.decompose(prefix / source.name, project)
+        with pytest.raises(BvrError):
+            engine.decompose(SILENCE, prefix / project.name)
+        with pytest.raises(BvrError):
+            engine.decompose(SILENCE, prefix / "nested" / "new")
+        assert snapshot(project) == previous
+        assert not (tmp_path / "missing").exists()
+        assert not (tmp_path / "nested").exists()
+    finally:
+        if denied.exists():
+            denied.chmod(0o700)
+
+
+@pytest.mark.parametrize("suffix", ["/", "/.", "/..", "\0part"])
+def test_invalid_raw_audio_filename_rejected_before_output(
+    engine, tmp_path, suffix
+):
+    source = tmp_path / "声音.wav"
+    sf.write(source, *SILENCE)
+    with pytest.raises(AudioLoadError):
+        engine.decompose(str(source) + suffix, tmp_path / "new" / "job")
+    assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize("mode", ["new", "update", "terminal_parent"])
+def test_real_parent_and_directory_alias_are_pinned_until_publish(
+    engine, project, tmp_path, monkeypatch, mode
+):
+    child = tmp_path / "child"
+    child.mkdir()
+    other = tmp_path / "other"
+    (other / "child").mkdir(parents=True)
+    (other / project.name).mkdir()
+    note = other / project.name / "private"
+    note.write_bytes(b"keep")
+    alias = tmp_path / "local" / "link"
+    alias.parent.mkdir()
+    try:
+        alias.symlink_to(child, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    relative = Path("link/..") / ("new" if mode == "new" else project.name)
+    if mode == "terminal_parent":
+        relative = relative / "tracks" / ".."
+    monkeypatch.chdir(alias.parent)
+    before = snapshot(project)
+
+    def redirect(event):
+        if event.stage == "write" and alias.samefile(child):
+            alias.unlink()
+            alias.symlink_to(other / "child", target_is_directory=True)
+            monkeypatch.chdir(other)
+
+    with pytest.raises(BvrError, match="已更改"):
+        engine.decompose(SILENCE, relative, progress=redirect)
+    assert snapshot(project) == before
+    assert not (tmp_path / "new").exists()
+    assert not (other / "new").exists()
+    assert note.read_bytes() == b"keep"
+    assert not list(tmp_path.glob(".bvr-*"))
+
+    alias.unlink()
+    alias.symlink_to(child, target_is_directory=True)
+    monkeypatch.chdir(alias.parent)
+    source = tmp_path / "录音.wav"
+    sf.write(source, *SILENCE)
+    recovered = engine.decompose(
+        "link/../录音.wav", f"{relative}/", progress=lambda e: monkeypatch.chdir(other)
+    )
+    assert recovered.source_name == source.name
+    assert sf.info(alias.parent / relative / "master.wav").frames == 8000
+
+
+@pytest.mark.parametrize("component", ["output", "temporary", "stage", "tracks"])
+def test_callback_replacing_staging_root_never_writes_or_deletes_its_replacement(
+    engine, project, tmp_path, component, caplog
+):
+    moved = tmp_path / "displaced"
+    protected = []
+
+    def redirect(event):
+        if event.stage != "write" or protected:
+            return
+        tmp = next(project.glob(".bvr-stage-*"))
+        stage = tmp / "project"
+        root = {
+            "output": project,
+            "temporary": tmp,
+            "stage": stage,
+            "tracks": stage / "tracks",
+        }[component]
+        root.rename(moved)
+        replaced = stage if component != "tracks" else root
+        replaced.mkdir(parents=True)
+        note = replaced / "master.wav"
+        note.write_bytes(b"private")
+        protected.append(note)
+
+    with pytest.raises(BvrError, match="已更改"):
+        engine.decompose(SILENCE, project, progress=redirect)
+    assert moved.is_dir() and protected[0].read_bytes() == b"private"
+    assert list(protected[0].parent.iterdir()) == protected
+    assert "跳过清理" in caplog.text

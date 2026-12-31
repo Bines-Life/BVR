@@ -260,6 +260,10 @@ for line in ordered_utterances(timeline):
 
 ### 覆盖与失败恢复
 
+`Decomposer.decompose`、`BVRPipeline.process` 和 `bvr decompose` 按调用时的工作目录解释相对路径。音频和输出父目录可以经软链接访问，`..` 前的每一级都必须是实际可进入的目录。可以自动创建新的普通输出子目录，但不会为解析 `missing/../job` 创建 `missing`。输出目录允许尾斜杠。音频文件名末尾的 `/` 和 `/.` 会导致错误。若宿主已将输入转成 `Path`，这些后缀可能已被去掉，保留原始字符串可检查它们。
+
+分轨前会固定实际输入，清单默认保留传入的音频文件名。请在任务期间保持源文件、工程目录、暂存目录和链接稳定。发布前若发现父目录改指其他位置，任务会失败。若暂存目录被替换，程序会跳过清理并发出告警，请检查相关路径。
+
 `Decomposer.decompose` 默认只接受新目录或空目录。使用 `DecompositionConfig(overwrite=True)` 或 `bvr decompose --overwrite` 更新已有工程时，BVR 先在同一文件系统中生成完整结果，需预留一份新工程的磁盘空间。解码、推理或暂存写入失败时，旧工程保持原样。
 
 - 只有原始 `timeline.json` 中按 BVR v1 约定登记的 `master.wav` 与 `tracks/<track_id>.wav` 可以被替换或移除。保留其他文件和子目录。旧清单损坏、文件名与用户文件冲突、工程目录或待更新路径为链接、输入为将被替换的文件时，请改用新目录。

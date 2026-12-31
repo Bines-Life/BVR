@@ -14,9 +14,15 @@ from threading import Event, RLock, local
 from typing import Any
 
 from ._options import boolean
+from ._paths import audio_path
 from .audio import AudioInput
 from .decomposer import Decomposer, DecompositionConfig
-from .decomposer.publication import _publish_new
+from .decomposer.publication import (
+    _publish_new,
+    _unchanged,
+    prepare_output,
+    requested_output,
+)
 from .errors import BvrError, PipelineCancelledError
 from .models.storage import resolve_models_dir
 from .progress import ProgressCallback, ProgressEvent
@@ -29,18 +35,6 @@ def _require_new_output(output: Path) -> None:
     except FileNotFoundError:
         return
     raise BvrError(f"输出路径已存在，请指定新的工程目录：{output}")
-
-
-def _unchanged(
-    path: Path,
-    original: os.stat_result,
-    *,
-    follow: bool = False,
-) -> bool:
-    try:
-        return os.path.samestat(original, path.stat(follow_symlinks=follow))
-    except OSError:
-        return False
 
 
 def _cleanup(
@@ -204,20 +198,16 @@ class BVRPipeline:
         """
         job = _Job(progress, cancel)
         observed = progress is not None or cancel is not None
-        requested = Path(output_dir).expanduser().absolute()
+        job.check()
+        requested = requested_output(output_dir)
         if not requested.name or requested.name == "..":
             raise BvrError(f"请指定新的工程目录：{requested}")
         if isinstance(source, (str, Path)):
-            source = Path(source).expanduser().absolute()
+            source = audio_path(source)
         # Decomposer 保存跨阶段的中间状态，不能让两个请求交错执行。
         with self._serialized(job):
-            _require_new_output(requested)
-            requested.parent.mkdir(parents=True, exist_ok=True)
-            # 必须按文件系统语义解析链接和 ..，否则 tempfile 返回的词法路径
-            # 可能指向另一个目录。最后一级保留原名，以便识别断链和已占用路径。
-            parent = requested.parent.resolve(strict=True)
-            parent_id = parent.lstat()
-            output = parent / requested.name
+            output, parent_id = prepare_output(requested)
+            parent = output.parent
             _require_new_output(output)
             temporary = Path(mkdtemp(dir=parent, prefix=".bvr-"))
             temp_id = temporary.lstat()
