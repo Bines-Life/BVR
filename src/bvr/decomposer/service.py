@@ -556,7 +556,8 @@ class Decomposer(
         self, source: AudioInput, output: Path, source_name: str | None
     ) -> TimelineProject:
         started = time.monotonic()
-        master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
+        source_master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
+        master = source_master.processing_reference
         mixture = analysis.samples
         mixture_scaled, gain = _normalized_with_gain(mixture)
         duration = master.duration_seconds
@@ -718,7 +719,14 @@ class Decomposer(
 
         self._progress_start("write", "正在写出工程文件")
         master_path = output / "master.wav"
-        sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
+        # 24 位整数量化可能使原本互为相反数的两个浮点采样相差一个最低位。
+        # 仅在反相路径保留原始 float32，确保再次读取母带时仍得到相同的下混。
+        sf.write(
+            master_path,
+            source_master.samples,
+            source_master.sample_rate,
+            subtype="FLOAT" if source_master.inverted_stereo else "PCM_24",
+        )
         self._progress_update("write", 0.12, "母带已写入，正在写入分轨")
         tracks_dir = output / "tracks"
         tracks_dir.mkdir(parents=True, exist_ok=True)
@@ -730,7 +738,7 @@ class Decomposer(
             label="Original decoded mix",
             file="master.wav",
             sample_rate=master.sample_rate,
-            channels=master.channels,
+            channels=source_master.channels,
             duration_ms=full_duration_ms,
             render_mode=RenderMode.ORIGINAL_MASTER,
             clips=(
@@ -793,20 +801,26 @@ class Decomposer(
         used_models = tuple(
             dict.fromkeys(model for track in tracks for model in track.models)
         )
+        metadata = self._build_project_metadata(tracks, candidates, music_first, gain)
+        if source_master.inverted_stereo:
+            warnings.append("inverted_stereo_using_left_channel")
+            metadata["analysis_downmix"] = "mono_master_left"
+            if remix:
+                metadata["remix_target"] = "mono_master_left"
         project = TimelineProject(
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
             source_name=source_name
             or (Path(source).name if isinstance(source, (str, Path)) else "audio"),
             duration_ms=full_duration_ms,
             sample_rate=master.sample_rate,
-            channels=master.channels,
+            channels=source_master.channels,
             master_file="master.wav",
             tracks=tuple(tracks),
             warnings=tuple(dict.fromkeys(warnings)),
             models=used_models,
             processing_seconds=round(time.monotonic() - started, 3),
             metadata={
-                **self._build_project_metadata(tracks, candidates, music_first, gain),
+                **metadata,
                 "speakers_extracted": final_speakers,
                 "identity_review": identity_audit,
                 "separator_device": self.config.separator_device

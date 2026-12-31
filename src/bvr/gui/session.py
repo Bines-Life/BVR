@@ -23,6 +23,7 @@ class Lane:
     spectrum: np.ndarray  # 纵轴高频在上，横轴时间从左到右的频谱总览
     utterances: tuple[Utterance, ...] = ()  # 这条轨上的字幕，按开始时间排序
     in_remix: bool | None = None  # None = v1 旧工程：按轨道种类推断
+    inverted_stereo: bool = False  # 在重采样及片段播放前按全轨验证
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,7 @@ def load_session(path: Path, monitor_rate: int) -> Session:
     if path.is_dir():
         path = path / "timeline.json"
     project = None
+    left_reference = False
     name = path.name
     # 默认只有一条“输入音频”轨；下面识别到工程时会被整体替换
     files: list[tuple[str, TrackKind, Path, object]] = [
@@ -190,6 +192,10 @@ def load_session(path: Path, monitor_rate: int) -> Session:
             raise ValueError("请选择 BVR 的 timeline.json")
         name = str(manifest.get("source_name") or project.name)
         metadata = manifest.get("metadata")
+        left_reference = (
+            isinstance(metadata, dict)
+            and metadata.get("analysis_downmix") == "mono_master_left"
+        )
         remix_ids = (
             metadata.get("remix_track_ids") if isinstance(metadata, dict) else None
         )
@@ -256,6 +262,9 @@ def load_session(path: Path, monitor_rate: int) -> Session:
                 spectrogram(samples, monitor_rate),
                 _utterances(raw_utterances),
                 membership.get(file),
+                # 旧工程和常规输入不能因写母带时的量化碰巧消掉差异而改变参考。
+                audio.inverted_stereo
+                and (project is None or (kind == TrackKind.MASTER and left_reference)),
             )
         )
     return Session(name, path, native_rate, channels, tuple(lanes), project)

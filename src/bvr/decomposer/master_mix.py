@@ -16,6 +16,7 @@ def master_tracks(
     tracks: Sequence[_RenderedTrack], master: MasterAudio, rate: int, mode: str
 ) -> Iterator[tuple[_RenderedTrack, np.ndarray, str]]:
     """逐轨重采样，避免同时持有全部原采样率波形。"""
+    master = master.processing_reference
     remainder: np.ndarray | None = (
         None
         if mode == "vocal"
