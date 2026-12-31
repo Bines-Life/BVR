@@ -383,6 +383,8 @@ class PrototypeMixin(_DecomposerContext):
         snapshot: GallerySearchSnapshot | None = None,
     ) -> list[str]:
         """在 gallery 里查候选的说话人身份，成功就写回 `speaker_id` 等字段，返回告警列表喵。"""
+        if snapshot is None:
+            snapshot = self._gallery_snapshot
         gallery = snapshot if snapshot is not None else self._gallery
         if gallery is None:
             return []

@@ -240,12 +240,16 @@ class _GalleryFile:
             if not requested.name or requested.name == "..":
                 raise IsADirectoryError(requested)
             target = resolve_directory(requested.parent) / requested.name
-            if target.is_symlink():
-                target = target.resolve(strict=True)
             try:
-                identity = target.lstat()
+                # resolve 可能消掉链接内部不可遍历的 file/..，先由系统打开原路径。
+                identity = requested.stat()
             except FileNotFoundError:
+                if target.is_symlink():
+                    raise
                 return cls(target, None)
+            target = target.resolve(strict=True)
+            if not os.path.samestat(identity, target.lstat()):
+                raise GalleryError(f"声纹库路径已更改：{requested}")
             if not stat.S_ISREG(identity.st_mode):
                 raise GalleryError(f"声纹库不是普通文件：{target}")
             return cls(target, identity)
@@ -339,14 +343,7 @@ class Gallery:
                 connection.execute("PRAGMA foreign_keys=ON")
                 if initialize:
                     self._file = opened
-                    # 不为已绑定其他模型的库修改日志模式。
-                    if (
-                        connection.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'"
-                        ).fetchone()
-                        and connection.execute("SELECT 1 FROM metadata").fetchone()
-                    ):
-                        self._check_metadata(connection)
+                    self._check_existing_schema(connection)
                     self._enable_wal(connection)
                 connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 if write:
@@ -375,12 +372,24 @@ class Gallery:
                 time.sleep(0.01)
                 self._file.checked()
 
+    def _check_existing_schema(self, connection: sqlite3.Connection) -> None:
+        """只有空数据库允许首次写入模型信息，旧档案不能被贴上另一模型的标识。"""
+        objects = dict(connection.execute("SELECT name, type FROM sqlite_master"))
+        if not objects:
+            return
+        for table in ("metadata", "profiles", "enrollments"):
+            if objects.get(table) != "table":
+                raise GalleryError(f"声纹库缺少必要的数据表：{table}")
+        self._check_metadata(connection)
+
     def _initialize(self) -> None:
         """初始化新库或校验已有库的结构和模型。"""
         with (
             self._schema_lock,
             self._connection(write=True, initialize=True) as connection,
         ):
+            # WAL 切换与拿到写锁之间，另一实例可能已经完成了建库。
+            self._check_existing_schema(connection)
             statements = (
                 """
                 CREATE TABLE IF NOT EXISTS metadata (

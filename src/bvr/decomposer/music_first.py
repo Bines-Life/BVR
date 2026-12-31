@@ -355,11 +355,17 @@ class MusicFirstMixin(_DecomposerContext):
         ):
             self._progress_update("speech", None, "正在匹配声纹")
             try:
+                # 音乐路线只比较原型，不引入常规引导路线的单条注册样本。
+                profiles = self._gallery_snapshot
+                if profiles is None:
+                    profiles = self._gallery.search_snapshot()
+                elif profiles.enrollments:
+                    profiles = replace(profiles, enrollments=())
                 pair = recover_short_gallery_tracks(
                     self,
                     speech_vocal_scaled,
                     candidates,
-                    self._gallery.search_snapshot(),
+                    profiles,
                     allow_turn_merges=route == "turn_grouping",
                     allow_dense=False,
                 )

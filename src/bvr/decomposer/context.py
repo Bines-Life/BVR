@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from ..config import EngineConfig
     from ..embedding import SpeakerEmbedder
     from ..enhance import GtcrnDenoiser
-    from ..gallery import Gallery
+    from ..gallery import Gallery, GallerySearchSnapshot
     from ..models import ModelPaths
     from ..semantic import SemanticAssessor
     from ..separation import (
@@ -59,6 +59,7 @@ class _DecomposerContext:
     _music: SpleeterSeparator | None
     _music_first_state: _MusicFirstState | None
     _gallery: Gallery | None
+    _gallery_snapshot: GallerySearchSnapshot | None = None
     _identity_config: EngineConfig
     _identity_embedder: SpeakerEmbedder
     _gallery_warning: str

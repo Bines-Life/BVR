@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 
 from bvr import (
+    BVRPipeline,
+    DecompositionConfig,
     EngineConfig,
     Gallery,
     GalleryError,
@@ -336,3 +338,114 @@ def test_wrong_model_does_not_change_journal_mode(tmp_path):
     with pytest.raises(ModelMismatchError):
         gallery(db.path, "incompatible")
     assert before == db.path.read_bytes()
+
+
+def test_bad_parent_inside_final_symlink_does_not_select_protected_db(tmp_path):
+    protected = gallery(tmp_path / "protected")
+    ordinary = tmp_path / "ordinary"
+    ordinary.touch()
+    alias = tmp_path / "alias"
+    link(alias, ordinary / ".." / "protected")
+    if alias.exists():
+        pytest.skip("this platform resolves .. before following links")
+    with pytest.raises(GalleryError):
+        gallery(alias).upsert_profile("blocked", VECTOR)
+    with pytest.raises(GalleryError):
+        Gallery.stored_model_id(alias)
+    assert not protected.list_profiles()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "DELETE FROM metadata",
+        "DROP TABLE metadata",
+        "DROP TABLE profiles",
+        "DROP TABLE enrollments",
+    ],
+)
+def test_partial_gallery_cannot_be_relabelled(tmp_path, statement):
+    path = tmp_path / "voices"
+    gallery(path).upsert_profile("first", VECTOR)
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        conn.execute(statement)
+    before = path.read_bytes()
+    with pytest.raises(GalleryError):
+        gallery(path, "different").upsert_profile("other", VECTOR)
+    assert path.read_bytes() == before
+
+
+def test_empty_database_and_unrelated_database_are_distinct(tmp_path):
+    path = tmp_path / "unrelated"
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute("CREATE TABLE notes (body TEXT)")
+    before = path.read_bytes()
+    with pytest.raises(GalleryError):
+        gallery(path)
+    assert path.read_bytes() == before
+    empty = tmp_path / "empty"
+    empty.touch()
+    assert not gallery(empty).list_profiles()
+
+
+@pytest.mark.integration
+def test_pipeline_consistent_gallery_per_run_and_retry(tmp_path):
+    if os.environ.get("BVR_RUN_INTEGRATION") != "1" or not os.environ.get(
+        "BVR_ASR_TEST_WAV"
+    ):
+        pytest.skip("requires local models and the pinned ASR speech fixture")
+    wav = Path(os.environ["BVR_ASR_TEST_WAV"])
+    path, other, backup = (tmp_path / n for n in ("voices", "other", "saved"))
+    engine = VoiceprintEngine(
+        EngineConfig(auto_download=False, num_threads=2), gallery_path=path
+    )
+    engine.enroll("owner", [wav, wav])
+    profiles = engine.gallery
+    second = Gallery(
+        other,
+        model_id=profiles.model_id,
+        model_sha256=profiles.model_sha256,
+        embedding_dim=profiles.embedding_dim,
+    )
+    second.upsert_profile("wrong", profiles.get_profile("owner")["embedding"])
+    pipe = BVRPipeline(
+        DecompositionConfig(
+            single="speech",
+            num_speakers=1,
+            max_speakers=1,
+            auto_download=False,
+            num_threads=2,
+            enable_blind_speaker_separation=False,
+            enable_target_extraction=False,
+            enable_background_reduction=False,
+            identity_review="off",
+        ),
+        gallery_path=path,
+    )
+
+    def swap_after_snapshot(event):
+        if event.stage == "speech" and not backup.exists():
+            path.rename(backup)
+            other.rename(path)
+
+    def run(name, expected, progress=None):
+        result = pipe.process(wav, tmp_path / name, progress=progress)
+        assert pipe._decomposer._gallery_snapshot is None
+        assert [
+            track.get("speaker_id")
+            for track in result["tracks"]
+            if track["kind"] == "speech"
+        ] == [expected]
+        return result
+
+    run("initial", "owner", swap_after_snapshot)
+    unavailable = run("unavailable", None)
+    assert any("声纹库不可用" in text for text in unavailable["warnings"])
+    assert unavailable["metadata"]["gallery_model"] is None
+    path.rename(other)
+    backup.rename(path)
+    run("restored", "owner")
+    profiles.delete_profile("owner")
+    updated = run("updated", None)
+    assert not any("声纹库不可用" in text for text in updated["warnings"])

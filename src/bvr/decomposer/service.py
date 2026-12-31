@@ -32,7 +32,7 @@ from ..errors import (
     ModelError,
     ModelMismatchError,
 )
-from ..gallery import Gallery
+from ..gallery import Gallery, _GalleryFile
 from ..models import (
     SPEAKER_MODEL_IDS,
     ModelPaths,
@@ -170,10 +170,8 @@ class Decomposer(
         gallery = None
         if gallery_path is not None:
             try:
-                requested = Path(gallery_path).expanduser()
-                if requested.is_file():
-                    gallery = requested.resolve(strict=True)
-            except (OSError, RuntimeError, ValueError):
+                gallery = _GalleryFile.bind(gallery_path)
+            except GalleryError:
                 pass  # 可选声纹库不可用时，在初始化结束前记录告警。
         self._progress_callback = progress
         self._progress_tracker = (
@@ -345,9 +343,9 @@ class Decomposer(
         self._gallery_warning = ""
         # 声纹库缺失或损坏时也只是记录告警，分轨照常跑，只是不映射姓名喵。
         if gallery_path is not None:
-            if gallery is not None and gallery.is_file():
+            if gallery is not None and gallery.identity is not None:
                 try:
-                    self._open_identity_gallery(gallery)
+                    self._open_identity_gallery(gallery.checked().path)
                 except (
                     GalleryError,
                     ModelError,
@@ -546,7 +544,25 @@ class Decomposer(
                 and not os.path.samestat(identity, actual.stat())
             ):
                 raise BvrError(f"准备期间输入音频已更改：{actual}")
-            return self._render_project(actual, stage, source_name)
+            gallery = getattr(self, "_gallery", None)
+            if gallery is None:
+                return self._render_project(actual, stage, source_name)
+            warning = self._gallery_warning
+            try:
+                try:
+                    # 同一次任务的全部候选使用一致的身份、阈值和注册样本。
+                    self._gallery_snapshot = gallery.search_snapshot(
+                        include_enrollments=self.config.gallery_guided
+                        and self._blind_separator is not None
+                    )
+                except (GalleryError, OSError, ValueError) as exc:
+                    self._gallery = None
+                    self._gallery_warning = f"声纹库不可用，未给轨道映射姓名：{exc}"
+                return self._render_project(actual, stage, source_name)
+            finally:
+                self._gallery_snapshot = None
+                self._gallery = gallery
+                self._gallery_warning = warning
 
         project = publish_project(
             output_dir,

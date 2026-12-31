@@ -97,7 +97,9 @@ class SpeechRoutingMixin(_DecomposerContext):
             and self._blind_separator is not None
         ):
             try:
-                profiles = self._gallery.search_snapshot(include_enrollments=True)
+                profiles = self._gallery_snapshot
+                if profiles is None:
+                    profiles = self._gallery.search_snapshot(include_enrollments=True)
                 for recover in (
                     recover_gallery_tracks,
                     recover_overlapping_tracks,
