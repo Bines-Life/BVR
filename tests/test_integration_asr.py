@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from itertools import pairwise
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -10,14 +11,15 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from bvr.asr import SpeechSpan, Transcriber
+from bvr.asr import SpeechSpan, Transcriber, TranscriptionStream
+from bvr.config import EngineConfig
 from bvr.models import ensure_asr_models, file_sha256
-from bvr.models.manifest import SENSE_VOICE_MODEL
+from bvr.models.manifest import SENSE_VOICE_MODEL, SILERO_VAD_MODEL
+from bvr.vad import SileroSegmenter
 
 
-@pytest.mark.integration
-def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
-    """验证真实 SenseVoice 模型的文件转写、流式分片输入和时间戳区间都正确。"""
+@pytest.fixture(scope="module")
+def pinned_asr(tmp_path_factory):
     if os.getenv("BVR_RUN_ASR_INTEGRATION") != "1":
         pytest.skip("set BVR_RUN_ASR_INTEGRATION=1 to run the pinned ASR fixture")
     root = ensure_asr_models()
@@ -25,7 +27,7 @@ def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
     if local := os.getenv("BVR_ASR_TEST_WAV"):
         wav = Path(local)
     else:
-        wav = tmp_path / "zh.wav"
+        wav = tmp_path_factory.mktemp("asr") / "zh.wav"
         with urlopen(
             SENSE_VOICE_MODEL.url.rsplit("/", 1)[0] + "/test_wavs/zh.wav", timeout=60
         ) as resp:
@@ -35,6 +37,13 @@ def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
         file_sha256(wav)
         == "b77f1794fe374a0ba1ee1dc458bfaf9349496cbbfc32780c50ba3c5a7ad8e373"
     )
+    return root, wav
+
+
+@pytest.mark.integration
+def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
+    """验证真实 SenseVoice 模型的文件转写、流式分片输入和时间戳区间都正确。"""
+    root, wav = pinned_asr
     engine = Transcriber(models_dir=root, auto_download=False)
     rows = engine.transcribe(wav)
     assert "早上9点至下午5点" in "".join(r.text for r in rows)
@@ -80,3 +89,47 @@ def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
     assert partial.flush()
     assert partial.activity.spans == (SpeechSpan(2024, 2040),)
     assert partial.activity.speech_ms == 16
+
+
+@pytest.mark.integration
+def test_real_silero_pending_endpoint_and_continuous_speech(pinned_asr, capfd):
+    """覆盖停止发声到静音确认之间硬切、再次起音及超过原生环形缓冲的连续输入。"""
+    root, wav = pinned_asr
+    x, rate = sf.read(wav, dtype="float32")
+    segmenter = SileroSegmenter(
+        root / SILERO_VAD_MODEL.filename, EngineConfig(num_threads=1)
+    )
+
+    def run(pcm, limit):
+        decoded = []
+
+        def decode(samples, start):
+            np.testing.assert_array_equal(samples, pcm[start : start + len(samples)])
+            assert 0 < len(samples) <= round(rate * limit)
+            assert not decoded or start >= decoded[-1][1]
+            decoded.append((start, start + len(samples)))
+
+        config = EngineConfig(
+            num_threads=1, max_speech_seconds=limit, min_silence_ms=200
+        )
+        stream = TranscriptionStream(
+            segmenter.new_detector(config), decode, max_speech_seconds=limit
+        )
+        for pos in range(0, len(pcm), 1103):
+            stream.accept(pcm[pos : pos + 1103])
+        stream.flush()
+        assert "Invalid n:" not in capfd.readouterr().err
+        return decoded
+
+    # 4.48 秒在第一句末尾待确认的静音内硬切；1.5 秒先在句中切两次。
+    for limit in (4.48, 1.5):
+        intervals = run(np.tile(x, 2), limit)
+        assert intervals[0][0] < rate
+        assert any(len(x) <= start < len(x) + rate for start, _ in intervals)
+        assert intervals[-1][1] > len(x) + 5 * rate
+
+    # 连续重复无停顿的 1.375 秒片段，末尾留不足一帧的真实采样。
+    continuous = np.tile(x[rate:38000], 24)[:-173]
+    chunks = run(continuous, 1.5)
+    assert len(chunks) > 20 and chunks[-1][1] == len(continuous)
+    assert all(a[1] == b[0] for a, b in pairwise(chunks))

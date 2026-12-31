@@ -17,6 +17,8 @@ from .activity import SemanticActivityGate, SemanticCut
 _RATE = 16000
 # Silero VAD 固定按 512 采样点一帧处理（16 kHz 下约 32 ms）。
 _VAD_FRAME = 512
+# 原生 VAD 硬切后用约 1 秒的已解码音频重建状态，覆盖默认起音和静音确认时长。
+_VAD_CONTEXT_FRAMES = 32
 
 
 @dataclass(frozen=True)
@@ -224,7 +226,7 @@ class TranscriptionStream:
                 and frame_end + _VAD_FRAME - self._decode_start
                 > self._max_speech_samples
             ):
-                # 再收一整帧就会超过上限。在当前帧末收口，下一帧继续沿用 VAD 状态。
+                # 再收一整帧就会超过上限。在当前帧末收口。
                 captions.extend(self._cut_active_segment(frame_end, spans))
         return captions
 
@@ -286,7 +288,11 @@ class TranscriptionStream:
         ]
         self._vad.flush()
         self._end_activity(cut_sample, spans)
-        captions = self._drain(limit_sample=cut_sample)
+        captions = self._drain(
+            limit_sample=cut_sample,
+            restart_native=not trailing
+            and isinstance(self._vad, sherpa_onnx.VoiceActivityDetector),
+        )
         if trailing:
             self._vad.reset()
             self._vad_base_sample = cut_sample
@@ -304,9 +310,12 @@ class TranscriptionStream:
             self._semantic_gate.reset_segment()
         return captions
 
-    def _drain(self, limit_sample: int | None = None) -> list[Utterance]:
-        """取出 VAD 队列里所有已结束片段并解码，返回本次产出的字幕列表。"""
+    def _drain(
+        self, limit_sample: int | None = None, *, restart_native: bool = False
+    ) -> list[Utterance]:
+        """解码已结束片段。主动收口后可用末尾若干帧恢复原生检测器状态。"""
         captions = []
+        context: np.ndarray | None = None
         end_limit = (
             self._received
             if limit_sample is None
@@ -323,6 +332,10 @@ class TranscriptionStream:
             if end <= first:
                 continue
             self._decoded_until = end
+            if restart_native and end == end_limit:
+                stop = end - start
+                keep = min(stop // _VAD_FRAME, _VAD_CONTEXT_FRAMES) * _VAD_FRAME
+                context = samples[stop - keep : stop]
             # 无 current_segment 的实现、确认延迟大于上限或上限不足一帧时，
             # 单个 VAD 片段也可能超长。均分可以避免把余数单独切成极短片段。
             length = end - first
@@ -334,6 +347,18 @@ class TranscriptionStream:
                 caption = self._decode(samples[left - start : right - start], left)
                 if caption is not None:
                     captions.append(caption)
+        if restart_native:
+            # sherpa-onnx 2.0.4 在静音待确认时 flush 会清空波形，却仍记着旧端点。
+            # 继续喂帧会让下一个自然端点从环形缓冲区读取负长度。重置后用刚
+            # 解码的音频预热，避免在连续讲话中丢起音；不重复送入门控或计时。
+            self._vad.reset()
+            self._vad_base_sample = end_limit
+            if context is not None:
+                self._vad_base_sample -= len(context)
+                for pos in range(0, len(context), _VAD_FRAME):
+                    self._vad.accept_waveform(context[pos : pos + _VAD_FRAME])
+                    while not self._vad.empty():
+                        self._vad.pop()
         return captions
 
     def _speech_detected(self) -> bool:
