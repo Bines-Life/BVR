@@ -374,7 +374,11 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         # 新建父目录后再检查别名，兼顾 new/../ref.json、符号链接和硬链接。
         # 只允许原子替换旧评测报告。即使从别处链接到字幕，也不能覆盖工程文件。
-        if target.is_symlink() or target.exists():
+        try:
+            existing = target.lstat()
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
             message = "评测报告不能覆盖输入、链接或其他类型的文件"
             if (
                 target.is_symlink()
@@ -400,7 +404,27 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
         ) as folder:
             staged = Path(folder) / "report.json"
             _write_json(str(staged), payload)
-            staged.replace(target)
+            if existing is None:
+                # 同一挂载点建立硬链接，目标已被其他写者创建时原子失败。
+                target.hardlink_to(staged)
+            else:
+                # 更新约定为单写者；在发布前再排除暂存期间的替换或修改。
+                final = target.lstat()
+                if (
+                    existing.st_dev,
+                    existing.st_ino,
+                    existing.st_size,
+                    existing.st_mtime_ns,
+                    existing.st_ctime_ns,
+                ) != (
+                    final.st_dev,
+                    final.st_ino,
+                    final.st_size,
+                    final.st_mtime_ns,
+                    final.st_ctime_ns,
+                ):
+                    raise ValueError("报告在评测期间被其他程序修改，停止覆盖")
+                staged.replace(target)
     if args.json:
         _emit(payload, json_mode=True)
     else:

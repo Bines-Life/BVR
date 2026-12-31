@@ -268,3 +268,35 @@ def test_report_protects_symlinked_project_and_tracks(tmp_path):
     for target in (master, link):
         assert main([*args, "--out", str(target)]) == 1
     assert link.is_symlink() and master.read_text(encoding="utf-8") == '{"tracks": []}'
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_report_preserves_files_changed_during_staging(tmp_path, monkeypatch, existing):
+    from bvr.cli import evaluate
+
+    ref = tmp_path / "ref.json"
+    ref.write_text('{"a":"hi"}', encoding="utf-8")
+    hyp = tmp_path / "hyp.json"
+    hyp.write_text('{"utterances":[]}', encoding="utf-8")
+    out = tmp_path / "metrics.json"
+    args = [
+        "evaluate",
+        "asr",
+        "--reference",
+        str(ref),
+        "--hypothesis",
+        str(hyp),
+        "--out",
+        str(out),
+    ]
+    if existing:
+        assert main(args) == 0
+    write = evaluate._write_json
+
+    def concurrent_write(path, payload):
+        write(path, payload)
+        out.write_bytes(b"keep this")
+
+    monkeypatch.setattr(evaluate, "_write_json", concurrent_write)
+    assert main(args) == 1
+    assert out.read_bytes() == b"keep this"
