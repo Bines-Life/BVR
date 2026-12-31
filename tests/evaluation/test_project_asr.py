@@ -29,6 +29,14 @@ def _utterance(text):
     }
 
 
+def _snapshot(project):
+    from benchmarks.bvr_dialogue_46.separate import output_hashes
+
+    run = _read(project / "run.json")
+    run["outputs"] = output_hashes(project)
+    _write(project / "run.json", run)
+
+
 def _case(root, key, text):
     source, project = (root / folder / key for folder in ("cases", "projects"))
     source.mkdir(parents=True)
@@ -51,6 +59,13 @@ def _case(root, key, text):
             "metadata": {
                 "single": "all",
                 "speakers_extracted": 1,
+                "speaker_count_estimated": True,
+                "speaker_count_mode": "adaptive",
+                "blind_speaker_separation_enabled": True,
+                "gallery_guided_requested": False,
+                "gallery_recursive_separation": False,
+                "gallery_local_reference": False,
+                "gallery_model": None,
                 "separation_route": "test",
             },
             "sample_rate": 16000,
@@ -89,6 +104,7 @@ def _case(root, key, text):
             },
         },
     )
+    _snapshot(project)
     return {
         "id": key,
         "count": 1,
@@ -158,8 +174,10 @@ def bench(monkeypatch, tmp_path):
 
     monkeypatch.setattr(project_asr, "Transcriber", Engine)
 
-    def run(itn=False):
-        return project_asr.evaluate(tmp_path, tmp_path / "private_models", itn=itn)
+    def run(itn=False, *, legacy=False):
+        return project_asr.evaluate(
+            tmp_path, tmp_path / "private_models", itn=itn, allow_legacy=legacy
+        )
 
     return run, Engine
 
@@ -185,6 +203,7 @@ def test_micro_average_no_writes_or_content_in_report(bench, tmp_path, itn):
         ("clean", "B"),
     ]
     assert report["asr"]["use_itn"] is itn
+    assert report["outputs_verified"] is True
     assert report["audio"]["count_correct"] == report["audio"]["all_8db"] == 2
     total = report["total"]
     assert total["project"]["error_rate"] == 0.1
@@ -205,6 +224,7 @@ def test_missing_and_empty_speech_both_count_as_deletions(bench, tmp_path):
     timeline["metadata"]["speakers_extracted"] = 0
     _write(p / "timeline.json", timeline)
     (p / "background.wav").write_bytes((p / "master.wav").read_bytes())
+    _snapshot(p)
 
     def clear(result):
         for t in result["tracks"]:
@@ -307,3 +327,121 @@ def test_rejects_invalid_asr_return(bench, mutation):
     engine.problem = mutation
     with pytest.raises(ValueError):
         run()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"speaker_count_estimated": False},
+        {"gallery_model": "campplus"},
+        {"gallery_recursive_separation": True},
+        {"gallery_local_reference": True},
+        {"gallery_guided_requested": True},
+        {"speaker_count_mode": "threshold"},
+        {"blind_speaker_separation_enabled": False},
+    ],
+)
+def test_actual_configuration_beats_stale_run_settings(bench, tmp_path, change):
+    run, engine = bench
+    p = tmp_path / "projects" / "A"
+    t = _read(p / "timeline.json")
+    t["metadata"].update(change)
+    _write(p / "timeline.json", t)
+    _snapshot(p)
+    with pytest.raises(ValueError, match="非盲"):
+        run(legacy=True)
+    assert not engine.calls
+
+
+def test_legacy_is_explicit_and_cannot_hide_invalid_outputs(bench, tmp_path):
+    run, engine = bench
+    for index, key in enumerate("AB"):
+        p = tmp_path / "projects" / key / "run.json"
+        record = _read(p)
+        del record["outputs"]
+        _write(p, record)
+        with pytest.raises(ValueError):
+            run()
+        if index == 0:
+            with pytest.raises(ValueError, match="混用"):
+                run(legacy=True)
+    assert not engine.calls
+    assert run(legacy=True)["outputs_verified"] is False
+    for invalid in (None, {}, {"timeline.json": "0" * 64}):
+        _write(p, {**record, "outputs": invalid})
+        with pytest.raises(ValueError, match="音轨已改动"):
+            run(legacy=True)
+
+
+@pytest.mark.parametrize(
+    "name", ["timeline.json", "voice.wav", "master.wav", "background.wav"]
+)
+def test_changed_outputs_invalidate_cache_and_score(bench, tmp_path, name):
+    from benchmarks.bvr_dialogue_46.separate import separate
+
+    run, engine = bench
+    p = tmp_path / "projects" / "A"
+    settings = _read(p / "run.json")["inputs"]
+    settings.pop("mix_sha256")
+    job = (tmp_path / "cases" / "A" / "mix.wav", p, settings)
+    (p / "timeline.asr.json").write_bytes(b"different captions")
+    assert separate(job) == ("A", "cached")
+    with (p / name).open("ab") as target:
+        target.write(b" ")
+    with pytest.raises(ValueError, match="outputs"):
+        separate(job)
+    with pytest.raises(ValueError, match="音轨已改动"):
+        run(legacy=True)
+    assert not engine.calls
+
+
+def test_turn_accounting_rejects_missing_duplicate_and_misplaced_turns(bench, tmp_path):
+    import copy
+
+    from benchmarks.project_asr import _turns
+
+    paths = {}
+    turns = []
+    speakers = []
+    for i, role in enumerate("AB"):
+        x = np.zeros(1600, np.float32)
+        x[400 * i + 100 : 400 * i + 300] = 0.05
+        x[400 * i + 900 : 400 * i + 1100] = -0.05
+        paths[role] = tmp_path / (role + ".wav")
+        sf.write(paths[role], x, 16000, subtype="FLOAT")
+        speakers.append({"role": role, "speaker": role, "text": "first second"})
+    for i, role in enumerate("ABAB"):
+        turns.append(
+            {
+                "role": role,
+                "speaker": role,
+                "text": "first" if i < 2 else "second",
+                "start": i * 400,
+                "end": (i + 1) * 400,
+            }
+        )
+    case = {
+        "sequence": "ABAB",
+        "speakers": speakers,
+        "count": 2,
+        "turns": turns,
+        "pairs": [{"roles": "AB"}],
+        "timing": "turns",
+    }
+    _turns(case, paths)
+    for change in (
+        lambda c: c.update(turns=[]),
+        lambda c: c.update(sequence=""),
+        lambda c: c["turns"][1].update(speaker="A"),
+        lambda c: c["turns"][1].update(text="wrong"),
+        lambda c: c["turns"][1].update(start=399),
+        lambda c: c["turns"][3].update(end=1601),
+        lambda c: c["turns"][1].update(end=450),
+        lambda c: c["turns"][1].update(end=620),
+        lambda c: c["turns"].pop(),
+        lambda c: c["pairs"][0].update(roles="AZ"),
+    ):
+        damaged = copy.deepcopy(case)
+        change(damaged)
+        with pytest.raises(ValueError):
+            _turns(damaged, paths)

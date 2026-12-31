@@ -7,9 +7,12 @@ import re
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import soundfile as sf
 
 import bvr
+from benchmarks.bvr_dialogue_46.score import audio as waveform
+from benchmarks.bvr_dialogue_46.separate import output_hashes
 from benchmarks.bvr_turns.score_audio import score_case, summarize
 from bvr.asr import Transcriber
 from bvr.asr.project_io import read_json
@@ -57,6 +60,53 @@ def _checkout():
         return None
 
 
+def _turns(case, paths):
+    """BVR-Turns 每个角色恰有两个互不重叠的发言，不能靠空集合判为全对。"""
+    roles = {s["role"]: s for s in case["speakers"]}
+    rows = case["turns"]
+    if (
+        case["timing"] != "turns"
+        or len(roles) != case["count"]
+        or not rows
+        or case["sequence"] != "".join(t["role"] for t in rows)
+        or not case["pairs"]
+        or any(
+            len(set(p["roles"])) != 2
+            or len(p["roles"]) != 2
+            or not set(p["roles"]) <= roles.keys()
+            for p in case["pairs"]
+        )
+    ):
+        raise ValueError("话轮或角色序列无效")
+    length = sf.info(next(iter(paths.values()))).frames
+    last = 0
+    for turn in rows:
+        start, end = turn["start"], turn["end"]
+        role = turn["role"]
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not last <= start < end <= length
+            or role not in roles
+            or turn["speaker"] != roles[role]["speaker"]
+            or not turn["text"].strip()
+        ):
+            raise ValueError("话轮区间或说话人无效")
+        last = end
+    for role, speaker in roles.items():
+        parts = [t for t in rows if t["role"] == role]
+        if len(parts) != 2 or " ".join(t["text"] for t in parts) != speaker["text"]:
+            raise ValueError("话轮数量或文字与参考不一致")
+        voice = waveform(paths[speaker["speaker"]])
+        for t in parts:
+            segment = voice[t["start"] : t["end"]]
+            if not np.any(segment):
+                raise ValueError("参考话轮为空")
+            segment[:] = 0
+        if np.any(voice):
+            raise ValueError("参考声音落在话轮区间外")
+
+
 def _inputs(root, case, seen):
     key = case["id"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", key) or key.casefold() in seen:
@@ -92,7 +142,8 @@ def _inputs(root, case, seen):
     if not refs or len(refs) != case["count"] or type(case["count"]) is not int:
         raise ValueError(f"参考说话人与参考轨数量不一致 {key}")
 
-    run = read_json(_file(project, "run.json"))["inputs"]
+    record = read_json(_file(project, "run.json"))
+    run = record["inputs"]
     if (
         not re.fullmatch("[0-9a-f]{40}", run["commit"])
         or run["speaker_count"] != "blind"
@@ -105,6 +156,17 @@ def _inputs(root, case, seen):
     settings = {k: v for k, v in run.items() if k != "mix_sha256"}
     timeline = read_json(_file(project, "timeline.json"))
     tracks = timeline["tracks"]
+    meta = timeline["metadata"]
+    if (
+        meta["speaker_count_estimated"] is not True
+        or meta["speaker_count_mode"] != "adaptive"
+        or meta["blind_speaker_separation_enabled"] is not True
+        or meta["gallery_guided_requested"] is not False
+        or meta["gallery_recursive_separation"] is not False
+        or meta["gallery_local_reference"] is not False
+        or meta["gallery_model"] is not None
+    ):
+        raise ValueError(f"实际分轨工程使用了非盲配置 {key}")
     kinds = [t["kind"] for t in tracks]
     master = next((t["file"] for t in tracks if t["kind"] == "master"), None)
     if (
@@ -125,7 +187,10 @@ def _inputs(root, case, seen):
             path.samefile(p) for p in paths.values()
         ):
             raise ValueError(f"工程音轨错位或引用了参考文件 {key}")
-    return project, timeline, settings, paths, refs
+    verified = "outputs" in record
+    if verified and record["outputs"] != output_hashes(project):
+        raise ValueError(f"分轨清单或音轨已改动 {key}")
+    return project, timeline, settings, paths, refs, verified
 
 
 def _check_times(utterances, duration):
@@ -175,16 +240,37 @@ def _summary(rows):
     return result
 
 
-def evaluate(root: Path, models: Path, *, threads: int = 2, itn: bool = False):
+def evaluate(
+    root: Path,
+    models: Path,
+    *,
+    threads: int = 2,
+    itn: bool = False,
+    allow_legacy: bool = False,
+):
     """仅从分轨工程读取预测。后续干声实验不把参考人数、文本或时间段传给工程转写。"""
     manifest_path = root / "manifest.json"
     manifest = read_json(manifest_path)
     if not manifest["cases"] or manifest["sample_rate"] != 16000 or threads < 1:
         raise ValueError("需要非空的 16 kHz 基准清单和正线程数")
     seen, jobs, audio = set(), [], []
-    settings = None
+    settings = checked = None
     for case in manifest["cases"]:
-        project, timeline, run, paths, refs = _inputs(root, case, seen)
+        project, timeline, run, paths, refs, verified = _inputs(root, case, seen)
+        if not verified and not allow_legacy:
+            raise ValueError(
+                "旧分轨工程缺少输出校验值。请重新分轨，或明确使用 --allow-legacy"
+            )
+        if checked is not None and checked != verified:
+            raise ValueError("不能混用已校验和未校验的分轨工程")
+        checked = verified
+        if (
+            "calibration_models" in manifest
+            or "sequence" in case
+            or "turns" in case
+            or any("role" in s for s in case["speakers"])
+        ):
+            _turns(case, paths)
         if settings is not None and settings != run:
             raise ValueError("不能混用不同提交或配置的分轨工程")
         settings = run
@@ -252,6 +338,7 @@ def evaluate(root: Path, models: Path, *, threads: int = 2, itn: bool = False):
         "schema_version": "bvr.project-asr.v1",
         "unit": "mixed",
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+        "outputs_verified": checked,
         "separation_commit": settings["commit"],
         "separation_threads": settings["threads"],
         "asr": {**info, "threads": threads, "checkout": _checkout()},
@@ -276,6 +363,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--itn", action="store_true", help="开启逆文本正则化，默认按原文计分"
     )
+    parser.add_argument(
+        "--allow-legacy",
+        action="store_true",
+        help="接受没有输出校验值的旧工程，不能绕过校验失败",
+    )
     args = parser.parse_args()
-    report = evaluate(args.root, args.models, threads=args.threads, itn=args.itn)
+    report = evaluate(
+        args.root,
+        args.models,
+        threads=args.threads,
+        itn=args.itn,
+        allow_legacy=args.allow_legacy,
+    )
     print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
