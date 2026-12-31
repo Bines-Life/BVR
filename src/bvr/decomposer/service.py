@@ -83,6 +83,7 @@ from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
 from .publication import publish_project, track_file
+from .reflected_dialogue import reflected_dialogue
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .sepformer_continuous import SepFormerContinuousMixin
@@ -643,6 +644,18 @@ class Decomposer(
         candidates, residual_scaled = repair_soundtrack(
             self, mixture_scaled, candidates, residual_scaled
         )
+        # 仅在既有配乐修复均结束后核对孤立的歌声误报，避免后续重复分离。
+        spoken_pair = (
+            reflected_dialogue(self, mixture_scaled, candidates)
+            if master.channels == 1
+            and self._pending_speech_bus is None
+            and echo is None
+            and vocal is None
+            else None
+        )
+        if spoken_pair is not None:
+            candidates, residual_scaled = spoken_pair
+            self._music_first_state = None
         # 等重叠补人结束再分摊频谱差额，避免提前消耗轻声说话人的残差证据。
         cleaned, self._pending_speech_bus = self._pending_speech_bus, None
         if cleaned is not None and refine_noisy_stems(self, cleaned, candidates):
@@ -686,7 +699,8 @@ class Decomposer(
             warnings.append(self._gallery_warning)
         # 只要有任何一条候选来自“已复核”类来源，就传重建直流分量给背景轨估计。
         checked = (
-            echo is not None
+            spoken_pair is not None
+            or echo is not None
             or vocal is not None
             or any(
                 any(

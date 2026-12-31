@@ -14,9 +14,9 @@ from ..timeline import merge_intervals
 from .activity_support import shared_activity
 from .constants import _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
 from .context import _DecomposerContext
-from .identity_review import model_vectors
 from .music_first_turns import _signal_residual_ratio
 from .music_overlap_evidence import MusicPair, verified_music_pair
+from .pair_identity import verified_owner
 from .shift_consensus import disputed_tiles, separation_views, stable_groups
 from .solo_turns import can_group_turns
 from .spoken_music import _scores
@@ -93,46 +93,11 @@ def _preserved(
     tracks: list[_SpeechCandidate],
 ) -> bool:
     """两路声纹应全程稳定。每一条旧发言都必须保留对应的声音和身份。"""
-    models, _ = engine._identity_models()
-    if models is None or len(models) != 2:
-        return False
-    nets = [m.embed for m in models]
-    rate = engine.sample_rate
-
-    def vectors(x: np.ndarray) -> np.ndarray:
-        v = model_vectors(nets, normalize_level(x), rate)
-        if not np.isfinite(v).all() or np.min(np.linalg.norm(v, axis=1)) < 1e-5:
-            raise ValueError("声纹无效")
-        return v
-
     voices = images[:2]
-    centers = [vectors(x) for x in voices]
-    if not all(
-        correlation(a, b) < ceiling
-        for a, b, ceiling in zip(*centers, (0.50, 0.40), strict=True)
-    ):
+    rate = engine.sample_rate
+    owner = verified_owner(engine, voices)
+    if owner is None:
         return False
-    margin = max(0.1, engine.config.extraction_consistency_margin)
-    threshold = max(0.35, engine.config.extraction_consistency_threshold)
-
-    def owner(x: np.ndarray) -> int | None:
-        query = vectors(x)
-        scores = np.array(
-            [
-                [correlation(a, b) for a, b in zip(query, center, strict=True)]
-                for center in centers
-            ]
-        )
-        i = int(np.argmax(scores[:, 0]))
-        if np.all(scores[i] >= (max(threshold, 0.50), threshold)) and np.all(
-            scores[i] - scores[1 - i] >= margin
-        ):
-            return i
-        return None
-
-    for i, x in enumerate(voices):
-        if any(owner(part) != i for part in np.array_split(x, 2)):
-            return False
     found = set()
     for track in tracks:
         for start, end, _ in track.clips:
