@@ -14,6 +14,7 @@ from .constants import (
     _WINDOWED_GATING_WINDOW_SECONDS,
 )
 from .context import _DecomposerContext
+from .residual_selection import recover_displaced_speaker
 from .turn_refinement import split_recurrent_voices
 from .types import _ConventionalState, _SpeechCandidate
 
@@ -47,13 +48,17 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 windowed_diagnostics.append(
                     f"windowed_final_candidates_pruned:{pruned}"
                 )
-            self._refresh_windowed_residual(state)
+            self._refresh_residual(state)
         else:
-            state.candidates = self._select_final_candidates(
+            chosen = self._select_final_candidates(
                 state.candidates, state.estimated_target
             )
+            restored = recover_displaced_speaker(self, state, chosen)
+            state.candidates = restored if restored is not None else chosen
             if state.prefer_diarization_extraction:
                 self._refine_diarization_tracks(state)
+            if restored is not None:
+                self._refresh_residual(state)
         self._assign_unique_cluster_ids(state)
         # 诊断字符串去重后并入 warnings；各类回退计数单独写成一条。
         state.warnings.extend(dict.fromkeys(windowed_diagnostics))
@@ -210,7 +215,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
             diagnostics.append(f"windowed_gate_dropped_candidates:{dropped_candidates}")
         return diagnostics
 
-    def _refresh_windowed_residual(self, state: _ConventionalState) -> None:
+    def _refresh_residual(self, state: _ConventionalState) -> None:
         """从缩放后的 mix 里减掉所有候选音频，刷新连续存放的 float32 残差。"""
         residual = state.mixture_scaled.copy()
         for candidate in state.candidates:
