@@ -102,6 +102,26 @@ def test_decode_windows_cover_long_region_without_gaps():
     assert 27 * 16000 <= windows[0][1] < 27 * 16000 + 320
 
 
+@pytest.mark.parametrize("extra", [-1, 0, 1, 239, 240, 7839, 7840, 7999, 8000, 16000])
+def test_long_region_retains_tail_and_all_samples(backend, extra):
+    rate = 16000
+    pcm = np.ones(30 * rate + extra, np.float32) * 0.25
+    # 旧实现最喜欢切在末帧中央，30 秒 + 1 点时尾段只剩 161 点，解码时被丢弃。
+    pcm[30 * rate - 320 : 30 * rate] = 0
+    pcm[28 * rate : 28 * rate + 320] = 0.01
+    rows = Transcriber().transcribe((pcm, rate), offset_ms=800)
+    assert len(rows) == (1 if extra <= 0 else 2)
+    assert rows[0].start_ms == 800
+    assert rows[-1].end_ms == 800 + round(len(pcm) / 16)
+    if extra > 0:
+        assert rows[0].end_ms == rows[1].start_ms
+        assert rows[1].end_ms - rows[1].start_ms >= 500
+        # 旧切点留下足够尾段时仍然采用原来的最低能量帧。
+        assert rows[0].end_ms == 800 + (28010 if extra < 7840 else 29990)
+    windows = backend.create_stream.return_value.accept_waveform.call_args_list
+    np.testing.assert_array_equal(np.concatenate([c.args[1] for c in windows]), pcm)
+
+
 @pytest.mark.parametrize(("rate", "frames"), [(44100, 176464), (48000, 192070)])
 def test_final_caption_and_token_stay_within_master_duration(
     backend, tmp_path, rate, frames

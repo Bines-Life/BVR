@@ -214,7 +214,7 @@ class Transcriber:
         recording_end_ms: int | None = None,
     ) -> Utterance | None:
         """解码单个窗口的 PCM，返回带时间戳的 `Utterance`；静音或空文本返回 `None`。"""
-        # 不足 40 ms 或者整段全零的窗口没必要送进模型。
+        # 不足 25 ms 或者整段全零的窗口没必要送进模型。
         if len(samples) < RATE // 40 or not np.any(samples):
             return None
         with self._lock:

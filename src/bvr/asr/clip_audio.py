@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from math import gcd
 from pathlib import Path
 
@@ -29,14 +29,22 @@ def padded_regions(
     return [(max(0, a - RATE // 10), min(length, b + RATE // 10)) for a, b in merged]
 
 
-def split_long_region(samples, start, end):
+def split_long_region(
+    samples: np.ndarray, start: int, end: int
+) -> Iterator[tuple[int, int]]:
+    """在 25 至 30 秒内选低能量切点，避免留下单独送入模型的极短尾段。"""
+    frame = RATE // 50
     while end - start > 30 * RATE:
         tail = start + 25 * RATE
-        frames = samples[tail : start + 30 * RATE].reshape(-1, RATE // 50)
+        # 切点位于 20 ms 帧的中心。给尾段保留至少半秒上下文，避免
+        # 30 秒附近的短暂停顿把最后几个采样单独切成不足 25 ms 的窗口。
+        latest = min(start + 30 * RATE, end - RATE // 2 + frame // 2)
+        count = (latest - tail) // frame
+        frames = samples[tail : tail + count * frame].reshape(-1, frame)
         cut = (
             tail
-            + int(np.argmin(np.mean(np.square(frames), axis=1))) * (RATE // 50)
-            + RATE // 100
+            + int(np.argmin(np.mean(np.square(frames), axis=1))) * frame
+            + frame // 2
         )
         yield start, cut
         start = cut
