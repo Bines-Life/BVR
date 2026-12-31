@@ -125,6 +125,30 @@ def test_real_sensevoice_keeps_one_number_per_repeated_phrase(pinned_asr):
 
 
 @pytest.mark.integration
+def test_real_quiet_speech_detects_the_whole_time_phrase(pinned_asr):
+    """低增益录音曾只剩下午部分，弱语音检测也应保留早上报时。"""
+    root, wav = pinned_asr
+    x, rate = sf.read(wav, dtype="float32")
+    engine = Transcriber(models_dir=root, auto_download=False)
+    quiet = x * 0.005
+    for samples in (
+        quiet,
+        quiet + 0.3,
+        np.round(quiet * 32768).astype(np.int16),
+        np.column_stack([quiet, np.zeros_like(quiet)]),
+    ):
+        samples.setflags(write=False)
+        (row,) = engine.transcribe((samples, rate), offset_ms=463)
+        assert "时间早上9点至下午5点" in row.text
+        assert 463 <= row.start_ms < 1463
+        assert row.end_ms <= 463 + round(len(x) * 1000 / rate)
+        assert all(row.start_ms <= t.time_ms <= row.end_ms for t in row.tokens)
+    assert engine.transcribe((np.full_like(x, 0.05), rate)) == ()
+    noise = np.random.default_rng(4).normal(0, 0.0002, len(x)).astype("f4")
+    assert engine.transcribe((noise, rate)) == ()
+
+
+@pytest.mark.integration
 def test_real_silero_pending_endpoint_and_continuous_speech(pinned_asr, capfd):
     """覆盖停止发声到静音确认之间硬切、再次起音及超过原生环形缓冲的连续输入。"""
     root, wav = pinned_asr

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -79,17 +80,31 @@ class SileroSegmenter:
         )
 
     def segments(
-        self, samples: np.ndarray, sample_rate: int | None = None
+        self,
+        samples: np.ndarray,
+        sample_rate: int | None = None,
+        *,
+        input_mean: float = 0.0,
+        input_gain: float = 1.0,
     ) -> list[SpeechSegment]:
         """对一维单声道音频跑 VAD，返回按出现顺序排列的语音段喵。
 
         采样率不符或输入不是一维时抛 ``ValueError``；空音频返回空列表。
+        可选的输入均值和增益只用于本次检测，按帧计算 (PCM - input_mean) * input_gain。
         每次调用前会 ``reset`` 检测器，所以多次调用之间互不影响。
         """
         rate = sample_rate or self.config.sample_rate
         if rate != self.config.sample_rate:
             raise ValueError(f"VAD 需要 {self.config.sample_rate} Hz，收到 {rate} Hz")
-        audio = np.ascontiguousarray(samples, dtype=np.float32)
+        if not isfinite(input_mean) or not isfinite(input_gain) or input_gain <= 0:
+            raise ValueError("VAD 输入均值和增益必须有限，增益必须为正")
+        adjust = input_mean != 0.0 or input_gain != 1.0
+        # 需要调节的输入会逐帧产生连续数组，可直接接受只读、跨步采样。
+        audio = (
+            np.asarray(samples, dtype=np.float32)
+            if adjust
+            else np.ascontiguousarray(samples, dtype=np.float32)
+        )
         if audio.ndim != 1:
             raise ValueError("VAD 输入必须是一维单声道数组")
         if len(audio) == 0:
@@ -100,6 +115,10 @@ class SileroSegmenter:
             self._vad.reset()
             for offset in range(0, len(audio), window):
                 chunk = audio[offset : offset + window]
+                if adjust:
+                    # 在补零前缩放真实采样。只分配一帧，不写入调用方的 PCM。
+                    chunk = np.subtract(chunk, input_mean, dtype=np.float32)
+                    chunk *= input_gain
                 if len(chunk) < window:
                     chunk = np.pad(chunk, (0, window - len(chunk)))
                 self._vad.accept_waveform(chunk.tolist())
