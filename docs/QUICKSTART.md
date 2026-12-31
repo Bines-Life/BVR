@@ -152,10 +152,13 @@ bvr transcribe interview.wav                      # 终端逐行输出 [起–�
 bvr transcribe interview.wav --json               # JSON，含 token 时间点
 bvr transcribe interview.wav --language zh --threads 4
 bvr transcribe interview.wav --no-itn             # 关闭 ITN，保留模型原始文本
+bvr transcribe quiet.wav --quiet-vad             # 尝试检出整体音量偏低的对白
 
 bvr transcribe project/ --offline                 # 生成 project/timeline.asr.json
 bvr transcribe project/ --json                    # 把完整时间线打印到标准输出
 ```
+
+只有在确认录音含有对白、整体音量很低且常规转写漏句时，才建议尝试 `--quiet-vad`。它只提升语音检测的输入电平，识别器仍读取原始采样。变速机械噪声可能被误识别为人声。该开关默认关闭，只接受单个音频文件。
 
 工程转写的规则：
 

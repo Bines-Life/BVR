@@ -17,6 +17,9 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
     source = Path(args.source).expanduser()
     if not source.exists():
         raise ValueError(f"输入不存在：{source}")
+    is_project = source.is_dir() or source.suffix.lower() == ".json"
+    if args.quiet_vad and is_project:
+        raise ValueError("--quiet-vad 只适用于单个音频文件，不能用于工程转写")
     # 终端里默认显示单行进度；管道或重定向时保持安静，除非显式加了 --progress喵。
     reporter = StderrProgress() if args.progress or sys.stderr.isatty() else None
     completion: ProgressEvent | None = None
@@ -40,7 +43,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         )
         tracker = getattr(transcriber, "progress_tracker", None)
         # 目录或 .json 视为工程输入；否则按普通音频文件逐段转写。
-        if source.is_dir() or source.suffix.lower() == ".json":
+        if is_project:
             timeline = transcriber.transcribe_project(source)
             # 工程输入时结果路径固定落在工程根目录下，方便统一查找。
             root = source if source.is_dir() else source.parent
@@ -58,7 +61,13 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
                     value = None if local is None else 0.98 * local
                     tracker.update("decode", value, detail=detail)
 
-            if tracker is not None:
+            if args.quiet_vad:
+                utterances = transcriber.transcribe(
+                    source,
+                    quiet_vad=True,
+                    progress=report if tracker is not None else None,
+                )
+            elif tracker is not None:
                 utterances = transcriber.transcribe(source, progress=report)
             else:
                 utterances = transcriber.transcribe(source)
