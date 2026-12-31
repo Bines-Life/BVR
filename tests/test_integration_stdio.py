@@ -115,6 +115,8 @@ def test_stdio_installed_wheel(tmp_path):
         },
         {"method": "process", "audio": str(wav), "output_dir": "新工程"},
         {"method": "transcribe_project", "project": "existing"},
+        {"method": "transcribe", "audio": str(wav) + "/.", "reduce_echo": True},
+        {"method": "transcribe", "audio": str(wav), "speaker_id": "甲"},
         {"method": "shutdown"},
     ]
     data = "".join(
@@ -142,7 +144,8 @@ def test_stdio_installed_wheel(tmp_path):
     )
     rows = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [r["id"] for r in rows] == list(range(len(requests)))
-    assert [i for i, row in enumerate(rows) if not row["ok"]] == [5]
+    assert [i for i, row in enumerate(rows) if not row["ok"]] == [5, 7]
+    assert rows[8]["result"] == rows[1]["result"]
     assert rows[0]["result"] == [] and rows[1]["result"][0]["speaker_id"] == "甲"
     stream = rows[2]["result"] + rows[3]["result"]
     assert stream[0]["start_ms"] >= 47 and any(

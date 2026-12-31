@@ -80,6 +80,12 @@ def _clip_sample(ms: int) -> int:
     return operator.index(ms) * (RATE // 1000)
 
 
+def _clip_regions(clips: Iterable[TimelineClip]) -> Iterator[tuple[int, int]]:
+    # 延迟到 clip_windows 固定录音路径之后再进入调用方提供的迭代器。
+    for clip in clips:
+        yield _clip_sample(clip.start_ms), _clip_sample(clip.end_ms)
+
+
 def _has_varying_pitch(local: np.ndarray, peak: float) -> bool:
     """检查相邻 40 ms 帧中约 75–500 Hz 的周期，排除始终同频的嗡声。"""
     size = RATE // 25
@@ -269,10 +275,7 @@ class Transcriber:
             raise ValueError("指定 clips 后不运行语音检测，不能同时启用 quiet_vad")
         offset_ms = offset_millis(offset_ms)
         if clips is not None:
-            regions = [
-                (_clip_sample(c.start_ms), _clip_sample(c.end_ms)) for c in clips
-            ]
-            blocks, duration = clip_windows(source, regions)
+            blocks, duration = clip_windows(source, _clip_regions(clips))
         else:
             audio = load_audio(source, target_rate=RATE)
             if progress is not None:

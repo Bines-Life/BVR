@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import AudioLoadError, BvrError
@@ -44,6 +45,34 @@ def audio_path(source: Path | str) -> Path:
         return path
     except (OSError, RuntimeError, ValueError) as exc:
         raise AudioLoadError(f"无效的音频路径：{source}") from exc
+
+
+@dataclass(frozen=True)
+class AudioFile:
+    """保留调用方的文件名和扩展名，同时记录所指的常规文件。"""
+
+    requested: Path
+    physical: Path
+    _version: tuple[int, int, int, int, int]
+
+
+def audio_file(source: Path | str) -> AudioFile:
+    """在原生解码器打开文件前拦截无效链接、目录和命名管道。"""
+    requested = audio_path(source)
+    try:
+        physical, state = existing_path(requested)
+    except (OSError, RuntimeError, ValueError, BvrError) as exc:
+        raise AudioLoadError(f"音频文件不存在或无法访问：{source}") from exc
+    if not stat.S_ISREG(state.st_mode):
+        raise AudioLoadError(f"需要普通音频文件：{source}")
+    version = (
+        state.st_dev,
+        state.st_ino,
+        state.st_size,
+        state.st_mtime_ns,
+        state.st_ctime_ns,
+    )
+    return AudioFile(requested, physical, version)
 
 
 def resolve_directory(root: Path) -> Path:

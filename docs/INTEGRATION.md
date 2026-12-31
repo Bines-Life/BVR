@@ -189,6 +189,10 @@ asr = Transcriber(
 | `engine.verify(speaker, audio)` | `VerificationResult` | `status`、`verified`、`score`、`threshold`、`analysis` |
 | `engine.enroll(speaker, sources)` | `EnrollmentResult` | 注册或替换声纹，`replace=True` 替换已有档案 |
 
+文件输入必须指向普通音频文件。单录音转写和声纹接口允许有效的软链接、硬链接和可遍历的 `..`。目录、命名管道、失效链接、含 NUL 或文件名末尾带 `/`、`/.` 的字符串会触发 `AudioLoadError`。请保留原始路径字符串，预先转成 `Path` 可能会去掉末尾的目录标记。
+
+提供 `clips` 迭代器时，转写器在迭代前固定录音的绝对路径，迭代结束后再核对文件。迭代期间切换工作目录不会改读另一份同名录音。检测到录音被替换、修改或删除时，本次请求会失败。请在整个解码期间保持录音和链接稳定。
+
 `engine.enroll` 将 `(PCM, sample_rate)` 视为一条录音。采样率接受 1000 至 768000 Hz 的 Python 或 NumPy 整数，不接受布尔值或浮点数。注册多条录音时可以传列表或元组，例如 `engine.enroll("alice", ((first, 16000), (second, 48000)))`，每条 PCM 都要附采样率。
 
 `EngineConfig` 在加载模型前检查参数。开关只接受 Python 或 NumPy 布尔标量，传入字符串 `"False"` 或数字 `0` 会抛出 `TypeError`。线程数、`top_k`、内部采样率和毫秒数使用整数，时长与阈值必须是有限实数。无效数值会抛出 `ValueError`。`match_threshold=-1` 仍使用所选模型的默认值。Silero 的 `min_speech_ms` 和 `min_silence_ms` 必须为正，换算后的采样数须在 int32 范围内。

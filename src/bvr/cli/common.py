@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from .._paths import audio_file
 from ..config import SPEAKER_MODELS, DenoiseMode, EngineConfig
 from ..engine import VoiceprintEngine
 
@@ -69,6 +70,11 @@ def _make_config(args: argparse.Namespace) -> EngineConfig:
 
 def _engine(args: argparse.Namespace) -> VoiceprintEngine:
     """按命令行参数构建声纹引擎，声纹库路径优先取 `--gallery`，其次 `--db` 喵。"""
+    # 注册可能指定多个文件。任何一个路径无效都应在加载或下载权重前退出。
+    audio = getattr(args, "audio", None)
+    if audio is not None:
+        for source in audio if isinstance(audio, list) else (audio,):
+            audio_file(source)
     gallery = getattr(args, "gallery", None) or getattr(args, "db", None)
     return VoiceprintEngine(
         _make_config(args),

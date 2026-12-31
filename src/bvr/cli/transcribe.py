@@ -7,17 +7,26 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
+from .._paths import audio_file
 from ..asr import Transcriber
+from ..errors import AudioLoadError
 from ..progress import ProgressEvent, StderrProgress
 from .common import _emit
 
 
 def _cmd_transcribe(args: argparse.Namespace) -> int:
     """执行 `bvr transcribe`，按输入是工程/时间线还是裸音频走不同分支喵。"""
-    source = Path(args.source).expanduser()
+    if not args.source:
+        raise AudioLoadError("输入路径不能为空")
+    try:
+        source = Path(args.source).expanduser()
+    except RuntimeError as exc:
+        raise AudioLoadError(f"无法解析输入路径：{args.source}") from exc
     if not source.exists():
         raise ValueError(f"输入不存在：{source}")
     is_project = source.is_dir() or source.suffix.lower() == ".json"
+    if not is_project:
+        source = audio_file(args.source).requested
     if args.reduce_echo and is_project:
         raise ValueError("--reduce-echo 只适用于单个音频文件，不能用于工程转写")
     if args.quiet_vad and is_project:
