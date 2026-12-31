@@ -257,7 +257,8 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
         end = min(len(data), start + _STAT_CHUNK_SAMPLES)
         chunk = data[start:end]
         clipping_samples += int(np.count_nonzero(np.abs(chunk) >= 0.999))
-        mono_chunk = np.mean(chunk, axis=1, dtype=np.float64).astype(np.float32)
+        mono_chunk = mono[start:end]
+        mono_chunk[:] = np.mean(chunk, axis=1, dtype=np.float64)
         if not np.all(np.isfinite(mono_chunk)):
             np.nan_to_num(
                 mono_chunk,
@@ -267,7 +268,6 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
                 neginf=-1.0,
             )
         np.clip(mono_chunk, -1.0, 1.0, out=mono_chunk)
-        mono[start:end] = mono_chunk
     clipping = float(clipping_samples / data.size) if data.size else 0.0
     samples = _resample(mono, source_rate, target_rate)
     samples = np.ascontiguousarray(samples, dtype=np.float32)

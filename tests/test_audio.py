@@ -36,6 +36,21 @@ def test_stereo_is_downmixed_and_resampled() -> None:
     assert audio.clipping_ratio == 0.0
 
 
+def test_downmix_cleans_and_clips_each_chunk(monkeypatch) -> None:
+    monkeypatch.setattr("bvr.audio._STAT_CHUNK_SAMPLES", 2)
+    stereo = np.array(
+        [[0.25, 0.75], [np.nan, 0], [2, 1], [-np.inf, 0], [-2, -1]],
+        dtype=np.float32,
+    )
+    stereo.setflags(write=False)
+
+    audio = load_audio((stereo, 16000))
+
+    assert audio.samples.dtype == np.float32
+    np.testing.assert_array_equal(audio.samples, [0.5, 0.0, 1.0, -1.0, -1.0])
+    assert audio.clipping_ratio == 0.5
+
+
 def test_direct_array_without_rate_is_rejected() -> None:
     """验证只传裸数组不带采样率会被拒绝，报错里要提到采样率。"""
     with pytest.raises(AudioLoadError, match="采样率"):
