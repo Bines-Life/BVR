@@ -11,9 +11,10 @@ import numpy as np
 import sherpa_onnx
 
 from ._audio_clock import minimum_tagger_samples
+from ._resampling import resample
 from .audio import _sample_rate
 from .config import EngineConfig
-from .errors import ModelError
+from .errors import AudioLoadError, ModelError
 from .types import SemanticAssessment, SemanticEvent
 
 # 视为「人声」的 AudioSet 标签，命中这些就计入 speech 概率吖。
@@ -83,39 +84,9 @@ def classify_probabilities(
 def _resample_for_tagger(audio: np.ndarray, rate: int) -> np.ndarray:
     """只处理原生标签器时钟无法表示的采样率，保留源时间轴。"""
     try:
-        import av
-    except (ImportError, OSError) as exc:  # pragma: no cover
-        raise ModelError("需要 PyAV 才能转换此采样率") from exc
-
-    # 这些采样率与 16 kHz 最小公倍数过大。按源采样率设计多相滤波器时，
-    # 一段 85 ms 的录音也可能需要超过 1 GiB 内存。这里固定 32 个插值相位。
-    target = 16000
-    length = (len(audio) * target + rate - 1) // rate
-    block = 131072
-    try:
-        converter = av.AudioResampler(
-            format="flt",
-            layout="mono",
-            rate=target,
-            threads=1,
-            options={"phase_shift": "5", "linear_interp": "1"},
-        )
-        parts: list[np.ndarray] = []
-        for start in range(0, len(audio), block):
-            chunk = np.ascontiguousarray(audio[start : start + block], dtype=np.float32)
-            if start + len(chunk) == len(audio):
-                # swresample 在结尾可能少于向上取整的样本数。多送一个输出采样
-                # 时长的静音，取回尾部滤波结果后只保留真实输入对应的采样。
-                chunk = np.pad(chunk, (0, (rate + target - 1) // target))
-            frame = av.AudioFrame.from_ndarray(chunk[None], format="flt", layout="mono")
-            frame.sample_rate = rate
-            parts.extend(f.to_ndarray()[0] for f in converter.resample(frame))
-        parts.extend(f.to_ndarray()[0] for f in converter.resample(None))
-    except (av.FFmpegError, OSError, ValueError) as exc:
+        return resample(audio, rate, 16000, tagger=True)
+    except AudioLoadError as exc:
         raise ModelError("音效标签器输入重采样失败") from exc
-    if sum(len(part) for part in parts) < length:
-        raise ModelError("音效标签器输入重采样结果不完整")
-    return np.concatenate(parts)[:length]
 
 
 class SemanticAssessor:

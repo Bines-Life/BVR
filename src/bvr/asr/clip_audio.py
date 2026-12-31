@@ -176,9 +176,8 @@ def sparse_windows(
             inverted = _inverted_stereo(_stereo_blocks(f, probe))
         selected = _merged_regions(regions) if isolate else None
         result: list[tuple[int, np.ndarray]] = []
-        # scipy resample_poly's default filter extends 10*max(up,down) on each side,
-        # measured on the upsampled grid. Align lo to a polyphase period so sample 0
-        # of our subrange lands exactly on the same output grid as a full-file read.
+        # 两种滤波器在较低采样率时钟上每侧均覆盖约 10 点，额外留出取整余量。
+        # lo 对齐到完整相位周期，确保稀疏读取和整文件的目标采样时刻一致。
         guard = (12 * max(up, down) + up - 1) // up + 1
         for start, end in spans:
             lo = max(0, ((start * down // up - guard) // down) * down)

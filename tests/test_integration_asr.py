@@ -328,3 +328,25 @@ def test_real_silero_pending_endpoint_and_continuous_speech(pinned_asr, capfd):
     chunks = run(continuous, 1.5)
     assert len(chunks) > 20 and chunks[-1][1] == len(continuous)
     assert all(a[1] == b[0] for a, b in pairwise(chunks))
+
+
+@pytest.mark.integration
+def test_coprime_sparse_wav_and_full_pcm_keep_the_same_tokens(pinned_asr, tmp_path):
+    """真实选区和两侧脉冲分别位于整数秒，不能改变字幕或时标。"""
+    from bvr.audio import load_audio
+
+    root, wav = pinned_asr
+    rate = 48001
+    voice = load_audio(wav, target_rate=rate).samples
+    pcm = np.zeros(17 * rate + 7, dtype=np.float32)
+    pcm[3 * rate : 3 * rate + len(voice)] = voice
+    pcm[3 * rate - 1] = pcm[9 * rate] = 1.0
+    path = tmp_path / "speech.wav"
+    sf.write(path, pcm, rate, subtype="FLOAT")
+    engine = Transcriber(models_dir=root, auto_download=False, num_threads=1)
+    clips = [TimelineClip(3000, 9000)]
+    expected = engine.transcribe((pcm, rate), clips=clips, offset_ms=11)
+    assert len(expected) == 1 and "早上9点至下午5点" in expected[0].text
+    assert (expected[0].start_ms, expected[0].end_ms) == (2911, 9111)
+    for source in (path, path.read_bytes()):
+        assert engine.transcribe(source, clips=clips, offset_ms=11) == expected
