@@ -56,7 +56,8 @@ def _has_voiced_sound(audio: np.ndarray, rate: int, floor: float) -> bool:
     fundamental = filtered(75, 400)
     width = round(0.04 * rate)
     last = len(audio) - width
-    for start in (*range(0, last, round(0.01 * rate)), last):
+    # 步长不超过最短候选周期，减少短音节起点与网格错开导致的漏检。
+    for start in (*range(0, last, rate // 500), last):
         part = slice(start, start + width)
         high = pitch_periods(harmonics[part], rate, width * quiet)
         if high is None:
