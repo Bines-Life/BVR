@@ -23,6 +23,7 @@ from bvr import (
     TimelineProject,
 )
 from bvr.asr.project import write_project_transcript
+from bvr.decomposer.publication import publish_project
 from bvr.models import file_sha256
 
 
@@ -51,7 +52,7 @@ def engines(monkeypatch):
     """用无语音工程替代模型推理，仍然通过真实的 ASR 工程读写逻辑。"""
 
     def decompose(source, path, *, source_name):
-        path.mkdir()
+        assert path.is_dir() and not any(path.iterdir())
         project = TimelineProject(
             source_name=source_name or "audio", warnings=("diagnostic",)
         )
@@ -155,9 +156,11 @@ def test_failure_cleans_staging_and_allows_retry(engines, tmp_path, monkeypatch,
             error = AudioLoadError("invalid input")
 
             def fail(source, path, *, source_name):
-                path.mkdir()
-                (path / "partial.wav").touch()
-                raise error
+                def render(stage):
+                    (stage / "partial.wav").touch()
+                    raise error
+
+                return publish_project(path, source, overwrite=False, render=render)
 
             patch.setattr(split.return_value.decompose, "side_effect", fail)
         elif stage == "transcribe":
@@ -422,3 +425,40 @@ def test_reserved_and_linked_final_components_blocked_before_decoding(
     assert alias.samefile(real / "child")
     assert not (local / "missing").exists()
     engines[0].return_value.decompose.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["render", "handoff", "interrupt", "unknown"])
+def test_ownership_checked_before_and_during_decomposition(
+    engines, tmp_path, caplog, stage
+):
+    split, asr = engines
+    output = tmp_path / "job"
+    protected = []
+
+    def decompose(source, path, *, source_name):
+        def replace():
+            if stage != "unknown":
+                path.rename(tmp_path / "moved")
+                path.mkdir()
+            note = path / "user.wav"
+            note.write_bytes(b"keep")
+            protected.append(note)
+
+        def render(staged):
+            (staged / "timeline.json").write_bytes(b"{}")
+            if stage in ("render", "unknown"):
+                replace()
+            return TimelineProject()
+
+        result = publish_project(path, source, overwrite=False, render=render)
+        replace()
+        if stage == "interrupt":
+            raise KeyboardInterrupt("stop")
+        return result
+
+    split.return_value.decompose.side_effect = decompose
+    with pytest.raises(KeyboardInterrupt if stage == "interrupt" else BvrError):
+        BVRPipeline().process("sample.wav", output)
+    asr.return_value.transcribe_project.assert_not_called()
+    assert protected[0].read_bytes() == b"keep"
+    assert not output.exists() and "跳过清理" in caplog.text

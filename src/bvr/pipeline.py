@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import stat
 from pathlib import Path
 from tempfile import mkdtemp
 from threading import Lock
@@ -32,14 +31,36 @@ def _unchanged(
     original: os.stat_result,
     *,
     follow: bool = False,
-    missing_ok: bool = False,
 ) -> bool:
     try:
         return os.path.samestat(original, path.stat(follow_symlinks=follow))
-    except FileNotFoundError:
-        return missing_ok
     except OSError:
         return False
+
+
+def _cleanup(
+    temporary: Path,
+    temp_id: os.stat_result,
+    project_id: os.stat_result | None,
+    rendered: bool,
+) -> None:
+    # 已有目录模式的分轨器自行回滚。交接完成前只尝试删空目录，
+    # 不能将未登记的文件或移动后同名的替代目录误认成本次产物。
+    staged = temporary / "project"
+    if _unchanged(temporary, temp_id):
+        try:
+            if project_id is not None and _unchanged(staged, project_id):
+                if rendered:
+                    shutil.rmtree(staged)
+                else:
+                    staged.rmdir()
+            temporary.rmdir()
+            return
+        except OSError:
+            pass
+    logging.getLogger(__name__).warning(
+        "暂存目录已更改或不可删除，跳过清理，请检查 %s", temporary
+    )
 
 
 class BVRPipeline:
@@ -122,13 +143,16 @@ class BVRPipeline:
             temp_id = temporary.lstat()
             staged = temporary / "project"
             project_id = None
+            rendered = False
             try:
-                self._decomposer.decompose(source, staged, source_name=source_name)
-                if not _unchanged(temporary, temp_id):
-                    raise BvrError(f"暂存目录已更改：{temporary}")
+                staged.mkdir()
                 project_id = staged.lstat()
-                if not stat.S_ISDIR(project_id.st_mode):
-                    raise BvrError(f"暂存工程类型异常：{staged}")
+                self._decomposer.decompose(source, staged, source_name=source_name)
+                if not (
+                    _unchanged(temporary, temp_id) and _unchanged(staged, project_id)
+                ):
+                    raise BvrError(f"暂存目录已更改：{temporary}")
+                rendered = True
                 timeline = self._transcriber.transcribe_project(staged)
                 if not (
                     _unchanged(requested.parent, parent_id, follow=True)
@@ -146,13 +170,4 @@ class BVRPipeline:
                     raise
                 return timeline
             finally:
-                # 临时树若已被外部移动，不能按旧名称删除别人的替代目录。
-                if _unchanged(temporary, temp_id) and (
-                    project_id is None
-                    or _unchanged(staged, project_id, missing_ok=True)
-                ):
-                    shutil.rmtree(temporary)
-                else:
-                    logging.getLogger(__name__).warning(
-                        "暂存目录已更改，跳过清理，请检查 %s", temporary
-                    )
+                _cleanup(temporary, temp_id, project_id, rendered)
