@@ -446,6 +446,43 @@ def test_pipeline_consistent_gallery_per_run_and_retry(tmp_path):
     path.rename(other)
     backup.rename(path)
     run("restored", "owner")
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.execute("UPDATE profiles SET metadata='{'")
+    malformed = run("malformed", None)
+    assert any("声纹库不可用" in text for text in malformed["warnings"])
     profiles.delete_profile("owner")
     updated = run("updated", None)
     assert not any("声纹库不可用" in text for text in updated["warnings"])
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE profiles SET embedding=123",
+        "UPDATE profiles SET embedding=X'0102'",
+        "UPDATE profiles SET embedding=X'0000C07F0000000000000000'",
+        "UPDATE profiles SET metadata='{'",
+        "UPDATE profiles SET metadata='[]'",
+        "UPDATE profiles SET metadata='{\"quality\":1e999}'",
+        "UPDATE profiles SET metadata='{\"quality\":NaN}'",
+        "UPDATE profiles SET threshold='bad'",
+        "UPDATE profiles SET threshold=1e999",
+        "UPDATE profiles SET id=X'01'",
+        "UPDATE profiles SET display_name=X'01'",
+        "UPDATE profiles SET model_id='wrong'",
+        "UPDATE profiles SET model_sha256='wrong'",
+        "UPDATE profiles SET dim=2",
+        "INSERT INTO metadata VALUES('match_threshold','bad')",
+        "INSERT INTO metadata VALUES('match_threshold','nan')",
+        "INSERT INTO metadata VALUES('match_threshold','1e999')",
+    ],
+)
+def test_malformed_fields_do_not_reach_matching(tmp_path, statement):
+    g = gallery(tmp_path / "legacy", "model:gated-enhancement")
+    g.upsert_profile("first", VECTOR)
+    with closing(sqlite3.connect(g.path, isolation_level=None)) as db:
+        db.execute(statement)
+    with pytest.raises(GalleryError):
+        g.search_snapshot()
+    with pytest.raises(GalleryError):
+        g.get_profile("first")

@@ -97,10 +97,36 @@ def _embedding_to_blob(embedding: np.ndarray, dim: int) -> bytes:
 
 def _blob_to_embedding(blob: bytes, dim: int) -> np.ndarray:
     """把库里的二进制向量还原成 float32 数组，并校验维度喵。"""
+    if not isinstance(blob, bytes) or len(blob) != 4 * dim:
+        raise GalleryError("声纹库中的向量类型或维度异常")
     vector = np.frombuffer(blob, dtype="<f4").astype(np.float32, copy=True)
-    if vector.shape != (dim,):
-        raise GalleryError(f"声纹库中的向量维度异常：期望 {dim}，实际 {vector.shape}")
+    if not np.all(np.isfinite(vector)):
+        raise GalleryError("声纹库中的向量包含非有限值")
     return vector
+
+
+def _gallery_threshold(connection: sqlite3.Connection) -> float | None:
+    # SQLite 的 CAST('bad' AS REAL) 会得到 0，可能把无效阈值变成接受所有人。
+    row = connection.execute(
+        "SELECT value FROM metadata WHERE key='match_threshold'"
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        if isinstance(row[0], str):
+            value = float(row[0])
+            if 0 <= value <= 1:
+                return value
+    except ValueError:
+        pass
+    raise GalleryError("声纹库的校准阈值无效")
+
+
+def _metadata_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("档案元数据含非有限值")
+    return value
 
 
 @dataclass(frozen=True)
@@ -468,6 +494,39 @@ class Gallery:
                         "请使用新声纹库重新注册说话人。"
                     )
 
+    def _check_profile(self, row: sqlite3.Row) -> dict:
+        """在读入时检查每条档案，避免把旧库的错误值交给匹配或渲染逻辑。"""
+        if (
+            row["model_id"] != self.model_id
+            or row["model_sha256"] != self.model_sha256
+            or row["dim"] != self.embedding_dim
+        ):
+            raise ModelMismatchError("声纹档案的模型或维度与库不一致")
+        if (
+            not isinstance(row["id"], str)
+            or not _ID_RE.fullmatch(row["id"])
+            or not isinstance(row["display_name"], str)
+            or not row["display_name"].strip()
+        ):
+            raise GalleryError("声纹档案的标识或显示名无效")
+        threshold = row["threshold"]
+        if threshold is not None and (
+            not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1
+        ):
+            raise GalleryError("声纹档案的匹配阈值无效")
+        if isinstance(row["metadata"], str):
+            try:
+                metadata = json.loads(
+                    row["metadata"],
+                    parse_float=_metadata_number,
+                    parse_constant=_metadata_number,
+                )
+            except (ValueError, RecursionError) as exc:
+                raise GalleryError("声纹档案的元数据无效") from exc
+            if isinstance(metadata, dict):
+                return metadata
+        raise GalleryError("声纹档案的元数据应为 JSON 对象")
+
     @staticmethod
     def _validate_id(speaker_id: str) -> str:
         """校验 ``speaker_id`` 是否符合命名规则，通过后原样返回喵。"""
@@ -503,7 +562,7 @@ class Gallery:
         name = (display_name or speaker_id).strip() or speaker_id
         safe_metadata = dict(metadata or {})
         encoded_metadata = json.dumps(
-            safe_metadata, ensure_ascii=False, separators=(",", ":")
+            safe_metadata, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         )
         with self._connection(write=True) as connection:
             previous = connection.execute(
@@ -587,10 +646,9 @@ class Gallery:
         speaker_id = self._validate_id(speaker_id)
         with self._connection() as connection:
             row = connection.execute(
-                """SELECT p.*, (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold')
-                   AS gallery_threshold FROM profiles p WHERE id=?""",
-                (speaker_id,),
+                "SELECT * FROM profiles WHERE id=?", (speaker_id,)
             ).fetchone()
+            gallery_threshold = _gallery_threshold(connection)
         if row is None:
             raise ProfileNotFoundError(f"说话人 {speaker_id} 不存在")
         return {
@@ -598,10 +656,10 @@ class Gallery:
             "display_name": row["display_name"],
             "embedding": _blob_to_embedding(row["embedding"], self.embedding_dim),
             "threshold": row["threshold"],
-            "gallery_threshold": row["gallery_threshold"],
+            "gallery_threshold": gallery_threshold,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-            "metadata": json.loads(row["metadata"] or "{}"),
+            "metadata": self._check_profile(row),
         }
 
     def list_profiles(self) -> list[ProfileSummary]:
@@ -620,13 +678,11 @@ class Gallery:
             ProfileSummary(
                 profile_id=row["id"],
                 display_name=row["display_name"],
-                threshold=float(row["threshold"])
-                if row["threshold"] is not None
-                else None,
+                threshold=row["threshold"],
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 sample_count=int(row["sample_count"]),
-                metadata=json.loads(row["metadata"] or "{}"),
+                metadata=self._check_profile(row),
             )
             for row in rows
         ]
@@ -683,7 +739,8 @@ class Gallery:
             raise ValueError("minimum 与 target_far 必须在 0 到 1 之间")
         with self._connection(write=apply) as db:
             profiles = {}
-            for row in db.execute("SELECT id, embedding FROM profiles"):
+            for row in db.execute("SELECT * FROM profiles"):
+                self._check_profile(row)
                 vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
                 try:
                     profiles[row["id"]] = l2_normalize(vector)
@@ -757,9 +814,9 @@ class Gallery:
         """
         with self._connection() as connection:
             rows = connection.execute(
-                """SELECT id, display_name, embedding, threshold, metadata,
-                       (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold') AS gallery_threshold
-                   FROM profiles"""
+                """SELECT id, display_name, embedding, threshold, metadata, dim,
+                          model_id, model_sha256, ? AS gallery_threshold FROM profiles""",
+                (_gallery_threshold(connection),),
             ).fetchall()
             examples = (
                 connection.execute(
@@ -770,6 +827,7 @@ class Gallery:
             )
         profiles = []
         for row in rows:
+            self._check_profile(row)
             vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
             # 旧版本声纹库允许存在未归一化或零向量原型，这里逐条容错跳过。
             try:
