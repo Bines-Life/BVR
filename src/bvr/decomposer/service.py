@@ -78,6 +78,7 @@ from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
 from .sepformer_recovery import SepFormerRecoveryMixin
 from .sepformer_windows import SepFormerWindowMixin
+from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .soundtrack_repair import repair_soundtrack
 from .speech_finalization import SpeechFinalizationMixin
 from .speech_peeling import SpeechPeelingMixin
@@ -339,8 +340,6 @@ class Decomposer(
     def _review_speaker_tracks(
         self, tracks: list[_RenderedTrack]
     ) -> tuple[list[_RenderedTrack], dict]:
-        from ..models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
-
         cfg = self.config
         if (
             cfg.identity_review == "off"
@@ -353,13 +352,33 @@ class Decomposer(
             return tracks, {"status": "disabled_or_fixed_identity"}
         if not any(t.kind == TrackKind.SPEECH and len(t.clips) >= 3 for t in tracks):
             return tracks, {"status": "insufficient_turns"}
+        embedders, diagnostics = self._identity_models()
+        if embedders is None:
+            return tracks, diagnostics
+        reviewed, changes = review_tracks(
+            tracks,
+            self.sample_rate,
+            [m.embed for m in embedders],
+            cfg.max_speakers,
+        )
+        return reviewed, {
+            "status": "reviewed",
+            "changes": changes,
+            "recipe": "eres2net-wespeaker-turns-v1",
+        }
+
+    def _identity_models(self) -> tuple[list[SpeakerEmbedder] | None, dict]:
+        """话轮分组和末端复核共享同一对模型与离线策略。"""
+        from ..models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
+
+        cfg = self.config
         if self._review_embedders is None:
             root = self.models.campplus.parent
             if cfg.identity_review == "auto" and not all(
                 (root / m.filename).is_file()
                 for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
             ):
-                return tracks, {"status": "missing_cached_models"}
+                return None, {"status": "missing_cached_models"}
             try:
                 paths = ensure_models(
                     root,
@@ -380,21 +399,11 @@ class Decomposer(
             except (BvrError, RuntimeError, OSError, ValueError) as exc:
                 if cfg.identity_review == "on":
                     raise
-                return tracks, {
+                return None, {
                     "status": "models_unavailable",
                     "reason": type(exc).__name__,
                 }
-        reviewed, changes = review_tracks(
-            tracks,
-            self.sample_rate,
-            [m.embed for m in self._review_embedders],
-            cfg.max_speakers,
-        )
-        return reviewed, {
-            "status": "reviewed",
-            "changes": changes,
-            "recipe": "eres2net-wespeaker-turns-v1",
-        }
+        return self._review_embedders, {}
 
     def _remix_music_head(self, samples: np.ndarray) -> np.ndarray:
         if self._cinematic is None:
@@ -517,9 +526,12 @@ class Decomposer(
         if echo is not None:
             candidates, residual_scaled = echo
         # 没走回声恢复时，单声道或左右完全一致的立体声按单声道流程再挖一遍喵。
-        elif master.channels == 1 or (
-            master.channels == 2
-            and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+        elif not any(SOLO_ORIGIN in c.origins for c in candidates) and (
+            master.channels == 1
+            or (
+                master.channels == 2
+                and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+            )
         ):
             self._progress_update("speech", 0.82, "正在补全单声道轮流发言")
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)

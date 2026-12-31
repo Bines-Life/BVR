@@ -27,6 +27,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .soundtrack_provenance import transfer_models
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
@@ -284,7 +285,18 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(("silero-vad", "audio-tagger", "sepformer-libri3mix"))
             if PROGRAM_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "spleeter"))
-            if any(item.startswith("diarization:") for item in model_origins):
+            if SOLO_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "silero-vad",
+                        "pyannote-segmentation-3.0",
+                        "eres2net_base",
+                        "wespeaker_en_r34_lm",
+                    )
+                )
+                if self._semantic is not None:
+                    models.append("audio-tagger")
+            elif any(item.startswith("diarization:") for item in model_origins):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)
                 )

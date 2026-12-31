@@ -1,0 +1,233 @@
+"""利用非重叠话轮本身的声纹分轨，避免盲分离损伤原声或打乱跨轮身份。"""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import squareform
+
+from ..audio import normalize_level, rms_dbfs
+from ..errors import BvrError
+from ..vad import SpeechSegment
+from .audio_ops import _fade_regions
+from .context import _DecomposerContext
+from .identity_review import model_vectors, profile
+from .types import _SpeechCandidate
+
+ORIGIN = "diarization:solo_turns"
+_MAX_TURNS = 128
+
+
+def _runs(mask: np.ndarray) -> np.ndarray:
+    return np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+
+
+def speech_turns(
+    x: np.ndarray, segments: list[SpeechSegment], rate: int
+) -> list[tuple[int, int]]:
+    """VAD 连起来的换人点也可由深而短的停顿找到。返回未扩边的采样点区间。"""
+    if not segments:
+        return []
+    step = rate // 100
+    power = np.mean(np.pad(x, (0, -len(x) % step)).reshape(-1, step) ** 2, axis=1)
+    live = np.zeros(len(power), bool)
+    for s in segments:
+        live[s.start_sample // step : (s.end_sample + step - 1) // step] = True
+    reference = float(np.quantile(power[live], 0.90))
+    if reference < 1e-10:
+        return []
+    power /= reference
+    # 相对语音下降 30/40/50 dB 时，分别要求至少 280/120/70 ms。
+    # 语音内的清辅音或一个瞬间过零点不能直接触发换人。
+    for floor, minimum in ((1e-3, 28), (1e-4, 12), (1e-5, 7)):
+        for lo, hi in _runs(power < floor):
+            if hi - lo >= minimum:
+                live[lo:hi] = False
+    parts = []
+    for a, b in _runs(live):
+        active = np.flatnonzero(power[a:b] > 1e-3)
+        if len(active) < 8:
+            continue
+        start = int(a + active[0]) * step
+        end = int(a + active[-1] + 1) * step
+        parts.append((start, min(len(x), end)))
+    return parts
+
+
+def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
+    """先聚合强同人证据，再让短句与孤立发言在多个模板之间竞争。"""
+    norms = np.linalg.norm(rows, axis=-1, keepdims=True)
+    if not np.isfinite(norms).all() or np.any(norms < 1e-5):
+        return None
+    vectors = rows / norms
+    if len(vectors) <= 1:
+        return np.zeros(len(vectors), dtype=int)
+    # 各自空间内算余弦。任一模型偏低时惩罚均分，降低相似声线间的误并。
+    pairs = np.einsum("imd,jmd->ijm", vectors, vectors)
+    scores = pairs.mean(2) - np.maximum(0, (0.48, 0.33) - pairs).max(axis=2)
+    distance = squareform(np.maximum(1 - scores, 0), checks=False)
+    labels = fcluster(linkage(distance, method="average"), 0.46, criterion="distance")
+    weights = np.minimum(durations, 3.0)
+    while len(keys := np.unique(labels)) > 1:
+        groups = [labels == k for k in keys]
+        centers = np.stack([profile(vectors[g], weights[g]).center for g in groups])
+        cosines = np.einsum("imd,jmd->ijm", centers, centers)
+        strength = cosines.mean(2)
+        np.fill_diagonal(strength, -1)
+        options = []
+        for i, group in enumerate(groups):
+            j = int(strength[i].argmax())
+            score = strength[i, j]
+            short = durations[group].max() < 1.2
+            single = group.sum() == 1
+            lead = score - np.delete(strength[i], j).max()
+            if lead < (0.04 if short else 0.07):
+                continue
+            if not short:
+                if np.any(cosines[i, j] < (0.37, 0.22)):
+                    continue
+                # 两个都未复现的完整发言须互选。已有多轮支持的组不能
+                # 倒过来强拉一个本身更像其他人的孤立片段。
+                if groups[j].sum() == 1 and (not single or strength[j].argmax() != i):
+                    continue
+            floor = 0.34 if short else 0.43 if single else 0.565
+            if score >= floor:
+                options.append((score, i, j))
+        if not options:
+            break
+        _, i, j = max(options)
+        labels[groups[i]] = keys[j]
+    # 轨号按首次出现排序，与聚类树的内部编号无关。
+    order = {key: i for i, key in enumerate(dict.fromkeys(labels))}
+    return np.asarray([order[k] for k in labels])
+
+
+def _isolated(engine: _DecomposerContext, x: np.ndarray) -> bool:
+    """在聚类前检查原始多人活动，避免相似人的重叠在合并后消失。"""
+    diarizer = engine._diarizer
+    if diarizer is None:
+        return False
+    rate = engine.sample_rate
+    for start in range(0, len(x), 6 * rate):
+        block = x[start : start + 8 * rate]
+        for offset in (0, rate):
+            reading = diarizer.local_activity([block], offset)
+            if reading is None:
+                return False
+            labels, _, hop = reading
+            if (labels[0].sum(1) >= 2).sum() * hop >= 0.10:
+                return False
+        if start + len(block) == len(x):
+            break
+    return True
+
+
+def _padded(
+    turns: list[tuple[int, int]], x: np.ndarray, rate: int, padding: float
+) -> list[tuple[float, float]]:
+    """把切口吸附到停顿的低能量区，保留 VAD 可能漏掉的起音和尾音。"""
+    pad = round(padding * rate)
+    # 只在找到稳定低谷时扩展保护带；每侧最多扩到原始预算的三倍。
+    step = rate // 100
+    power = np.mean(np.pad(x, (0, -len(x) % step)).reshape(-1, step) ** 2, axis=1)
+    loud = float(np.quantile(power, 0.9))
+    starts = [max(0, a - pad) for a, _ in turns]
+    ends = [min(len(x), b + pad) for _, b in turns]
+    for i in range(len(turns) + 1):
+        left = turns[i - 1][1] if i else 0
+        right = turns[i][0] if i < len(turns) else len(x)
+        lo = (left + step - 1) // step
+        quiet = _runs(power[lo : right // step] < loud * 1e-4)
+        valleys = quiet[quiet[:, 1] - quiet[:, 0] >= 5]
+        split = (left + right) // 2
+        if len(valleys):
+            # 停顿可能很长，或夹杂独立的背景事件。两侧分别取最近的
+            # 低谷，向内留 20 ms 淡化，不把整个空档送给某一位说话人。
+            stop = (lo + int(valleys[0, 0]) + 2) * step
+            start = (lo + int(valleys[-1, 1]) - 2) * step
+            split = (stop + start) // 2
+            if i and stop - left <= 3 * pad:
+                ends[i - 1] = stop
+            if i < len(turns) and right - start <= 3 * pad:
+                starts[i] = start
+        if i:
+            ends[i - 1] = min(ends[i - 1], split)
+        if i < len(turns):
+            starts[i] = max(starts[i], split)
+    return [(a / rate, b / rate) for a, b in zip(starts, ends, strict=True)]
+
+
+def separate_solo_turns(
+    engine: _DecomposerContext, x: np.ndarray
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """证据不全、存在重叠、已指定身份或人数时，沿用常规分离。"""
+    cfg, rate = engine.config, engine.sample_rate
+    if (
+        cfg.identity_review == "off"
+        or cfg.num_speakers != -1
+        or cfg.single == "vocal"
+        or cfg.speaker_count_mode != "adaptive"
+        or cfg.continuous_sepformer_stems
+        or not cfg.enable_blind_speaker_discovery
+        or not cfg.enable_diarization
+        or not cfg.enforce_extraction_consistency
+        or getattr(engine, "models", None) is None
+        or engine._gallery is not None
+        or engine._gallery_warning
+        or len(x) < 2 * rate
+    ):
+        return None
+    turns = speech_turns(x, engine._segmenter.segments(x, rate), rate)
+    if not 2 <= len(turns) <= _MAX_TURNS or any(
+        not 0.30 * rate <= b - a <= 8 * rate for a, b in turns
+    ):
+        return None
+    if not _isolated(engine, x):
+        return None
+    models, _ = engine._identity_models()
+    if models is None:
+        return None
+    nets = [m.embed for m in models]
+    durations = np.asarray([(b - a) / rate for a, b in turns])
+    try:
+        rows = np.stack(
+            [model_vectors(nets, normalize_level(x[a:b]), rate) for a, b in turns]
+        )
+        labels = group_turns(rows, durations)
+        if labels is None or labels.max() >= cfg.max_speakers:
+            return None
+        spans = _padded(turns, x, rate, cfg.diarization_boundary_padding_seconds)
+        candidates = []
+        residual = x.copy()
+        for label in range(int(labels.max()) + 1):
+            indices = np.flatnonzero(labels == label)
+            if durations[indices].sum() < max(
+                cfg.min_speaker_track_seconds, cfg.min_solo_evidence_seconds
+            ):
+                return None
+            intervals = [spans[i] for i in indices]
+            signal = _fade_regions(x, rate, intervals, fade_ms=cfg.fade_ms)
+            excerpt = np.concatenate([x[a:b] for a, b in (turns[i] for i in indices)])
+            level = rms_dbfs(excerpt)
+            if level is None or level < cfg.min_track_rms_dbfs:
+                return None
+            speech = engine._speech_probability(normalize_level(excerpt[: 5 * rate]))
+            if speech < cfg.semantic_speech_threshold:
+                return None
+            candidates.append(
+                _SpeechCandidate(
+                    audio=signal,
+                    clips=tuple((a, b, speech) for a, b in intervals),
+                    embedding=engine._embed_track(signal, intervals),
+                    confidence=speech,
+                    origins=(ORIGIN,),
+                    cluster_id=label,
+                )
+            )
+            residual -= signal
+        # 防止在漏掉轻声、持续配乐或噪声时把整段混音裁到人声轨。
+        if np.linalg.norm(residual) > 0.12 * np.linalg.norm(x):
+            return None
+        return candidates, residual
+    except (BvrError, ValueError, RuntimeError, OSError):
+        return None

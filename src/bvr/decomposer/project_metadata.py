@@ -14,6 +14,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .turn_export import ORIGIN as TURN_ORIGIN
@@ -116,6 +117,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(PROMPTED_ORIGIN in c.origins for c in candidates)
                 else "mono:independent_speech"
                 if any(CONSENSUS_ORIGIN in c.origins for c in candidates)
+                else SOLO_ORIGIN
+                if any(SOLO_ORIGIN in c.origins for c in candidates)
                 else "gallery_guided"
                 if any(
                     origin.startswith("sepformer:gallery_")

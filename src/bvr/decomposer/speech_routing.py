@@ -26,6 +26,7 @@ from .gallery_native import recover_native_identities
 from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
 from .gallery_peers import confirm_remaining_identity
+from .solo_turns import separate_solo_turns
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -46,6 +47,10 @@ class SpeechRoutingMixin(_DecomposerContext):
         if music_first is not None:
             return music_first
         self._speech_progress_span = (0.08, 0.68)
+        self._progress_update("speech", 0.08, "正在核对独立话轮与说话人")
+        turns = separate_solo_turns(self, mixture_scaled)
+        if turns is not None:
+            return *turns, []
         self._progress_update("speech", 0.08, "正在执行常规语音分轨")
         previous, residual, warnings = self._extract_conventional_speech_tracks(
             mixture_scaled
