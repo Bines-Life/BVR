@@ -131,8 +131,6 @@ class EngineConfig:
                 # 三项可空的上下文及注册阈值均为 float | None。
                 if option.default is None and value is None:
                     continue
-                if isinstance(value, np.timedelta64):
-                    raise ValueError(f"{name} 必须是有限实数")
                 convert = seconds if name.endswith("_seconds") else finite_real
                 value = convert(value, name)
             elif kind in (str, DenoiseMode):
