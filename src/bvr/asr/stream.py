@@ -10,8 +10,8 @@ from typing import SupportsIndex
 import numpy as np
 import sherpa_onnx
 
+from .._audio_clock import offset_millis, seconds
 from ..timeline import Utterance
-from ._numbers import offset_millis, seconds
 from .activity import SemanticActivityGate, SemanticCut
 
 # 流式输入统一按 16 kHz 采样点计数。

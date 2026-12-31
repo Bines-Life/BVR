@@ -67,7 +67,10 @@ class CandidateMixin(_DecomposerContext):
             if remaining <= 0:
                 break
         speech_probability = self._speech_probability(np.concatenate(excerpts))
-        if speech_probability < self.config.semantic_speech_threshold:
+        if (
+            speech_probability is None
+            or speech_probability < self.config.semantic_speech_threshold
+        ):
             return None
         masked = _fade_regions(
             audio, self.sample_rate, merged, fade_ms=self.config.fade_ms

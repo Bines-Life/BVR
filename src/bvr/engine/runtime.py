@@ -188,7 +188,10 @@ class _EngineRuntimeMixin(_EngineState):
 
         # 只有 VAD 的话，唱歌、口哨、动物叫声都可能触发。绝不能让增强器
         # 把原信号里本就没有人声证据的片段“变”出人声来。
-        if has_semantic and raw_speech < cfg.min_raw_speech_evidence:
+        if has_semantic and (
+            raw_semantic == SemanticAssessment()
+            or raw_speech < cfg.min_raw_speech_evidence
+        ):
             return None
 
         raw_ok = (not has_semantic) or (
@@ -224,7 +227,8 @@ class _EngineRuntimeMixin(_EngineState):
             else cfg.speech_probability_threshold
         )
         enhanced_ok = not has_semantic or (
-            final_speech >= required_speech
+            final_semantic != SemanticAssessment()
+            and final_speech >= required_speech
             and final_interference <= cfg.residual_interference_threshold
             and final_speech >= raw_speech - 0.10
         )

@@ -433,7 +433,7 @@ def separate_solo_turns(
             if level is None or level < cfg.min_track_rms_dbfs:
                 return None
             speech = engine._speech_probability(normalize_level(excerpt[: 5 * rate]))
-            if speech < cfg.semantic_speech_threshold:
+            if speech is None or speech < cfg.semantic_speech_threshold:
                 return None
             candidates.append(
                 _SpeechCandidate(

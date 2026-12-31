@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
+from ._audio_clock import minimum_tagger_samples
+from .audio import _sample_rate
 from .config import EngineConfig
 from .errors import ModelError
 from .types import SemanticAssessment, SemanticEvent
@@ -144,9 +146,12 @@ class SemanticAssessor:
     def probabilities(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> dict[str, float]:
-        """返回 ``{标签名: 概率}`` 的原始打分字典，空音频返回空字典喵。"""
+        """音频不足锁定标签模型的一窗时不产生证据，避免把补零当作实际事件。"""
+        sample_rate = _sample_rate(sample_rate)
         audio = np.ascontiguousarray(samples, dtype=np.float32)
-        if len(audio) == 0:
+        if audio.ndim != 1:
+            raise ValueError("AudioSet 需要一维单声道采样")
+        if len(audio) < minimum_tagger_samples(sample_rate):
             return {}
         with self._lock:
             stream = self._tagger.create_stream()

@@ -15,6 +15,7 @@ from unicodedata import category
 import numpy as np
 import sherpa_onnx
 
+from .._audio_clock import finite_real, integer, offset_millis
 from ..audio import AudioInput, load_audio
 from ..config import EngineConfig
 from ..errors import ModelError
@@ -31,7 +32,6 @@ from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
-from ._numbers import finite_real, integer, offset_millis
 from .activity import SemanticActivityGate, SemanticCutPolicy
 from .clip_audio import clip_windows, padded_regions, split_long_region
 from .project import write_project_transcript

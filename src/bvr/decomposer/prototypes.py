@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from .._audio_clock import minimum_tagger_samples
 from ..audio import (
     normalize_level,
     rms_dbfs,
@@ -43,11 +44,14 @@ from .types import (
 class PrototypeMixin(_DecomposerContext):
     """负责 diarization 原型、候选 embedding 与身份映射这一块的能力喵。"""
 
-    def _speech_probability(self, audio: np.ndarray) -> float:
+    def _speech_probability(self, audio: np.ndarray) -> float | None:
         """返回这段音频是语音的概率；没装语义模型时就当作 1.0。"""
         if self._semantic is None:
             return 1.0
         if isinstance(self._semantic, SemanticAssessor):
+            # 未配置标签器时只靠 VAD；已配置但有效音频不足时不能把 0 分当作通过。
+            if len(audio) < minimum_tagger_samples(self.sample_rate):
+                return None
             return self._semantic.speech_probability(audio, self.sample_rate)
         return self._semantic.assess(audio, self.sample_rate).speech_probability
 

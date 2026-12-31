@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .._audio_clock import sample_grid, seconds
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
@@ -143,8 +144,15 @@ class DecompositionConfig:
                 raise ValueError(f"{name} must be between 0 and 1")
         if self.min_speaker_track_seconds <= 0 or self.min_event_track_seconds <= 0:
             raise ValueError("Minimum track durations must be positive")
-        if self.event_window_seconds <= 0 or self.event_hop_seconds <= 0:
+        window = seconds(self.event_window_seconds, "event_window_seconds")
+        hop = seconds(self.event_hop_seconds, "event_hop_seconds")
+        if window <= 0 or hop <= 0:
             raise ValueError("Event window and hop must be positive")
+        if self.enable_event_tracks or self.enable_music_separation:
+            width, step = sample_grid(window, hop, 16000, tagger=True, prefix="event_")
+            window, hop = width / 16000, step / 16000
+        object.__setattr__(self, "event_window_seconds", window)
+        object.__setattr__(self, "event_hop_seconds", hop)
         # VoxLock 参考片段至少要 3 秒
         if self.reference_seconds < 3.0:
             raise ValueError("reference_seconds must be at least 3 seconds for VoxLock")

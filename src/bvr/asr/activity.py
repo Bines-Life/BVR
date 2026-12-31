@@ -13,9 +13,15 @@ from enum import Enum
 
 import numpy as np
 
+from .._audio_clock import (
+    check_tagger_window,
+    finite_real,
+    integer,
+    sample_grid,
+    seconds,
+)
 from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer, SoundscapeFrame
-from ._numbers import finite_real, integer, seconds
 
 
 class SemanticCutKind(str, Enum):
@@ -54,14 +60,14 @@ class SemanticCutPolicy:
         object.__setattr__(
             self, "min_safe_windows", integer(self.min_safe_windows, "min_safe_windows")
         )
-        if self.window_seconds < 1 / 16000:
-            raise ValueError("window_seconds 至少需要一个 16 kHz 采样")
-        if not 1 / 16000 <= self.hop_seconds <= self.window_seconds:
-            raise ValueError("hop_seconds 至少需要一个采样且不超过 window_seconds")
-        # 与滚动缓冲使用同一个采样时钟。否则窗口向上舍入后，分析器可能
-        # 把一个窗再次拆成两帧，甚至对长度为零的切片运行推理。
-        for name in ("window_seconds", "hop_seconds"):
-            object.__setattr__(self, name, round(getattr(self, name) * 16000) / 16000)
+        if self.hop_seconds > self.window_seconds:
+            raise ValueError("hop_seconds 不能超过 window_seconds")
+        # 与滚动缓冲使用同一采样时钟，避免分析器将一窗重复拆成两帧。
+        width, step = sample_grid(
+            self.window_seconds, self.hop_seconds, 16000, tagger=False
+        )
+        object.__setattr__(self, "window_seconds", width / 16000)
+        object.__setattr__(self, "hop_seconds", step / 16000)
         for name in (
             "speech_threshold",
             "singing_threshold",
@@ -82,9 +88,7 @@ class SemanticCutPolicy:
             raise ValueError("min_active_seconds 不能为负数")
 
     def _check_tagger_window(self) -> None:
-        # 固定的 AudioSet 模型在 1359 点时报卷积输入形状错误，1360 点能输出 527 类。
-        if round(self.window_seconds * 16000) < 1360:
-            raise ValueError("window_seconds 对 AudioSet 至少需要 1360 个采样（85 ms）")
+        check_tagger_window(round(self.window_seconds * 16000), 16000)
 
 
 @dataclass(frozen=True)
