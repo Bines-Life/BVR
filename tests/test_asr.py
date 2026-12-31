@@ -40,7 +40,7 @@ def backend(monkeypatch, tmp_path):
     )
     vad = Mock()
     # VAD 直接返回整段都是语音，省得真跑 Silero。
-    vad.segments.side_effect = lambda a, **kwargs: [SpeechSegment(0, len(a))]
+    vad.segments.side_effect = lambda a: [SpeechSegment(0, len(a))]
     init_calls = []
 
     def fake_from_sense_voice(**kwargs):

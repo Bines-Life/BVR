@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -96,8 +95,9 @@ class SileroSegmenter:
         rate = sample_rate or self.config.sample_rate
         if rate != self.config.sample_rate:
             raise ValueError(f"VAD 需要 {self.config.sample_rate} Hz，收到 {rate} Hz")
-        if not isfinite(input_mean) or not isfinite(input_gain) or input_gain <= 0:
-            raise ValueError("VAD 输入均值和增益必须有限，增益必须为正")
+        limit = float(np.finfo(np.float32).max)
+        if not -limit <= input_mean <= limit or not 0 < input_gain <= limit:
+            raise ValueError("VAD 输入均值和增益必须在 float32 范围内，增益必须为正")
         adjust = input_mean != 0.0 or input_gain != 1.0
         # 需要调节的输入会逐帧产生连续数组，可直接接受只读、跨步采样。
         audio = (
@@ -117,8 +117,12 @@ class SileroSegmenter:
                 chunk = audio[offset : offset + window]
                 if adjust:
                     # 在补零前缩放真实采样。只分配一帧，不写入调用方的 PCM。
-                    chunk = np.subtract(chunk, input_mean, dtype=np.float32)
-                    chunk *= input_gain
+                    try:
+                        with np.errstate(over="raise", invalid="raise"):
+                            chunk = np.subtract(chunk, input_mean, dtype=np.float32)
+                            chunk *= input_gain
+                    except FloatingPointError as exc:
+                        raise ValueError("VAD 输入均值或增益超出有效范围") from exc
                 if len(chunk) < window:
                     chunk = np.pad(chunk, (0, window - len(chunk)))
                 self._vad.accept_waveform(chunk.tolist())

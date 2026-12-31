@@ -10,6 +10,7 @@ from urllib.request import urlopen
 import numpy as np
 import pytest
 import soundfile as sf
+from scipy.signal import butter, sosfilt
 
 from bvr.asr import SpeechSpan, Transcriber, TranscriptionStream
 from bvr.config import EngineConfig
@@ -138,14 +139,37 @@ def test_real_quiet_speech_detects_the_whole_time_phrase(pinned_asr):
         np.column_stack([quiet, np.zeros_like(quiet)]),
     ):
         samples.setflags(write=False)
-        (row,) = engine.transcribe((samples, rate), offset_ms=463)
+        (row,) = engine.transcribe((samples, rate), offset_ms=463, quiet_vad=True)
         assert "时间早上9点至下午5点" in row.text
         assert 463 <= row.start_ms < 1463
         assert row.end_ms <= 463 + round(len(x) * 1000 / rate)
         assert all(row.start_ms <= t.time_ms <= row.end_ms for t in row.tokens)
-    assert engine.transcribe((np.full_like(x, 0.05), rate)) == ()
+    assert engine.transcribe((np.full_like(x, 0.05), rate), quiet_vad=True) == ()
     noise = np.random.default_rng(4).normal(0, 0.0002, len(x)).astype("f4")
-    assert engine.transcribe((noise, rate)) == ()
+    assert engine.transcribe((noise, rate), quiet_vad=True) == ()
+
+
+@pytest.mark.integration
+def test_real_quiet_noise_does_not_gain_spurious_words(pinned_asr):
+    """只有五个脉冲或起伏的低频噪声时，提升电平曾产生完整单词。"""
+    root, _ = pinned_asr
+    engine = Transcriber(models_dir=root, auto_download=False, num_threads=1)
+    n = 31999
+    rng = np.random.default_rng(5)
+    clicks = np.zeros(n)
+    clicks[rng.integers(n, size=5)] = rng.uniform(-1, 1, 5)
+    clicks += rng.normal(size=n) * 1e-6
+    low = sosfilt(
+        butter(8, (90, 900), btype="bandpass", fs=16000, output="sos"),
+        np.random.default_rng(0).normal(size=n),
+    )
+    low *= np.abs(np.sin(np.arange(n) * 15 / 16000)) ** 3
+    t = np.arange(n) / 16000
+    hum = np.sin(2 * np.pi * 100 * t) + 0.35 * np.sin(2 * np.pi * 200 * t)
+    hum *= np.abs(np.sin(t * 15)) ** 3
+    for samples, peak in ((clicks, 6 / 32768), (low, 0.004), (low, 0.02), (hum, 0.008)):
+        pcm = (samples / np.max(np.abs(samples)) * peak).astype(np.float32)
+        assert engine.transcribe((pcm, 16000), quiet_vad=True) == ()
 
 
 @pytest.mark.integration

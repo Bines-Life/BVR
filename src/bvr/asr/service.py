@@ -67,6 +67,36 @@ def _only_punctuation(text: str) -> bool:
     )
 
 
+def _has_varying_pitch(local: np.ndarray, peak: float) -> bool:
+    """检查相邻 40 ms 帧中约 75–500 Hz 的周期，排除始终同频的嗡声。"""
+    size = RATE // 25
+    previous = None
+    common = None
+    for start in range(0, len(local) - size + 1, size // 2):
+        frame = local[start : start + size].astype(np.float64)
+        frame -= frame.mean()
+        # 整帧的能量不及一个峰值样本时，不用它判断周期，避免放大脉冲间微噪声。
+        if frame @ frame <= peak * peak:
+            previous = None
+            continue
+        corr = np.correlate(frame, frame, mode="full")[size - 1 : size + RATE // 75]
+        # 自相关须先越过零再回升至零延迟能量的一半，排除缓慢漂移。
+        corr = corr / corr[0]
+        corr[np.minimum.accumulate(corr) > 0] = 0
+        periods = corr[RATE // 500 :]
+        if previous is not None:
+            pair = np.minimum(previous, periods)
+            if pair.max() >= 0.5:
+                # 允许同一周期的相关性有小幅起伏。只有出现无法由一个固定
+                # 周期解释的多组有声帧，才为整段低电平录音提升检测增益。
+                matches = pair >= 0.4
+                common = matches if common is None else common & matches
+                if not common.any():
+                    return True
+        previous = periods
+    return False
+
+
 def _quiet_vad_levels(samples: np.ndarray) -> tuple[float, float] | None:
     """只为整体偏轻的录音计算一组固定偏置和增益。避免静音占比影响语音电平。"""
     low, high = float(np.min(samples)), float(np.max(samples))
@@ -80,16 +110,15 @@ def _quiet_vad_levels(samples: np.ndarray) -> tuple[float, float] | None:
     peak = max(high - mean, mean - low)
     if not _VAD_NOISE_PEAK < peak < _VAD_TARGET_PEAK:
         return None
-    # 峰值附近 250 ms 连 8 个不同码值都没有时，二值脉冲、极低位深等
-    # 信号不宜提升。只检查有限样本，避免对整段长录音排序或复制。
+    # 仅在峰值附近一秒内检查码值和周期，不对整段长录音排序或复制。
     # argmax 在只读数组上可能复制所有样本。按秒寻找第一个峰值。
     extreme = high if high - mean >= mean - low else low
     for start in range(0, len(samples), RATE):
         matches = samples[start : start + RATE] == extreme
         if matches.any():
             center = start + int(matches.argmax())
-            local = samples[max(0, center - RATE // 8) : center + RATE // 8]
-            if np.unique(local).size < 8:
+            local = samples[max(0, center - RATE // 2) : center + RATE // 2]
+            if np.unique(local).size < 8 or not _has_varying_pitch(local, peak):
                 return None
             break
     # 在 4 到 8 个 int16 码值的峰值范围内逐渐放开增益，保留噪底附近的原检测。
@@ -196,13 +225,19 @@ class Transcriber:
         speaker_id: str | None = None,
         offset_ms: int = 0,
         clips: Iterable[TimelineClip] | None = None,
+        quiet_vad: bool = False,
         progress: Callable[[float | None, str], None] | None = None,
     ) -> tuple[Utterance, ...]:
         """转写单条音轨，返回 `Utterance` 元组；clips 是轨内局部时间，offset_ms 是它在主时间轴上的起点。
 
         输入可以是文件、编码后的字节或 `(PCM, rate)`。浮点 PCM 归一到 [-1, 1]，有符号/无符号整数按满量程处理。
-        没给 clips 时由 Silero 检测语音区间，整体偏轻的录音仅在检测时提升电平。
+        没给 clips 时由 Silero 检测语音区间。若已确认整段低电平录音含有人声，
+        可用 quiet_vad=True 仅提高本次检测的输入电平。变速机械声仍可能误触发。
         """
+        if not isinstance(quiet_vad, bool):
+            raise TypeError("quiet_vad 必须是布尔值")
+        if quiet_vad and clips is not None:
+            raise ValueError("指定 clips 后不运行语音检测，不能同时启用 quiet_vad")
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
         regions = (
@@ -220,7 +255,7 @@ class Transcriber:
             if regions is None:
                 if progress is not None:
                     progress(None, "正在检测语音区间")
-                levels = _quiet_vad_levels(audio.samples)
+                levels = _quiet_vad_levels(audio.samples) if quiet_vad else None
                 if levels is None:
                     detected = self._vad.segments(audio.samples)
                 else:

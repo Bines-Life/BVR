@@ -158,6 +158,8 @@ asr = Transcriber(
 
 Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict` 并把 `Enum` 字段转成 `.value`，CLI 的 `--json` 已做同样转换。
 
+若已确认某条录音含有对白、整体电平偏低且转写漏句，可在同一实例上用 `asr.transcribe(source, quiet_vad=True)` 重试。此选项只影响本次离线语音区间检测。识别器使用原始采样，变速机械声仍可能引起误识别。默认关闭，不能与 `clips`（含空列表）同时使用。工程和流式接口不接受该参数。
+
 #### 只读转写与字幕更新
 
 评测已有分轨或使用只读挂载时，可调用 `timeline = asr.transcribe_project("jobs/call-001.bvr", write=False)`。传入工程目录时只读 `timeline.json` 和对白音频，不会读取或写入同目录的旧字幕，也无需创建临时文件。返回值同样包含 `tracks[].utterances` 和 `metadata.asr`。若显式传入字幕文件作为输入，则会读取该文件。

@@ -85,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--language", choices=LANGUAGES, default="auto")
     transcribe.add_argument("--threads", type=int, default=4, help="CPU 推理线程数")
     transcribe.add_argument(
+        "--quiet-vad",
+        action="store_true",
+        help="仅单音频，尝试检出整体偏轻的对白，可能误识别机械噪声",
+    )
+    transcribe.add_argument(
         "--no-itn",
         action="store_true",
         help="关闭 ITN 文本规范化与标点，保留模型原始文本（默认开启 ITN）",
