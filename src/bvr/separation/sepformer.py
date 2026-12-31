@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from itertools import permutations
 from math import gcd
 from pathlib import Path
 
@@ -10,6 +11,39 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from ..errors import ModelError
+
+
+def _align_overlap(
+    previous: tuple[np.ndarray, ...], current: tuple[np.ndarray, ...], overlap: int
+) -> tuple[np.ndarray, ...]:
+    """先在两块共享的原始采样上确认同源，再按上一块的顺序交叉淡化。"""
+    if overlap <= 1:
+        return current
+    left = np.stack([a[-overlap:] for a in previous]).astype(np.float64)
+    right = np.stack([a[:overlap] for a in current]).astype(np.float64)
+    left -= left.mean(axis=1, keepdims=True)
+    right -= right.mean(axis=1, keepdims=True)
+    # 归一化互能量同时约束相关性与增益，避免把另一条轨的微弱串音当成同源。
+    power = (left * left).sum(axis=1)[:, None] + (right * right).sum(axis=1)
+    agreement = 2 * (left @ right.T) / np.maximum(power, 1e-12)
+    # 空槽、底噪或两个掩码几乎并列时不投票。只对互为唯一最佳的源锁定槽位。
+    matched = {}
+    for i, row in enumerate(agreement):
+        j = int(np.argmax(row))
+        if power[i, j] < 0.005 * power.max() or row[j] < 0.55:
+            continue
+        rival = max(np.delete(row, j).max(), np.delete(agreement[:, j], i).max())
+        if row[j] - rival >= 0.12:
+            matched[i] = j
+    if not matched:
+        return current
+    # 三路最多六种排列。只看到一个共同说话人时，尽量让无证据的其他槽位保持原序。
+    ids = range(len(current))
+    order = max(
+        (p for p in permutations(ids) if all(p[i] == j for i, j in matched.items())),
+        key=lambda p: sum(i == p[i] for i in ids),
+    )
+    return tuple(current[j] for j in order)
 
 
 class SepFormerSeparator:
@@ -138,6 +172,7 @@ class SepFormerSeparator:
             start = end - overlap_samples
         sums = [np.zeros(len(audio), dtype=np.float32) for _ in range(self.num_sources)]
         weights = np.zeros(len(audio), dtype=np.float32)
+        previous: tuple[np.ndarray, ...] = ()
         for index, (start, end) in enumerate(chunks):
             stems = self._separate_direct(audio[start:end])
             if len(stems) != self.num_sources:
@@ -148,7 +183,9 @@ class SepFormerSeparator:
             if index > 0:
                 overlap = min(len(weight), chunks[index - 1][1] - start)
                 if overlap > 0:
+                    stems = _align_overlap(previous, stems, overlap)
                     weight[:overlap] *= self._crossfade_ramp(overlap, rising=True)
+            previous = stems
             if index + 1 < len(chunks):
                 overlap = min(len(weight), end - chunks[index + 1][0])
                 if overlap > 0:

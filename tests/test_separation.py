@@ -517,3 +517,54 @@ def test_sepformer_separate_bounded_chunks_nine_second_audio() -> None:
 
     assert calls == [8 * sample_rate, 3 * sample_rate]
     assert all(len(output) == 9 * sample_rate for output in outputs)
+
+
+def test_sepformer_follows_speakers_when_each_chunk_changes_slots(monkeypatch):
+    """共享区能确认身份时，两次不同的槽位交换都必须在淡化之前还原。"""
+    separator = object.__new__(SepFormerSeparator)
+    rate = separator.sample_rate
+    refs = np.random.default_rng(42).normal(0, 0.1, (3, 17 * rate)).astype("float32")
+    chunks = iter(((0, (0, 1, 2)), (6, (2, 0, 1)), (12, (1, 0, 2))))
+
+    def permuted(x):
+        offset, slots = next(chunks)
+        start = offset * rate
+        return tuple(refs[i, start : start + len(x)] for i in slots)
+
+    monkeypatch.setattr(separator, "_separate_direct", permuted)
+    actual = separator.separate(refs.sum(axis=0))
+    np.testing.assert_allclose(actual, refs, atol=1e-7)
+
+
+def test_sepformer_keeps_order_without_unique_overlap_evidence(monkeypatch):
+    """两个槽位共享完全相同的串音，另外一条是静音，不能据此重排后半段。"""
+    separator = object.__new__(SepFormerSeparator)
+    rate = separator.sample_rate
+    common = np.random.default_rng(73).normal(0, 0.1, 2 * rate).astype("float32")
+    left = np.zeros((3, 8 * rate), dtype="float32")
+    left[:2, -len(common) :] = common
+    right = np.zeros((3, 5 * rate), dtype="float32")
+    right[1:, : len(common)] = common
+    right[:, -1] = [1, 2, 3]
+    chunks = iter((left, right))
+    monkeypatch.setattr(separator, "_separate_direct", lambda x: tuple(next(chunks)))
+    actual = separator.separate(np.zeros(11 * rate, dtype="float32"))
+    np.testing.assert_array_equal(np.stack(actual)[:, -1], [1, 2, 3])
+
+
+def test_sepformer_keeps_unmatched_slot_when_one_voice_continues(monkeypatch):
+    """只有一个人的语音跨块持续时，第三个没有冲突的槽位保持原样。"""
+    separator = object.__new__(SepFormerSeparator)
+    rate = separator.sample_rate
+    common = np.random.default_rng(19).normal(0, 0.1, 2 * rate).astype("float32")
+    left = np.zeros((3, 8 * rate), dtype="float32")
+    left[0, -len(common) :] = common
+    right = np.zeros((3, 4 * rate), dtype="float32")
+    right[1, : len(common)] = common
+    right[:, -1] = [1, 2, 3]
+    chunks = iter((left, right))
+    monkeypatch.setattr(separator, "_separate_direct", lambda x: tuple(next(chunks)))
+    actual = separator.separate_bounded(
+        np.zeros(10 * rate, dtype="float32"), max_seconds=8
+    )
+    np.testing.assert_array_equal(np.stack(actual)[:, -1], [2, 1, 3])
