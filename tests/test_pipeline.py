@@ -285,3 +285,140 @@ def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(tmp_path)
     silent = pipeline.process((np.zeros(32000, np.float32), 16000), tmp_path / "silent")
     assert not any(t["kind"] == "speech" for t in silent["tracks"])
     assert "asr" in silent["metadata"]
+
+
+def linked_parent(tmp_path):
+    local = tmp_path / "local"
+    real = tmp_path / "real"
+    local.mkdir()
+    (real / "child").mkdir(parents=True)
+    alias = local / "alias"
+    try:
+        alias.symlink_to(Path("..") / "real" / "child", target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    return local, real, alias
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_link_then_parent_is_resolved_once_for_staging_and_cleanup(
+    engines, tmp_path, monkeypatch, failure
+):
+    local, real, alias = linked_parent(tmp_path)
+    monkeypatch.chdir(local)
+    original = engines[0].return_value.decompose.side_effect
+
+    def inspect(source, path, *, source_name):
+        assert source == Path("input.wav").absolute()
+        assert path.parent.is_dir() and path.parent.parent.samefile(real)
+        monkeypatch.chdir(real / "child")
+        return original(source, path, source_name=source_name)
+
+    engines[0].return_value.decompose.side_effect = inspect
+    target = Path("alias") / ".." / "新工程"
+    if failure:
+        engines[1].return_value.transcribe_project.side_effect = ModelError("failed")
+        with pytest.raises(ModelError, match="failed"):
+            BVRPipeline().process("input.wav", target)
+        assert not (real / "新工程").exists()
+    else:
+        result = BVRPipeline().process("input.wav", target)
+        output = alias / ".." / "新工程"
+        assert output.samefile(real / "新工程")
+        assert json.loads((output / "timeline.asr.json").read_text("utf-8")) == result
+    assert not list(real.glob(".bvr-*")) and list(local.iterdir()) == [alias]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_parent_alias_cannot_redirect_publication(engines, tmp_path, restore):
+    local, real, alias = linked_parent(tmp_path)
+    other = tmp_path / "other"
+    (other / "child").mkdir(parents=True)
+    occupied = other / "project"
+    occupied.mkdir()
+    note = occupied / "user.txt"
+    note.write_bytes(b"keep")
+    target = alias / ".." / "project"
+
+    def redirect(path):
+        alias.unlink()
+        alias.symlink_to(other / "child", target_is_directory=True)
+        result = write_project_transcript(engines[1].return_value, path)
+        if restore:
+            alias.unlink()
+            alias.symlink_to(real / "child", target_is_directory=True)
+        return result
+
+    engines[1].return_value.transcribe_project.side_effect = redirect
+    if restore:
+        BVRPipeline().process("input.wav", target)
+        assert target.samefile(real / "project")
+    else:
+        with pytest.raises(BvrError, match="已更改"):
+            BVRPipeline().process("input.wav", target)
+        assert not (real / "project").exists()
+    assert list(occupied.iterdir()) == [note] and note.read_bytes() == b"keep"
+    assert not list(real.glob(".bvr-*")) and not list(local.glob(".bvr-*"))
+
+
+@pytest.mark.parametrize("entry", ["parent", "temporary", "project"])
+def test_replaced_staging_directories_are_never_cleaned(
+    engines, tmp_path, entry, caplog
+):
+    parent = tmp_path / "jobs"
+    output = parent / "project"
+    moved = tmp_path / "moved"
+    protected = []
+
+    def replace(path):
+        result = write_project_transcript(engines[1].return_value, path)
+        root = {
+            "parent": path.parent.parent,
+            "temporary": path.parent,
+            "project": path,
+        }[entry]
+        root.rename(moved)
+        path.mkdir(parents=True)
+        note = path / "unrelated.txt"
+        note.write_bytes(b"private")
+        protected.append(note)
+        return result
+
+    engines[1].return_value.transcribe_project.side_effect = replace
+    with pytest.raises(BvrError, match="已更改"):
+        BVRPipeline().process("input.wav", output)
+    assert protected[0].read_bytes() == b"private"
+    assert moved.is_dir() and not output.exists()
+    assert "跳过清理" in caplog.text and str(parent.resolve()) in caplog.text
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_exception_after_project_rename_restores_unpublished_state(
+    engines, tmp_path, monkeypatch, error
+):
+    output = tmp_path / "project"
+    original = Path.rename
+
+    def interrupted(path, target):
+        result = original(path, target)
+        if target.name == output.name and target.parent.samefile(tmp_path):
+            raise error("after rename")
+        return result
+
+    monkeypatch.setattr(Path, "rename", interrupted)
+    with pytest.raises(error, match="after rename"):
+        BVRPipeline().process("input.wav", output)
+    assert not list(tmp_path.iterdir())
+
+
+def test_reserved_and_linked_final_components_blocked_before_decoding(
+    engines, tmp_path
+):
+    local, real, alias = linked_parent(tmp_path)
+    pipeline = BVRPipeline()
+    for path in [Path(tmp_path.anchor), local / ".", local / "missing" / "..", alias]:
+        with pytest.raises(BvrError):
+            pipeline.process("input.wav", path)
+    assert alias.samefile(real / "child")
+    assert not (local / "missing").exists()
+    engines[0].return_value.decompose.assert_not_called()
