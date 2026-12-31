@@ -20,7 +20,7 @@ from .errors import AudioLoadError
 from .media_decode import decode_media_channels
 
 # 支持的各种输入形态：路径、字节、已解码对象，或裸的 (数组, 采样率)。
-AudioInput = Union[str, Path, bytes, "AudioData", tuple[np.ndarray, int]]
+AudioInput = Union[str, Path, bytes, "AudioData", tuple[np.ndarray, int | np.integer]]
 
 # 长音频统计按固定块累计，避免为 float64 中间量再复制整段波形喵。
 _STAT_CHUNK_SAMPLES = 262_144
@@ -251,7 +251,7 @@ def _integer(value: object) -> bool:
     )
 
 
-def _sample_rate(rate: int) -> int:
+def _sample_rate(rate: int | np.integer) -> int:
     # 极小采样率会放大分析数组，极大互质采样率会让多相滤波器过大。
     if not _integer(rate) or not 1000 <= rate <= 768000:
         raise AudioLoadError("音频采样率必须是 1000 至 768000 Hz 的整数")
@@ -339,6 +339,7 @@ def _pcm_float32(data: np.ndarray) -> np.ndarray:
 def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int, bool]:
     """统一取得未裁剪的 (frames, channels) PCM。"""
     inverted = None
+    rate: int | np.integer
     if isinstance(source, AudioData):
         data, rate = source.samples, source.sample_rate
         if not (
