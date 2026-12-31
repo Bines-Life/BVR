@@ -443,3 +443,30 @@ def test_rollback_removes_new_only_tracks_and_restores_silent_project(
     with pytest.raises(OSError, match="publish manifest"):
         engine.decompose(AUDIO, tmp_path)
     assert snapshot(tmp_path) == before
+
+
+def test_decode_pins_input_before_callbacks_but_keeps_alias_name(
+    engine, project, tmp_path
+):
+    original = tmp_path / "外部音频.wav"
+    sf.write(original, *SILENCE)
+    alias = tmp_path / "别名.wav"
+    try:
+        alias.symlink_to(original)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    redirected = []
+
+    def redirect(event):
+        if event.detail == "正在读取并解码音频":
+            alias.unlink()
+            alias.symlink_to(project / "tracks/background.wav")
+            redirected.append(True)
+        elif event.stage == "speech" and alias.resolve() != original:
+            alias.unlink()
+            alias.symlink_to(original)
+
+    result = engine.decompose(alias, project, progress=redirect)
+    assert redirected and result.source_name == alias.name
+    assert sf.info(project / "master.wav").frames == 8000
+    assert sf.info(original).frames == 8000

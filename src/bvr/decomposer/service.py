@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -24,7 +25,13 @@ from ..audio import (
 )
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
 from ..embedding import SpeakerEmbedder, load_speaker_embedder
-from ..errors import BvrError, GalleryError, ModelError, ModelMismatchError
+from ..errors import (
+    AudioLoadError,
+    BvrError,
+    GalleryError,
+    ModelError,
+    ModelMismatchError,
+)
 from ..gallery import Gallery
 from ..models import (
     SPEAKER_MODEL_IDS,
@@ -498,17 +505,39 @@ class Decomposer(
     ) -> TimelineProject:
         if isinstance(source, (str, Path)):
             source = Path(source).expanduser().absolute()
+            source_name = source_name or source.name
         callback = self._progress_callback if progress is None else progress
-        if callback is not None and (
-            callback is not self._progress_callback or self._progress_tracker is None
-        ):
-            self._progress_tracker = ProgressTracker(callback, DECOMPOSE_STAGES)
-            self._progress_start("prepare", "正在准备处理")
+
+        def render(stage: Path) -> TimelineProject:
+            # 在回调运行前固定实际输入，避免链接临时改指旧工程。显示名仍取调用时的路径。
+            actual = source
+            identity = None
+            if isinstance(source, Path):
+                try:
+                    actual = source.resolve(strict=True)
+                    identity = actual.stat()
+                except (OSError, RuntimeError) as exc:
+                    raise AudioLoadError(f"无法读取音频文件：{source}") from exc
+            if callback is not None and (
+                callback is not self._progress_callback
+                or self._progress_tracker is None
+            ):
+                self._progress_tracker = ProgressTracker(callback, DECOMPOSE_STAGES)
+                self._progress_start("prepare", "正在准备处理")
+            self._progress_update("prepare", 0.92, "正在读取并解码音频")
+            if (
+                isinstance(actual, Path)
+                and identity is not None
+                and not os.path.samestat(identity, actual.stat())
+            ):
+                raise BvrError(f"准备期间输入音频已更改：{actual}")
+            return self._render_project(actual, stage, source_name)
+
         project = publish_project(
             output_dir,
             source,
             overwrite=self.config.overwrite,
-            render=lambda stage: self._render_project(source, stage, source_name),
+            render=render,
         )
         try:
             self._progress_finish("write", "工程已生成")
@@ -523,7 +552,6 @@ class Decomposer(
         self, source: AudioInput, output: Path, source_name: str | None
     ) -> TimelineProject:
         started = time.monotonic()
-        self._progress_update("prepare", 0.92, "正在读取并解码音频")
         master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
         mixture = analysis.samples
         mixture_scaled, gain = _normalized_with_gain(mixture)
