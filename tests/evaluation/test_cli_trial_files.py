@@ -189,3 +189,76 @@ def test_calibration_and_evaluation_keep_their_own_relative_paths(
         assert seen == [first.resolve(), second.resolve()]
         if "trials" in result:
             assert Path(result["trials"][0]["left"]) == Path(folder.name) / rows[0][0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-1e-999",
+        "1e-999",
+        "1.00000000000000001",
+        "0.99999999999999999",
+        "1e-999999999999999999999",
+    ],
+)
+def test_probability_rounded_to_an_endpoint_fails_before_inference(
+    tmp_path, no_models, capsys, text
+):
+    pairs = tmp_path / "pairs.csv"
+    pairs.write_text("file_a,file_b,same\na.wav,a.wav,1\na.wav,b.wav,0\n")
+    for args in (
+        ["calibrate", str(pairs), f"--target-far={text}"],
+        [
+            "evaluate",
+            "speaker",
+            str(pairs),
+            "--root",
+            str(tmp_path),
+            f"--p-target={text}",
+        ],
+    ):
+        with pytest.raises(SystemExit) as error:
+            cli.main([*args, "--offline"])
+        assert error.value.code == 2
+        assert not capsys.readouterr().out
+
+
+def test_recording_must_be_readable_before_inference(tmp_path, no_models, capsys):
+    pairs = tmp_path / "pairs.csv"
+    pairs.write_text("file_a,file_b,same\na.wav,a.wav,1\na.wav,b.wav,0\n")
+    path = tmp_path / "b.wav"
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("host can read chmod 000")
+        _check_both(pairs, capsys)
+    finally:
+        path.chmod(0o600)
+
+
+@pytest.mark.parametrize("replacement", ["regular", "fifo"])
+def test_preflight_open_cannot_block_or_follow_a_substitution(
+    tmp_path, no_models, capsys, monkeypatch, replacement
+):
+    if replacement == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("requires named pipes")
+    pairs = tmp_path / "pairs.csv"
+    pairs.write_text("file_a,file_b,same\na.wav,a.wav,1\na.wav,b.wav,0\n")
+    target = (tmp_path / "b.wav").resolve()
+    original = os.open
+    seen = []
+
+    def substitute(path, flags, *args, **kwargs):
+        if Path(path) == target:
+            seen.append(path)
+            target.rename(tmp_path / f"old-{len(seen)}")
+            if replacement == "fifo":
+                assert flags & os.O_NONBLOCK
+                os.mkfifo(target)
+            else:
+                target.touch()
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", substitute)
+    _check_both(pairs, capsys)
+    assert seen

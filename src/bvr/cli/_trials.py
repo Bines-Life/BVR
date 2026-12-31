@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
+import os
+import stat
 from collections.abc import Sequence
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .._paths import AudioFile, audio_file
@@ -11,6 +15,19 @@ from ..calibration import _same_speaker
 from ..errors import AudioLoadError, CalibrationError
 from ..evaluation.models import SpeakerTrial
 from ..evaluation.speaker import _trial_path
+
+
+def trial_probability(text: str) -> float:
+    """端点须由参数原文明确给出，不能让舍入改变概率的有效范围。"""
+    value = float(text)
+    if value in (0.0, 1.0):
+        try:
+            exact = Decimal(text)
+        except InvalidOperation as exc:
+            raise argparse.ArgumentTypeError("概率指数超出范围") from exc
+        if exact != int(value):
+            raise argparse.ArgumentTypeError("双精度无法区分该概率与 0 或 1")
+    return value
 
 
 def trial_manifest(path: str | Path) -> AudioFile:
@@ -60,15 +77,36 @@ def calibration_trials(path: str | Path) -> list[SpeakerTrial]:
     return trials
 
 
+def _check_readable(recording: AudioFile) -> None:
+    # stat 不能保证文件可读。只探测普通文件，不让被替换的命名管道阻塞校验。
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(recording.physical, flags)
+    try:
+        state = os.fstat(fd)
+        if (
+            not stat.S_ISREG(state.st_mode)
+            or not os.path.samestat(state, recording.physical.lstat())
+            or audio_file(recording.requested) != recording
+        ):
+            raise AudioLoadError("录音在检查期间被替换")
+    finally:
+        os.close(fd)
+
+
 def trial_files(trials: Sequence[SpeakerTrial]) -> dict[Path, Path]:
     """原始路径保留在评测报告中。先确认每个路径可访问，再按实际文件缓存。"""
     files: dict[Path, Path] = {}
+    checked: set[Path] = set()
     for number, pair in enumerate(trials, 1):
         for path in (pair.left, pair.right):
             if path not in files:
                 try:
-                    files[path] = audio_file(path).physical
-                except AudioLoadError as exc:
+                    recording = audio_file(path)
+                    if recording.physical not in checked:
+                        _check_readable(recording)
+                        checked.add(recording.physical)
+                    files[path] = recording.physical
+                except (AudioLoadError, OSError) as exc:
                     raise AudioLoadError(f"第 {number} 对录音不可用：{path}") from exc
     if len({pair.same for pair in trials}) != 2:
         raise CalibrationError("声纹配对至少需要同人和不同人两类样本")
