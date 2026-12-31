@@ -13,7 +13,7 @@ import pytest
 import soundfile as sf
 from scipy.signal import butter, sosfilt
 
-from bvr.asr import SpeechSpan, Transcriber, TranscriptionStream
+from bvr.asr import SemanticCutPolicy, SpeechSpan, Transcriber, TranscriptionStream
 from bvr.config import EngineConfig
 from bvr.models import ensure_asr_models, file_sha256
 from bvr.models.manifest import SENSE_VOICE_MODEL, SILERO_VAD_MODEL
@@ -146,6 +146,36 @@ def test_network_pcm_and_numpy_timing_match_native_stream(pinned_asr):
         baseline = run(pcm, offset, 512, limit)
         assert run(network, np.uint32(offset), 1117, limit) == baseline
     assert "早上9点至下午5点" in "".join(r.text for r in baseline[0])
+
+
+@pytest.mark.integration
+def test_audio_tagger_minimum_window_on_sample_clock(pinned_asr, monkeypatch):
+    root, wav = pinned_asr
+    engine = Transcriber(models_dir=root, auto_download=False, num_threads=1)
+    pcm, rate = sf.read(wav, dtype="float32")
+    assert rate == 16000
+    short = SemanticCutPolicy(window_seconds=1359 / rate, hop_seconds=1 / rate)
+    with pytest.raises(ValueError, match="1360"):
+        engine.open_stream(semantic_policy=short)
+    assert not engine._stream_semantic_loaded
+    assessor = engine._get_stream_semantic()
+    assert assessor is not None
+    original = assessor.probabilities
+    calls = []
+
+    def measure(x, sr):
+        calls.append(len(x))
+        return original(x, sr)
+
+    monkeypatch.setattr(assessor, "probabilities", measure)
+    for size in (1359.5, 1359.999999, 1360, 1360.5, 1361):
+        duration = size / rate
+        policy = SemanticCutPolicy(window_seconds=duration, hop_seconds=duration)
+        gate = engine.open_stream(semantic_policy=policy)._semantic_gate
+        assert gate is not None
+        calls.clear()
+        gate.accept(pcm[rate : rate + round(size)], active=True)
+        assert calls == [round(size)]
 
 
 @pytest.mark.integration

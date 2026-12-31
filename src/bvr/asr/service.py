@@ -182,6 +182,8 @@ class Transcriber:
             stream_semantic_policy, SemanticCutPolicy
         ):
             raise TypeError("stream_semantic_policy 必须是 SemanticCutPolicy")
+        if stream_semantic and stream_semantic_policy is not None:
+            stream_semantic_policy._check_tagger_window()
         root = resolve_models_dir(models_dir)
         self._tracker = (
             ProgressTracker(progress, ASR_STAGES) if progress is not None else None
@@ -386,10 +388,13 @@ class Transcriber:
         ``semantic_policy`` 覆盖。静音时长须为正整数毫秒，单段上限为 0.8 至 60 秒。
         """
         offset_ms = offset_millis(offset_ms)
-        if semantic_policy is not None and not isinstance(
-            semantic_policy, SemanticCutPolicy
-        ):
+        policy = (
+            self.stream_semantic_policy if semantic_policy is None else semantic_policy
+        )
+        if not isinstance(policy, SemanticCutPolicy):
             raise TypeError("semantic_policy 必须是 SemanticCutPolicy")
+        if self.stream_semantic:
+            policy._check_tagger_window()
         config = self._stream_vad_config
         if vad_threshold is not None:
             vad_threshold = finite_real(vad_threshold, "vad_threshold")
@@ -446,7 +451,6 @@ class Transcriber:
         semantic_gate = None
         assessor = self._get_stream_semantic()
         if assessor is not None:
-            policy = semantic_policy or self.stream_semantic_policy
             analyzer = SoundscapeAnalyzer(
                 assessor,
                 window_seconds=policy.window_seconds,

@@ -450,6 +450,23 @@ def test_semantic_cut_policy_requires_finite_parameters_and_exact_counts():
     assert policy.window_seconds * 16000 == policy.min_active_seconds * 16000 == 48000
 
 
+def test_stream_checks_tagger_size_only_for_enabled_semantics(backend, monkeypatch):
+    short = SemanticCutPolicy(window_seconds=1359 / 16000, hop_seconds=1 / 16000)
+    with pytest.raises(ValueError, match="1360"):
+        Transcriber(stream_semantic_policy=short)
+    assert not backend.init_calls
+    verify = Mock()
+    monkeypatch.setattr("bvr.asr.service.verify_stream_vad", verify)
+    engine = Transcriber()
+    with pytest.raises(ValueError, match="1360"):
+        engine.open_stream(semantic_policy=short)
+    assert not engine._stream_semantic_loaded
+    verify.assert_not_called()
+    engine._vad.new_detector.assert_not_called()
+    disabled = Transcriber(stream_semantic=False, stream_semantic_policy=short)
+    assert disabled.open_stream(semantic_policy=short)._semantic_gate is None
+
+
 def test_stream_uses_shorter_vad_defaults_and_allows_overrides(backend):
     """流式转写默认用更短的端点窗口，也允许调用方按环境覆盖喵。"""
     transcriber = Transcriber()

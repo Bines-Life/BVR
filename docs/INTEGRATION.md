@@ -185,6 +185,7 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 - `TranscriptionStream` 是有状态对象，每条录音或麦克风一路，按顺序喂入，不要跨录音复用。
 - `stream.accept(chunk)` 接收一维、16 kHz 单声道的归一化浮点或有符号 16 位整数数组。网络传来的大端 PCM 可用 `np.frombuffer(data, dtype=">i2")` 解读，小端用 `"<i2"`。请根据来源指定字节序，每次送入完整采样。格式错误或转换到 float32 后含非有限值的块会被拒绝，流的时钟和未处理的尾帧保持不变。
 - `transcribe` 和 `open_stream` 的 `offset_ms` 接受非负 Python 或 NumPy 整数，输出时间戳用 Python 整数。布尔值不作数值参数。开流时 `vad_threshold` 转为 float32 后须大于 0.01 且小于 1，`min_silence_ms` 须为正整数，换算后的采样数须在 int32 范围内。`max_speech_seconds` 可设为 0.8 至 60 秒。上限过短可能截断词语，降低识别准确率。
+- `SemanticCutPolicy` 的窗口和步长至少为一个 16 kHz 采样，按最接近的整采样对齐，恰好半个采样时取偶数。开启流式语义门控时，`Transcriber` 要求窗口对齐后至少为 1360 点（85 ms）。项目锁定的 AudioSet 标签模型在 1359 点时会报卷积输入形状错误。关闭语义门控时没有这项模型长度限制。
 - `stream.activity` 在每次 `accept()`/`flush()` 后更新：`contains_speech` 表示本块内是否检测到语音，`speech_detected` 表示当前是否在语音中，`started_ms`/`active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束的语音段，`speech_ms` 是累计语音时长。持续背景声下宿主可在字幕定稿前用这个快照触发下游推理。
 - `open_stream` 默认用更短的流式端点参数（静音 200 ms、单段最长 8 秒），持续背景声不会让一条流无限期占在同一段里。AudioSet 标签模型可用时，语义门控每 0.5 秒检查最近 1 秒窗口，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，新起音不会丢。说话、歌声和模糊内容继续收集；可用 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy` 覆盖，或用 `Transcriber(stream_semantic=False)` 关闭。离线模式缺少标签模型时会自动退回 VAD 加单段上限。
 - `VoiceprintEngine` 共享的 ONNX 推理对象内部用锁串行化。声纹库每次操作使用独立 SQLite 连接，开启 WAL 和 30 秒 busy timeout，多进程共享同一个 `--gallery` 文件是设计内用法。
