@@ -81,6 +81,25 @@ def test_sparse_long_span_preserves_quiet_cut(tmp_path):
     assert [(i, i + len(z)) for i, z in blocks] == list(_windows(x, regions))
 
 
+@pytest.mark.parametrize("rate", [16000, 44100])
+def test_sparse_near_limit_has_same_tail_as_full_read(tmp_path, rate):
+    # 加前后 100 ms 留白后正好是 30.001 s；首个切点应避开最后 20 ms 的低谷。
+    data = np.full(rate * 90, 0.2, np.float32)
+    start = 0.123
+    for seconds, level in ((28, 0.02), (29.98, 0)):
+        lo = round((start + seconds) * rate)
+        data[lo : lo + rate // 50] = level
+    path = tmp_path / "near-limit.wav"
+    sf.write(path, data, rate, subtype="FLOAT")
+    regions = [(223 * 16, 30024 * 16)]
+    blocks, _ = sparse_windows(path, regions)
+    full = audio.load_audio(path).samples
+    assert len(blocks) == 2 and len(blocks[-1][1]) >= 8000
+    assert [(a, a + len(x)) for a, x in blocks] == list(_windows(full, regions))
+    for a, x in blocks:
+        np.testing.assert_array_equal(x, full[a : a + len(x)])
+
+
 def test_speech_only_score_equals_original_without_event_sort(monkeypatch):
     sem = object.__new__(SemanticAssessor)
     for probs in (
