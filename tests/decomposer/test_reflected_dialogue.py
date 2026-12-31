@@ -482,3 +482,31 @@ def test_masked_pair_estimates_do_not_support_a_second_speaker(scene):
     scene.e._pair_separator.separate_cached = lambda _: np.ma.asarray(scene.images)
     assert scene.run() is None
     read.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [PermissionError, OSError])
+def test_auto_identity_cannot_stat_optional_model(scene, tmp_path, monkeypatch, failure):
+    from pathlib import Path
+
+    from bvr.models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
+
+    read = _explicit_readers(scene)
+    e = scene.e
+    e.models = SimpleNamespace(campplus=tmp_path / "campplus.onnx")
+    e._review_embedders = None
+    first = tmp_path / ERES2NET_BASE_MODEL.filename
+    blocked = tmp_path / WESPEAKER_EN_R34_LM_MODEL.filename
+    original = Path.is_file
+
+    def is_file(p):
+        if p == blocked:
+            raise failure("cache inaccessible")
+        return p == first or original(p)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert scene.run() is None
+    read.assert_not_called()
+    assert e._identity_models() == (None, {"status": "missing_cached_models"})
+    e.config = replace(e.config, identity_review="on")
+    with pytest.raises(failure):
+        e._has_identity_models()
