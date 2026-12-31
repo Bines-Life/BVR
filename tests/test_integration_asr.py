@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from itertools import pairwise
 from pathlib import Path
@@ -16,6 +17,7 @@ from bvr.asr import SpeechSpan, Transcriber, TranscriptionStream
 from bvr.config import EngineConfig
 from bvr.models import ensure_asr_models, file_sha256
 from bvr.models.manifest import SENSE_VOICE_MODEL, SILERO_VAD_MODEL
+from bvr.timeline import TimelineClip
 from bvr.vad import SileroSegmenter
 
 
@@ -97,6 +99,41 @@ def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
     assert partial.flush()
     assert partial.activity.spans == (SpeechSpan(2024, 2040),)
     assert partial.activity.speech_ms == 16
+
+
+@pytest.mark.integration
+def test_explicit_clips_ignore_adjacent_speech_and_gap_audio(pinned_asr, tmp_path):
+    """前两个静音片段不能因合窗间隙中有语音而产生字幕。"""
+    root, wav = pinned_asr
+    voice, rate = sf.read(wav, dtype="float32")
+    engine = Transcriber(models_dir=root, auto_download=False)
+    clips = [TimelineClip(1000, 2000), TimelineClip(2300, 3000)]
+    pcm = np.zeros(24 * rate, dtype=np.float32)
+    pcm[2 * rate : 2300 * 16] = voice[880 * 16 : 1180 * 16]
+    assert engine.transcribe((pcm, rate), clips=clips[:1]) == ()
+    assert engine.transcribe((pcm, rate), clips=clips) == ()
+
+    # 同一工程的真实选区仍在原时钟上，独立于前面两个静音片段和补边内容。
+    active = TimelineClip(5000, 11000)
+    clean = np.zeros_like(pcm)
+    clean[5 * rate : 5 * rate + len(voice)] = voice
+    expected = engine.transcribe((clean, rate), clips=[active], track_id="speech.a")
+    assert len(expected) == 1 and "早上9点至下午5点" in expected[0].text
+    pcm[4900 * 16 : 5 * rate] = voice[880 * 16 : 980 * 16]
+    pcm[11 * rate : 11100 * 16] = voice[880 * 16 : 980 * 16]
+    sf.write(tmp_path / "speech.wav", pcm + clean, rate, subtype="FLOAT")
+    track = {
+        "track_id": "speech.a",
+        "kind": "speech",
+        "file": "speech.wav",
+        "clips": [
+            {"start_ms": c.start_ms, "end_ms": c.end_ms} for c in [*clips, active]
+        ],
+    }
+    manifest = {"schema_version": "bvr.timeline.v1", "tracks": [track]}
+    (tmp_path / "timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+    result = engine.transcribe_project(tmp_path, write=False)
+    assert result["tracks"][0]["utterances"] == [expected[0].to_dict()]
 
 
 @pytest.mark.integration
