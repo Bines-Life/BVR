@@ -197,7 +197,9 @@ asr = Transcriber(
 
 Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict` 并把 `Enum` 字段转成 `.value`，CLI 的 `--json` 已做同样转换。
 
-若已确认某条录音含有对白、整体电平偏低且转写漏句，可在同一实例上用 `asr.transcribe(source, quiet_vad=True)` 重试。此选项只影响本次离线语音区间检测。识别器使用原始采样，变速机械声仍可能引起误识别。默认关闭，不能与 `clips`（含空列表）同时使用。工程和流式接口不接受该参数。
+对单人录音中的固定延时回声，可用 `asr.transcribe(source, reduce_echo=True)` 重试。它在语音检测之后、识别之前对每个 2 至 30 秒的窗口独立估计最多两个反射点，检查 30 至 500 毫秒之间的延迟。多个时间段的反射关系一致，且去除反射后相应时段仍有重叠能量，才将等长处理结果送入识别器。否则使用原窗口。原始音频、检测结果与窗口时钟不变，识别出的文字、词时间和是否输出该句仍可改变。录音中若有复读、多人或回声路径变化，可能损失原词。默认关闭，可与 `quiet_vad` 组合，不接受 `clips`（含空列表），也不用于工程、联合管线或流式识别。
+
+若已确认某条录音含有对白、整体电平偏低且转写漏句，可在同一实例上用 `asr.transcribe(source, quiet_vad=True)` 重试。此选项只影响本次离线语音区间检测。单独启用时识别器使用原始采样，变速机械声仍可能引起误识别。默认关闭，不能与 `clips`（含空列表）同时使用。工程和流式接口不接受该参数。
 
 #### 只读转写与字幕更新
 
@@ -379,7 +381,7 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 
 | 方法 | 输入和返回 |
 | --- | --- |
-| `transcribe` | `audio` 为共享文件路径，或用 `"encoding":"base64"` 传带容器的音频字节。返回定稿字幕数组。可选 `quiet_vad`。 |
+| `transcribe` | `audio` 为共享文件路径，或用 `"encoding":"base64"` 传带容器的音频字节。返回定稿字幕数组。可选布尔值 `quiet_vad`、`reduce_echo`。 |
 | `process` | `audio` 同上，`output_dir` 必须尚不存在。可选 `source_name`。成功时发布新工程，返回与 `timeline.asr.json` 一致的对象。 |
 | `transcribe_project` | `project` 指向工程目录或清单。按 `write=False` 只读重转，返回带字幕的清单，既有字幕文件保持原样。 |
 | `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds`。成功返回空数组。 |

@@ -386,3 +386,51 @@ def test_coprime_sparse_wav_and_full_pcm_keep_the_same_tokens(pinned_asr, tmp_pa
     assert (expected[0].start_ms, expected[0].end_ms) == (2911, 9111)
     for source in (path, path.read_bytes()):
         assert engine.transcribe(source, clips=clips, offset_ms=11) == expected
+
+
+@pytest.mark.integration
+def test_real_single_recording_echo_control_preserves_vad_boundaries(pinned_asr):
+    root, wav = pinned_asr
+    engine = Transcriber(
+        models_dir=root, auto_download=False, num_threads=2, stream_semantic=False
+    )
+    x, rate = sf.read(wav, dtype="float32")
+    lag = round(0.36 * rate)
+    wet = np.pad(x, (0, lag)) + 0.56 * np.pad(x, (lag, 0))
+    wet *= 0.8 / np.max(np.abs(wet))
+    original = wet.copy()
+    wet.setflags(write=False)
+    source = (wet, rate)
+    expected = "".join(u.text for u in engine.transcribe(wav))
+    plain = engine.transcribe(source, offset_ms=437)
+    treated = engine.transcribe(source, reduce_echo=True, offset_ms=437)
+    assert "".join(u.text for u in treated) == expected
+    assert [(u.start_ms, u.end_ms) for u in treated] == [
+        (u.start_ms, u.end_ms) for u in plain
+    ]
+    assert all(
+        u.start_ms <= token.time_ms <= u.end_ms for u in treated for token in u.tokens
+    )
+    assert engine.transcribe(source, offset_ms=437) == plain
+    assert (
+        engine.transcribe(source, offset_ms=437, reduce_echo=True, quiet_vad=True)
+        == treated
+    )
+    np.testing.assert_array_equal(wet, original)
+
+
+@pytest.mark.integration
+def test_echo_option_leaves_duplicated_recording_packets_intact(pinned_asr):
+    root, wav = pinned_asr
+    engine = Transcriber(
+        models_dir=root, auto_download=False, use_itn=False, stream_semantic=False
+    )
+    x, rate = sf.read(wav, dtype="float32")
+    block = round(0.108 * rate)
+    x = x[round(0.61 * rate) : -round(0.8 * rate)]
+    blocks = x[: len(x) // block * block].reshape(-1, block)
+    repeated = np.column_stack([blocks, 0.66 * blocks]).reshape(-1)
+    source = (repeated, rate)
+    baseline = engine.transcribe(source)
+    assert baseline
+    assert engine.transcribe(source, reduce_echo=True) == baseline

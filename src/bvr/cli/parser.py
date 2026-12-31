@@ -90,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="仅单音频，尝试检出整体偏轻的对白，可能误识别机械噪声",
     )
     transcribe.add_argument(
+        "--reduce-echo",
+        action="store_true",
+        help="仅单音频，尝试在识别前减弱固定延时的回声，可能误伤复读",
+    )
+    transcribe.add_argument(
         "--no-itn",
         action="store_true",
         help="关闭 ITN 文本规范化与标点，保留模型原始文本（默认开启 ITN）",
