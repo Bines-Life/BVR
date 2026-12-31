@@ -360,3 +360,125 @@ def test_missing_slot_or_inconsistent_hop(scene):
 def test_invalid_identity_output_keeps_tracks(scene, bad):
     scene.e._review_embedders[1].embed = lambda *_: bad
     assert scene.run() is None
+
+
+def _explicit_readers(scene, *, change=lambda r: r):
+    from unittest.mock import Mock
+
+    e = scene.e
+    e.config = replace(e.config, num_speakers=2)
+    sep, diarizer = e._pair_separator, e._diarizer
+    sep.separate_cached = Mock(side_effect=sep.separate)
+    sep.separate = lambda *_: pytest.fail("pair review cannot download")
+    diarizer.local_activity = lambda *_: pytest.fail("cannot use the forced clusters")
+
+    def read(signals, offset):
+        assert len(signals) == 5
+        centers = np.arange(495, 160000, 270) - offset
+        centers = centers[(centers >= 0) & (centers < len(signals[0]))]
+        labels = np.zeros((len(signals), len(centers), 3), np.uint8)
+        labels[:, :, 0] = 1
+        labels[0, :, 1] = 1
+        reading = labels, centers, 270 / RATE
+        return change(reading) if offset else reading
+
+    diarizer.pair_activity = Mock(side_effect=read)
+    return diarizer.pair_activity
+
+
+def test_explicit_pair_preserves_evidence_order_and_scope(scene):
+    from bvr.decomposer.single_music_track import single_music_track
+    from bvr.decomposer.solo_turns import can_group_turns
+
+    read = _explicit_readers(scene)
+    assert not can_group_turns(scene.e)
+    assert single_music_track(scene.e, scene.mix, scene.tracks) is None
+    tracks, residual = scene.run()
+    assert [c.args[1] for c in read.call_args_list] == [0, RATE]
+    assert len(tracks) == 2
+    for i, t in enumerate(tracks):
+        np.testing.assert_allclose(t.audio, scene.images[i], atol=1e-6)
+        assert t.cluster_id == i and t.origins == (rd.ORIGIN,)
+    np.testing.assert_allclose(residual, 0, atol=1e-6)
+    scene.e._pair_separator.separate_cached.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"num_speakers": 1},
+        {"num_speakers": 3},
+        {"speaker_count_mode": "threshold"},
+        {"identity_review": "on", "auto_download": True},
+        {"identity_review": "off"},
+        {"enable_blind_speaker_separation": False},
+        {"enable_diarization": False},
+        {"enable_music_separation": False},
+        {"enable_blind_speaker_discovery": False},
+        {"enforce_extraction_consistency": False},
+        {"single": "speech"},
+        {"continuous_sepformer_stems": True},
+        "gallery",
+        "missing_gallery",
+        "no_identity",
+        "no_pair_model",
+    ],
+)
+def test_explicit_pair_preserves_skipped_routes(scene, changes):
+    read = _explicit_readers(scene)
+    e = scene.e
+    if changes == "gallery":
+        e._gallery = object()
+    elif changes == "missing_gallery":
+        e._gallery_warning = "missing"
+    elif changes == "no_identity":
+        e._review_embedders = None
+        e._has_identity_models = lambda: False
+    elif changes == "no_pair_model":
+        e._pair_separator = None
+    else:
+        e.config = replace(e.config, **changes)
+    assert scene.run() is None
+    read.assert_not_called()
+    if e._pair_separator:
+        e._pair_separator.separate_cached.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad", ["no", "edge", "grid", "hop", "mask", "one", "swap", "third", "error"]
+)
+def test_second_offset_is_mandatory_for_explicit_pair(scene, bad):
+    def change(reading):
+        labels, centers, hop = reading
+        if bad == "no":
+            return None
+        if bad == "edge":
+            return labels[:, 1:], centers[1:], hop
+        if bad == "grid":
+            return labels, centers + 1, hop
+        if bad == "hop":
+            return labels, centers, 0.020
+        if bad == "mask":
+            return np.ma.asarray(labels), centers, hop
+        if bad == "one":
+            labels[0, :, 1] = 0
+        if bad == "swap":
+            labels[0, 88, 1:] = (0, 1)
+        if bad == "third":
+            labels[2, 30, 1] = 1
+        if bad == "error":
+            raise RuntimeError("offline model error")
+        return labels, centers, hop
+
+    before = scene.tracks[0].audio.copy()
+    read = _explicit_readers(scene, change=change)
+    assert scene.run() is None
+    assert read.call_count == 2
+    np.testing.assert_array_equal(scene.tracks[0].audio, before)
+
+
+def test_masked_pair_estimates_do_not_support_a_second_speaker(scene):
+    read = _explicit_readers(scene)
+    scene.e._pair_separator.separate_cached = lambda _: np.ma.asarray(scene.images)
+    assert scene.run() is None
+    read.assert_not_called()

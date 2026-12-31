@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import stat
 import threading
-from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +10,7 @@ import numpy as np
 from ..adaptive_diarization.runtime import _SegmentationWindows
 from ..errors import ModelError
 from ..models import PYANNOTE_SEGMENTATION_MODEL
+from ..models.storage import _verified_bytes
 
 # 固定到清单中的 pyannote-segmentation-3.0，10 秒一窗，帧中心与波形同轴。
 _RATE = 16000
@@ -75,18 +73,7 @@ class PairActivity:
     def _load(self) -> _SegmentationWindows:
         asset = PYANNOTE_SEGMENTATION_MODEL
         # 使用校验过的同一份字节建会话，避免二次开路径时读成另一份模型。
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(self._path, flags)
-        try:
-            state = os.fstat(fd)
-            if not stat.S_ISREG(state.st_mode) or state.st_size != asset.size:
-                raise ModelError("分段模型大小或类型异常")
-            with os.fdopen(fd, "rb", closefd=False) as stream:
-                data = stream.read(asset.size + 1)
-        finally:
-            os.close(fd)
-        if len(data) != asset.size or sha256(data).hexdigest() != asset.sha256:
-            raise ModelError("分段模型校验失败")
+        data = _verified_bytes(self._path, asset)
         try:
             return _SegmentationWindows(
                 data,
