@@ -202,7 +202,7 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 
 #### 工程转写进度
 
-`Transcriber(progress=on_progress)` 在构造时报告一次模型准备进度。`transcribe_project(..., progress=job_callback)` 仅在本次调用使用指定回调，不重放初始化进度。未传回调时使用构造参数，嵌套调用也遵循这条规则。每次 `transcribe_project()` 从模型已就绪的 8% 开始，单独计算进度。完成输入复核和字幕发布后才发送一次 100% 事件。只读模式在结果可用时报告完成。终点回调抛出的普通异常不会撤销已完成的结果，`KeyboardInterrupt` 和 `SystemExit` 会继续向上传递。
+`Transcriber(progress=on_progress)` 在构造时报告一次模型准备进度。`transcribe_project(..., progress=job_callback)` 仅在本次调用使用指定回调，不重放初始化进度。未传回调时使用构造参数，嵌套调用也遵循这条规则。单独调用转写模块时，进度跟踪器会忽略显示回调中的 `OSError` 和 `ValueError`。联合接口在发布前会向宿主传递这些回调异常。每次 `transcribe_project()` 从模型已就绪的 8% 开始，单独计算进度。完成输入复核和字幕发布后才发送一次 100% 事件。只读模式在结果可用时报告完成。终点回调抛出的普通异常不会撤销已完成的结果，`KeyboardInterrupt` 和 `SystemExit` 会继续向上传递。
 
 多个线程共用实例时，同一个回调可能交错收到不同工程的事件。回调可以读取 `asr.progress_tracker` 区分当前任务。嵌套转写返回时该属性恢复为外层任务的跟踪器。在转写之外，它指向初始化时的跟踪器。没有设置回调时，该属性为 `None`。
 

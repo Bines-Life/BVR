@@ -6,11 +6,11 @@ import logging
 import os
 import shutil
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from tempfile import mkdtemp
-from threading import Event, Lock, local
+from threading import Event, RLock, local
 from typing import Any
 
 from .audio import AudioInput
@@ -67,6 +67,10 @@ def _cleanup(
     )
 
 
+class _StopJob(Exception):
+    """在子模块内部中止，避免把回调异常误当成可降级的模型或显示错误。"""
+
+
 class _Job:
     """任务持有自己的进度、取消信号和回调故障，不与后续请求共享。"""
 
@@ -90,18 +94,18 @@ class _Job:
         # 子任务完成时可能已经写入了暂存文件。等它返回，在调用边界再检查。
         if event.fraction == 1.0:
             return
-        self.check()
-        if self.progress is None:
-            return
-        start, span = (0.80, 0.18) if event.stage == "decode" else (0.0, 0.80)
-        value = round(start + span * (event.fraction or 0.0), 4)
+        if self.error is not None:
+            raise _StopJob
         try:
-            self.progress(replace(event, fraction=value))
+            self.check()
+            if self.progress is not None:
+                start, span = (0.80, 0.18) if event.stage == "decode" else (0.0, 0.80)
+                value = round(start + span * (event.fraction or 0.0), 4)
+                self.progress(replace(event, fraction=value))
+            self.check()
         except Exception as exc:
-            # 部分模型和进度跟踪器会捕获普通异常，不能因而把失败报告成成功。
             self.error = exc
-            raise
-        self.check()
+            raise _StopJob from exc
 
     def published(self) -> None:
         if self.progress is not None:
@@ -144,7 +148,8 @@ class BVRPipeline:
             raise TypeError("use_itn 必须是布尔值")
 
         root = resolve_models_dir(models_dir)
-        self._lock = Lock()
+        self._lock = RLock()
+        self._running = local()
         self._decomposer = Decomposer(
             config, models_dir=root, gallery_path=gallery_path
         )
@@ -157,23 +162,25 @@ class BVRPipeline:
             stream_semantic=False,
         )
 
-        self._running = local()
-
     @contextmanager
     def _serialized(self, job: _Job) -> Iterator[None]:
         if getattr(self._running, "active", False):
             raise BvrError("回调不能重入同一个 BVRPipeline 实例")
         job.check()
         timeout = -1 if job.cancel is None else 0.05
-        while not self._lock.acquire(timeout=timeout):
-            job.check()
         try:
             self._running.active = True
+            while not self._lock.acquire(timeout=timeout):
+                job.check()
             job.check()
             yield
         finally:
+            # 中断可能发生在获取锁之后、记录结果之前，故在等待前已进入 try。
+            # RLock 只允许持有线程释放。等待期间取消时会抛出 RuntimeError，
+            # 不会错误释放另一个任务的锁。同步重入已在 try 之外单独禁止。
+            with suppress(RuntimeError):
+                self._lock.release()
             self._running.active = False
-            self._lock.release()
 
     def process(
         self,
@@ -254,5 +261,10 @@ class BVRPipeline:
                     raise
                 job.published()
                 return timeline
+            except Exception as exc:
+                # 即使子模块捕获信号后又报错，宿主也应收到最先发生的异常。
+                if job.error is not None and job.error is not exc:
+                    raise job.error from None
+                raise
             finally:
                 _cleanup(temporary, temp_id, project_id, rendered)

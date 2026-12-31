@@ -26,7 +26,8 @@ from bvr import (
 from bvr.asr.project import write_project_transcript
 from bvr.decomposer.publication import publish_project
 from bvr.models import file_sha256
-from bvr.progress import ProgressEvent
+from bvr.pipeline import _StopJob
+from bvr.progress import ProgressEvent, ProgressStage, ProgressTracker
 
 
 def test_decomposer_releases_recording_buffers_after_error_and_success(tmp_path):
@@ -593,7 +594,7 @@ def test_callback_failure_remains_fatal_even_when_child_catches_it(
     original = method.side_effect
 
     def ignore(*a, progress, **kw):
-        with pytest.raises(OSError):
+        with pytest.raises(_StopJob):
             progress(ProgressEvent("speech" if stage == "split" else "decode", "", 0.2))
         return original(*a, **kw)
 
@@ -677,3 +678,69 @@ def test_invalid_job_controls_rejected_before_inference(engines, tmp_path, args)
         BVRPipeline().process("in.wav", tmp_path / "target", **args)
     engines[0].return_value.decompose.assert_not_called()
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("phase", ["prepare", "decode"])
+@pytest.mark.parametrize("failure", [ValueError, OSError, BrokenPipeError, ModelError])
+@pytest.mark.parametrize("secondary", [False, True])
+def test_real_tracker_aborts_on_first_callback_failure(
+    reporting, tmp_path, phase, failure, secondary
+):
+    split, asr = reporting
+    method = split.decompose if phase == "prepare" else asr.transcribe_project
+    continued = Mock()
+    problem = failure("callback")
+
+    def render(*args, progress, **kwargs):
+        tracker = ProgressTracker(progress, (ProgressStage(phase, "处理中", 1),))
+        try:
+            tracker.start(phase)
+        except Exception:
+            if secondary:
+                raise ModelError("secondary")
+            raise
+        continued()
+        raise AssertionError("continued after failed progress")
+
+    def report(event):
+        if event.stage == phase:
+            raise problem
+
+    method.side_effect = render
+    with pytest.raises(failure) as error:
+        BVRPipeline().process("in.wav", tmp_path / "target", progress=report)
+    assert error.value is problem
+    continued.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_interrupt_just_after_claiming_pipeline_releases_owner(
+    engines, tmp_path, monkeypatch
+):
+    pipeline = BVRPipeline()
+    lock = pipeline._lock
+
+    class InterruptOnAcquire:
+        def acquire(self, **kwargs):
+            assert lock.acquire(**kwargs)
+            raise KeyboardInterrupt
+
+        def release(self):
+            lock.release()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline, "_lock", InterruptOnAcquire())
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.process("sample.wav", tmp_path / "job")
+    assert not list(tmp_path.iterdir())
+
+    # 同一线程可以再次取得 RLock，必须另起线程才能发现未释放的锁。
+    def probe():
+        if not lock.acquire(timeout=1.0):
+            return False
+        lock.release()
+        return True
+
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(probe).result(timeout=2)
+    pipeline.process("sample.wav", tmp_path / "job")
