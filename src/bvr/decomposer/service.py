@@ -66,7 +66,7 @@ from ..vad import SileroSegmenter
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .anchor_residual import ANCHOR_CHECK
 from .audio_ops import _normalized_with_gain
-from .background_rendering import BackgroundRenderingMixin
+from .background_rendering import SPEECH_IN_BACKGROUND, BackgroundRenderingMixin
 from .candidates import CandidateMixin
 from .conditioned_turns import split_mixed_turn
 from .config import DecompositionConfig
@@ -573,6 +573,7 @@ class Decomposer(
                 # 只有当前任务能释放自己的整轨缓存和进度。
                 self._music_first_state = None
                 self._pending_speech_bus = None
+                self._review_pruned_background = False
                 self._progress_tracker = None
 
     def _decompose(
@@ -660,6 +661,7 @@ class Decomposer(
         self._progress_finish("prepare", "音频已就绪")
 
         # 主流程：抽取语音候选后，依次尝试音乐重叠、节目对白、立体声、回声、单人/轮流等恢复手段喵。
+        self._review_pruned_background = False
         self._progress_start("speech", "正在扫描语音与音乐")
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
@@ -783,13 +785,9 @@ class Decomposer(
         ):
             # music-first 的 RMS 标记已经用最终候选重算过；
             # 背景分类也可能独立地报出同一条告警，所以先剔除再去重追加，免得重复喵。
-            speech_warnings = [
-                w
-                for w in speech_warnings
-                if w != "possible_unresolved_speech_in_background"
-            ]
+            speech_warnings = [w for w in speech_warnings if w != SPEECH_IN_BACKGROUND]
             if music_first.unresolved_overlap:
-                speech_warnings.append("possible_unresolved_speech_in_background")
+                speech_warnings.append(SPEECH_IN_BACKGROUND)
         warnings = list(speech_warnings)
         if self._blind_separation_warning:
             warnings.append(self._blind_separation_warning)
@@ -876,10 +874,29 @@ class Decomposer(
             self.config.single != "vocal"
             and not any(t.kind == TrackKind.BACKGROUND for t in rendered_tracks)
         )
+        review_background = (
+            self._review_pruned_background
+            and self.config.single == "all"
+            and self._semantic is not None
+            and music_first is None
+            and SPEECH_IN_BACKGROUND not in warnings
+            and not any(t.kind == TrackKind.MUSIC_VOCALS for t in rendered_tracks)
+        )
         exported = master_tracks(
             rendered_tracks, master, self.sample_rate, self.config.single
         )
         for track_index, (item, output_audio, subtype) in enumerate(exported, 1):
+            if (
+                review_background
+                and item.kind == TrackKind.BACKGROUND
+                and self._export_has_speech(
+                    output_audio,
+                    master.sample_rate,
+                    gain,
+                    float(np.mean(mixture, dtype=np.float64)),
+                )
+            ):
+                warnings.append(SPEECH_IN_BACKGROUND)
             relative = track_file(item.track_id, item.kind)
             sf.write(
                 stage.reserve(relative),
