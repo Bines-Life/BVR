@@ -9,12 +9,12 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-import stat
 import tarfile
 import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from .._paths import resolve_directory
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import ArchiveAsset, ModelAsset
 
@@ -42,24 +42,7 @@ def resolve_models_dir(models_dir: Path | str | None) -> Path:
             if models_dir is None
             else Path(models_dir).expanduser()
         )
-        # resolve 可能消掉无法实际遍历的 file/..。先让文件系统验证目录，
-        # 仅允许普通的未建子目录留给后续下载步骤。权重文件仍可分散挂载。
-        if ".." in root.parts:
-            for step in (root, *root.parents):
-                if step.name == ".." and not step.parent.is_dir():
-                    raise NotADirectoryError(step.parent)
-        missing = []
-        while True:
-            try:
-                if not stat.S_ISDIR(root.stat().st_mode):
-                    raise NotADirectoryError(root)
-                break
-            except FileNotFoundError:
-                if root.name in ("", "..") or root.is_symlink():
-                    raise
-                missing.append(root.name)
-                root = root.parent
-        return root.resolve(strict=True).joinpath(*reversed(missing))
+        return resolve_directory(root)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ModelError(f"无法解析模型目录：{exc}") from exc
 

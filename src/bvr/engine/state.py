@@ -12,7 +12,7 @@ from ..audio import AudioInput
 from ..config import EngineConfig
 from ..embedding import SpeakerEmbedder
 from ..enhance import GtcrnDenoiser
-from ..gallery import Gallery
+from ..gallery import Gallery, _GalleryFile
 from ..models import ModelPaths
 from ..semantic import SemanticAssessor
 from ..types import SemanticAssessment
@@ -33,7 +33,8 @@ class _EngineState:
     _embedder: SpeakerEmbedder
     _speaker_model_id: str
     _speaker_model_sha256: str
-    _gallery_path: Path
+    _gallery_file: _GalleryFile | None
+    _gallery_error: str
     _gallery: Gallery | None
     _gallery_lock: threading.RLock
 

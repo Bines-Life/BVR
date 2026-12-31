@@ -193,6 +193,18 @@ def test_decomposer_binds_gallery_and_model_alias_before_progress(
     assert unavailable._gallery_warning and unavailable._gallery is None
     open_gallery.assert_called_once()
 
+    def replace_file(_):
+        backup = gallery.with_suffix(".saved")
+        if not backup.exists():
+            gallery.rename(backup)
+            gallery.touch()
+
+    switched = Decomposer(
+        cfg, models_dir=stream_cache, gallery_path=gallery, progress=replace_file
+    )
+    assert switched._gallery is None and switched._gallery_warning
+    open_gallery.assert_called_once()
+
 
 @pytest.mark.parametrize(
     "problem", ["none", "absent", "partial", "labels", "weights", "runtime"]
