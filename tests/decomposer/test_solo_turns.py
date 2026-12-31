@@ -259,3 +259,61 @@ def test_reflection_evidence_is_required_for_every_turn(reflected, reason, monke
         wet = np.zeros_like(wet)
     original = wet.copy() if reason == "filtered" else None
     assert separate_solo_turns(engine, wet, original=original) is None
+
+
+@pytest.mark.parametrize(
+    "invalid", ["none", "nan", "empty", "no activity", "bad hop", "invalid rank"]
+)
+def test_invalid_mixture_reading_does_not_trigger_reflection_analysis(
+    reflected, monkeypatch, invalid
+):
+    engine, wet = reflected
+    original = engine._diarizer.local_activity
+
+    def read(signals, offset):
+        if len(signals[0]) < 3 * RATE:
+            return original(signals, offset)
+        if invalid == "none":
+            return None
+        labels = np.ones((1, 120, 2))
+        if invalid == "nan":
+            labels[0, 0, 0] = np.nan
+        if invalid == "empty":
+            labels = labels[:, :0]
+        if invalid == "no activity":
+            labels.fill(0)
+        if invalid == "invalid rank":
+            labels = labels[0]
+        return labels, np.arange(120), (np.nan if invalid == "bad hop" else 0.01)
+
+    engine._diarizer.local_activity = read
+    monkeypatch.setattr(
+        solo_turns,
+        "estimate_echo",
+        lambda *args: pytest.fail("invalid observations must not enable echo recovery"),
+    )
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, (), (None, None, None), np.array(0), np.ones((3, 10))]
+)
+def test_unavailable_separation_does_not_verify_single_speaker(reflected, invalid):
+    engine, wet = reflected
+    engine._blind_separator.separate = lambda z: invalid
+    assert separate_solo_turns(engine, wet) is None
+
+
+def test_short_quiet_concurrent_speaker_can_veto_a_whole_turn(reflected, monkeypatch):
+    engine, _ = reflected
+    strong, weak = np.random.default_rng(806).normal(0, 0.05, (2, 4 * RATE))
+    weak[3000:] = 0
+    weak *= 0.19
+    assert np.linalg.norm(weak) < 0.08 * np.linalg.norm(strong)
+    views = [
+        np.roll(np.stack([strong, weak, np.zeros_like(weak)]), k, axis=0)
+        for k in range(3)
+    ]
+    monkeypatch.setattr(solo_turns, "separation_views", lambda *args: views)
+    # 整段平均与 320 ms 重叠门槛都会漏掉这个插话。三个视图的同帧证据一致。
+    assert not solo_turns._no_concurrent_image(engine, strong + weak)

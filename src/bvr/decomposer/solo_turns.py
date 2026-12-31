@@ -17,7 +17,7 @@ from .context import _DecomposerContext
 from .echo_filter import estimate_echo
 from .identity_review import model_vectors, profile
 from .shift_consensus import separation_views
-from .stereo_validation import _simultaneous
+from .stereo_validation import _simultaneous, simultaneous_frames
 from .types import _SpeechCandidate
 
 ORIGIN = "diarization:solo_turns"
@@ -128,11 +128,11 @@ def _isolated(
     original: np.ndarray | None,
     *,
     single: bool,
-) -> bool:
-    """在聚类前检查原始多人活动，避免相似人的重叠在合并后消失。"""
+) -> bool | None:
+    """返回是否独立发言。缺失、空白或无效的观测返回 None，不能据此重试。"""
     diarizer = engine._diarizer
     if diarizer is None:
-        return False
+        return None
     rate = engine.sample_rate
     supported = False
     for start in range(0, len(x), 6 * rate):
@@ -140,32 +140,38 @@ def _isolated(
         if original is not None:
             signals.append(original[start : start + 8 * rate])
         seen = True
+        overlap = False
         raw_overlap = []
         for offset in (0, rate):
             reading = diarizer.local_activity(signals, offset)
             if reading is None:
-                return False
+                return None
             labels, _, hop = reading
             if (
-                not labels.size
+                not isinstance(labels, np.ndarray)
+                or labels.ndim != 3
+                or not labels.size
                 or len(labels) != len(signals)
                 or not np.isfinite(labels).all()
+                or not 0 < hop <= 0.1
             ):
-                return False
+                return None
             seen &= bool(labels[0].any())
             if (labels[0].sum(1) >= 2).sum() * hop >= 0.10:
-                return False
+                overlap = True
             if single and np.count_nonzero(labels[0].sum(0) * hop >= 0.10) != 1:
                 return False
             if len(labels) == 2:
                 raw_overlap.append((labels[1].sum(1) >= 2).sum() * hop)
+        if overlap:
+            return False if seen else None
         # 噪声会触发单次误报。不同窗口位置都在原音检出重叠时，不让增强抹掉弱声。
         if raw_overlap and min(raw_overlap) >= 0.10:
             return False
         supported |= seen
         if start + len(signals[0]) == len(x):
             break
-    return supported
+    return True if supported else None
 
 
 class _ReflectedTurn(NamedTuple):
@@ -266,6 +272,10 @@ def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
     views = separation_views(engine, dry)
     if len(views) < 3:
         return False
+    size = round(0.04 * engine.sample_rate)
+    stop = len(dry) // size * size
+    peak = float(_frame_power(dry[:stop], size).max()) * size
+    common = np.ones(stop // size, dtype=bool)
     for view in views:
         # 分离器需能解释本段的主要能量，不能将空估计当作单人证据。
         if (
@@ -278,7 +288,13 @@ def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
             _simultaneous(a, b, engine.sample_rate) for a, b in combinations(audible, 2)
         ):
             return False
-    return True
+        # 短插话在整段中占比极低。检查每一对输出，在三个不同起点下
+        # 都能定位到同一时段的并发声源，累计 120 ms 就不能按单人通过。
+        concurrent = np.zeros_like(common)
+        for a, b in combinations(view, 2):
+            concurrent |= simultaneous_frames(a, b, engine.sample_rate, peak=peak)
+        common &= concurrent
+    return bool(common.sum() * size < 0.12 * engine.sample_rate)
 
 
 def _padded(
@@ -354,8 +370,9 @@ def separate_solo_turns(
         return None
     try:
         blocks = None
-        if not _isolated(engine, x, original, single=single):
-            if single or original is not None or cfg.gallery_guided:
+        isolated = _isolated(engine, x, original, single=single)
+        if not isolated:
+            if isolated is None or single or original is not None or cfg.gallery_guided:
                 return None
             blocks = _reflection_blocks(engine, x, turns)
             if blocks is None:
