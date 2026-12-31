@@ -7,6 +7,7 @@ from dataclasses import replace
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
+from .._pitch import pitch_periods
 from ..audio import normalize_level
 from ..errors import BvrError
 from .context import _DecomposerContext
@@ -19,12 +20,8 @@ def _window_power(x: np.ndarray, width: int) -> np.ndarray:
     return (total[width:] - total[:-width]) / width
 
 
-def _periodic_speech_band(
-    audio: np.ndarray, rate: int, floor: float, bounds: tuple[int, int]
-) -> bool:
+def _periodic_speech_band(y: np.ndarray, rate: int, floor: float) -> bool:
     """复核低频漂移之下的周期成分，保护被主声掩盖的短元音。"""
-    band = butter(4, bounds, fs=rate, btype="bandpass", output="sos")
-    y = sosfiltfilt(band, audio)
     width = round(0.08 * rate)
     # 按 70 至 400 Hz 的基音周期检查重叠段自相关。
     lags = np.arange(round(rate / 400), round(rate / 70) + 1)
@@ -37,6 +34,35 @@ def _periodic_speech_band(
         norm = power[-1] - power[lags] + power[-1 - lags]
         corr = np.correlate(frame, frame, "full")[width - 1 + lags]
         if np.any(2 * corr > (2 / 3) * norm):
+            return True
+    return False
+
+
+def _has_voiced_sound(audio: np.ndarray, rate: int, floor: float) -> bool:
+    def filtered(low: int, high: int) -> np.ndarray:
+        band = butter(4, (low, high), fs=rate, btype="bandpass", output="sos")
+        return sosfiltfilt(band, audio)
+
+    # 电话语音带向下检查 20 dB。在 1–3 kHz 额外保留更轻的谐波，
+    # 防止低音掩盖高处的共振峰。
+    if _periodic_speech_band(filtered(300, 3400), rate, 0.01 * floor):
+        return True
+    harmonics = filtered(1000, 3000)
+    quiet = 0.0001 * floor
+    if _periodic_speech_band(harmonics, rate, quiet):
+        return True
+    # 快速变调会削弱长窗相关。40 ms 短窗内，基音和高次谐波同时
+    # 支持同一周期即可保护弱音节，单频嗡声不能单独作为这项证据。
+    fundamental = filtered(75, 400)
+    width = round(0.04 * rate)
+    last = len(audio) - width
+    for start in (*range(0, last, round(0.01 * rate)), last):
+        part = slice(start, start + width)
+        high = pitch_periods(harmonics[part], rate, width * quiet)
+        if high is None:
+            continue
+        low = pitch_periods(fundamental[part], rate, width * quiet)
+        if low is not None and np.minimum(low, high).max() >= 0.5:
             return True
     return False
 
@@ -65,11 +91,7 @@ def _only_rumble(
     step = round(0.02 * rate)
     if audible[0] or audible[-1] or np.any(audible[step:] & audible[:-step]):
         return False
-    # 电话语音带向下检查 20 dB。在 1–3 kHz 额外保留更轻的谐波，
-    # 防止低音掩盖高处的共振峰。
-    if _periodic_speech_band(peel, rate, 0.01 * floor, (300, 3400)):
-        return False
-    if _periodic_speech_band(peel, rate, 0.0001 * floor, (1000, 3000)):
+    if _has_voiced_sound(peel, rate, floor):
         return False
     # 高通后仍可听的局部须无明确语音，即使恰好与主轨同时发言。
     window = rate // 2

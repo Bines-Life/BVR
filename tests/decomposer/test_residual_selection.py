@@ -258,3 +258,16 @@ def test_coincident_speech_in_a_local_window_blocks_replacement(crowded):
         speech_events=(1,), speech_probability=0.9 if len(x) == RATE // 2 else 0.01
     )
     assert recover_displaced_speaker(engine, s, [first, peel]) is None
+
+
+@pytest.mark.parametrize("offset", [0, 1, 79, 160, 319])
+def test_rapid_pitch_change_under_rumble_keeps_quiet_interjection(crowded, offset):
+    engine, state, first, _, peel = crowded
+    # 基音与第八次谐波同步上升，单独看长窗时相位变化掩盖相关。
+    hz = np.linspace(150, 230, RATE // 5)
+    start = 2 * RATE + offset
+    phase = 2 * np.pi * np.cumsum(hz) / RATE
+    voice = 0.0002 * (np.sin(phase) + np.sin(8 * phase)) * np.hanning(len(hz))
+    peel.audio[start : start + len(hz)] += voice
+    state.mixture_scaled[start : start + len(hz)] += voice
+    assert recover_displaced_speaker(engine, state, [peel, first]) is None

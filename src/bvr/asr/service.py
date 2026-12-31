@@ -16,6 +16,7 @@ import numpy as np
 import sherpa_onnx
 
 from .._audio_clock import finite_real, integer, offset_millis
+from .._pitch import pitch_periods
 from ..audio import AudioInput, load_audio
 from ..config import EngineConfig
 from ..errors import ModelError
@@ -83,17 +84,11 @@ def _has_varying_pitch(local: np.ndarray, peak: float) -> bool:
     previous = None
     common = None
     for start in range(0, len(local) - size + 1, size // 2):
-        frame = local[start : start + size].astype(np.float64)
-        frame -= frame.mean()
         # 整帧的能量不及一个峰值样本时，不用它判断周期，避免放大脉冲间微噪声。
-        if frame @ frame <= peak * peak:
+        periods = pitch_periods(local[start : start + size], RATE, peak * peak)
+        if periods is None:
             previous = None
             continue
-        corr = np.correlate(frame, frame, mode="full")[size - 1 : size + RATE // 75]
-        # 自相关须先越过零再回升至零延迟能量的一半，排除缓慢漂移。
-        corr = corr / corr[0]
-        corr[np.minimum.accumulate(corr) > 0] = 0
-        periods = corr[RATE // 500 :]
         if previous is not None:
             pair = np.minimum(previous, periods)
             if pair.max() >= 0.5:
