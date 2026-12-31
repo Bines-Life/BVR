@@ -15,6 +15,7 @@ from enum import Enum
 import numpy as np
 
 from ..soundscape import SoundscapeAnalyzer, SoundscapeFrame
+from ._numbers import finite_real, integer, seconds
 
 
 class SemanticCutKind(str, Enum):
@@ -47,6 +48,12 @@ class SemanticCutPolicy:
 
     def __post_init__(self) -> None:
         """校验窗口和概率阈值，配置错误时立刻抛 ``ValueError``喵。"""
+        # 固定为 Python 标量，避免 NumPy 窄整数与采样率相乘时回绕。
+        for name in ("window_seconds", "hop_seconds", "min_active_seconds"):
+            object.__setattr__(self, name, seconds(getattr(self, name), name))
+        object.__setattr__(
+            self, "min_safe_windows", integer(self.min_safe_windows, "min_safe_windows")
+        )
         if self.window_seconds <= 0:
             raise ValueError("window_seconds 必须为正数")
         if not 0 < self.hop_seconds <= self.window_seconds:
@@ -57,7 +64,8 @@ class SemanticCutPolicy:
             "music_threshold",
             "background_music_threshold",
         ):
-            value = float(getattr(self, name))
+            value = finite_real(getattr(self, name), name)
+            object.__setattr__(self, name, value)
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} 必须在 0 到 1 之间")
         if self.background_music_threshold >= self.music_threshold:
@@ -142,9 +150,7 @@ class SemanticActivityGate:
                 hop_seconds=self._policy.window_seconds,
                 confidence_threshold=0.0,
             )
-        self._window_samples = max(
-            1, round(self._policy.window_seconds * sample_rate)
-        )
+        self._window_samples = max(1, round(self._policy.window_seconds * sample_rate))
         self._hop_samples = max(1, round(self._policy.hop_seconds * sample_rate))
         self._chunks: deque[np.ndarray] = deque()
         self._buffered_samples = 0
@@ -230,9 +236,7 @@ class SemanticActivityGate:
         observed = frames[0]
         # 模型没有返回任何标签时按无法确认处理，别把空结果误判成纯背景。
         kind = (
-            classify_semantic_frame(observed, self._policy)
-            if observed.events
-            else None
+            classify_semantic_frame(observed, self._policy) if observed.events else None
         )
         self._last_kind = kind
         if kind is None:

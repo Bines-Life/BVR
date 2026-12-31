@@ -121,6 +121,34 @@ def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
 
 
 @pytest.mark.integration
+def test_network_pcm_and_numpy_timing_match_native_stream(pinned_asr):
+    root, wav = pinned_asr
+    engine = Transcriber(models_dir=root, auto_download=False, num_threads=np.int16(1))
+    pcm, rate = sf.read(wav, dtype="int16")
+    assert rate == 16000
+    network = np.frombuffer(pcm.astype(">i2").tobytes(), dtype=">i2")
+    assert not network.flags.writeable
+    offset = 2**32 - 1
+
+    def run(x, start, step, limit):
+        stream = engine.open_stream(offset_ms=start, max_speech_seconds=limit)
+        rows = []
+        for i in range(0, len(x), step):
+            rows.extend(stream.accept(x[i : i + step]))
+        rows.extend(stream.flush())
+        assert rows and stream.flush() == ()
+        assert all(
+            offset <= r.start_ms < r.end_ms <= offset + round(len(x) / 16) for r in rows
+        )
+        return rows, stream.activity.speech_ms
+
+    for limit in (0.8, 8, 60):
+        baseline = run(pcm, offset, 512, limit)
+        assert run(network, np.uint32(offset), 1117, limit) == baseline
+    assert "早上9点至下午5点" in "".join(r.text for r in baseline[0])
+
+
+@pytest.mark.integration
 def test_explicit_clips_ignore_adjacent_speech_and_gap_audio(pinned_asr, tmp_path):
     """前两个静音片段不能因合窗间隙中有语音而产生字幕。"""
     root, wav = pinned_asr
