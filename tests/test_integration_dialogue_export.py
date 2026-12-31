@@ -27,12 +27,17 @@ def engine():
     [
         ("BVR-009", [7.0]),  # 较大底噪下的中文独白
         ("BVR-015", [12.0, 5.0]),  # 两人音量不均
+        ("BVR-020", [5.0, 6.0]),  # 弱声与混响共存，保留主轨
         ("BVR-038", [8.0, 16.0, 12.0]),  # 三人交错发言
     ],
 )
 def test_default_export_preserves_each_voice_and_background(
     engine, case, floors, tmp_path
 ):
+    if case == "BVR-020" and (
+        engine._wideband is None or not engine._wideband.available
+    ):
+        pytest.skip("set BVR_MODELS_DIR to include ConvTasNet Libri3Mix")
     folder = Path(os.environ["BVR_DIALOGUE_46"]) / "cases" / case
     project = engine.decompose(folder / "mix.wav", tmp_path)
     tracks = [t for t in project.tracks if t.kind == TrackKind.SPEECH]
@@ -58,6 +63,18 @@ def test_default_export_preserves_each_voice_and_background(
         assert "gtcrn" in tracks[0].models
         assert "voxlock" not in project.models
         assert si_sdr(background, sf.read(folder / "background.wav")[0]) > 1
+    elif case == "BVR-020":
+        verified = [
+            t
+            for t in tracks
+            if any("convtasnet:verified_overlap" in note for note in t.notes)
+        ]
+        assert len(verified) == 1
+        assert {
+            "sepformer-libri3mix",
+            "convtasnet-libri3mix-16k",
+            "pyannote-segmentation-3.0",
+        } <= set(verified[0].models)
     else:
         assert any(
             "sepformer:overlap_complement" in note for t in tracks for note in t.notes

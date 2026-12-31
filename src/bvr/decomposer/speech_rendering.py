@@ -23,6 +23,7 @@ from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
+from .overlap_complement import WEAK_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
@@ -277,6 +278,11 @@ class SpeechRenderingMixin(_DecomposerContext):
                     models.append("convtasnet-libri3mix-16k")
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
+            if WEAK_ORIGIN in candidate.origins:
+                notes.append(
+                    "overlap supported by shifted speech estimates, independent wideband speech and diarization"
+                )
+                models.extend(("pyannote-segmentation-3.0", "convtasnet-libri3mix-16k"))
             if (
                 WIDEBAND_ORIGIN in candidate.origins
                 or REMIX_ORIGIN in candidate.origins
