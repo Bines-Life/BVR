@@ -52,6 +52,9 @@ def test_speaker_evaluation_reports_coverage_when_rejections_allowed(
         "d.wav": np.array([0.0, 1.0], dtype=np.float32),
     }
 
+    for filename in vectors:
+        (tmp_path / filename).touch()
+
     # 用假引擎替换真模型：b.wav 返回低质量拒识，其余文件直接返回预置向量。
     class FakeEngine:
         """伪造的 `VoiceprintEngine`，按文件名决定返回拒识还是正常 embedding。"""

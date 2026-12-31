@@ -32,11 +32,13 @@ from ..evaluation import (
     transcript_metrics,
     transcript_tracks,
 )
+from ..evaluation.speaker import _prior
 from ..evaluation.stems import evaluate_project_stems
 from ..evaluation.wsj0mix import export_wsj0mix
 from ..timeline import TrackKind
 from ..types import AnalysisStatus
 from ._output import NewOutput, output_paths, publish_text
+from ._trials import trial_files, trial_manifest
 from .common import _emit, _write_json
 
 
@@ -152,11 +154,13 @@ def _cmd_evaluate_speaker(
 ) -> int:
     """执行 `evaluate speaker`：在 trial 列表上算 EER/minDCF，可选施加 RIR 与覆盖率统计喵。"""
     output_file = NewOutput(args.out) if args.out is not None else None
+    p_target = _prior(args.p_target)
     trials = load_trial_list(
-        args.trials,
+        trial_manifest(args.trials).requested,
         dataset_root=args.root,
         limit=args.limit,
     )
+    files = trial_files(trials)
     if engine_cls is None:
         from .. import cli as cli_package
 
@@ -187,13 +191,7 @@ def _cmd_evaluate_speaker(
     response_index: dict[Path, int] = {}
     if room_responses:
         # 把所有 trial 涉及的唯一文件排序后轮流分配 RIR，保证可复现。
-        unique_files = sorted(
-            {
-                path.expanduser().resolve()
-                for trial in trials
-                for path in (trial.left, trial.right)
-            }
-        )
+        unique_files = sorted(set(files.values()))
         response_index = {
             path: index % len(room_responses) for index, path in enumerate(unique_files)
         }
@@ -201,9 +199,8 @@ def _cmd_evaluate_speaker(
     unavailable: dict[Path, str] = {}
     allow_rejections = bool(getattr(args, "allow_rejections", False))
 
-    def cached_embedding(path: Path) -> np.ndarray | None:
+    def cached_embedding(resolved: Path) -> np.ndarray | None:
         """按文件缓存 embedding；启用 RIR 时先过完整 BVR 增强链路再取嵌入喵。"""
-        resolved = path.expanduser().resolve()
         if resolved not in embedding_cache:
             source: Any = resolved
             if room_responses:
@@ -239,20 +236,14 @@ def _cmd_evaluate_speaker(
     usable_trials = trials
     coverage: dict[str, Any] | None = None
     if allow_rejections:
-        unique_files = sorted(
-            path.expanduser().resolve()
-            for trial in trials
-            for path in (trial.left, trial.right)
-        )
-        # 同一路径会在多条 trial 里重复出现，缓存保证每个文件只分析一次。
-        for path in dict.fromkeys(unique_files):
+        for path in sorted(set(files.values())):
             cached_embedding(path)
         # 只要左右任一侧被门控拒绝，这条 trial 就不参与打分。
         usable_trials = [
             trial
             for trial in trials
-            if embedding_cache[trial.left.expanduser().resolve()] is not None
-            and embedding_cache[trial.right.expanduser().resolve()] is not None
+            if embedding_cache[files[trial.left]] is not None
+            and embedding_cache[files[trial.right]] is not None
         ]
         # 覆盖率报告：记录文件/trial 口径的通过数与每条被拒原因。
         coverage = {
@@ -277,11 +268,11 @@ def _cmd_evaluate_speaker(
         # 相似度用单位化向量的点积；缓存里存的就是归一化后的 embedding。
         lambda left, right: float(
             np.dot(
-                cast(np.ndarray, cached_embedding(left)),
-                cast(np.ndarray, cached_embedding(right)),
+                cast(np.ndarray, cached_embedding(files[left])),
+                cast(np.ndarray, cached_embedding(files[right])),
             )
         ),
-        p_target=args.p_target,
+        p_target=p_target,
     )
     payload = report.to_dict()
     if coverage is not None:

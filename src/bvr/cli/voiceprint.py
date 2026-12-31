@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import csv
 from pathlib import Path
 
 import numpy as np
 
-from ..calibration import compute_calibration
+from ..calibration import _target_far, compute_calibration
 from ..errors import EnrollmentError
 from ..types import AnalysisStatus, RecognitionStatus, VerificationStatus
+from ._trials import calibration_trials, trial_files
 from .common import _emit, _engine
 
 
@@ -85,16 +85,14 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     """执行 `bvr calibrate`：读 CSV 配对、算嵌入相似度，再用 `compute_calibration` 出报告喵。"""
-    source = Path(args.pairs).expanduser().resolve()
+    target_far = _target_far(args.target_far)
+    trials = calibration_trials(args.pairs)
+    files = trial_files(trials)
     engine = _engine(args)
     # 同一文件可能出现在多条配对里，用缓存避免重复分析。
     cache: dict[Path, np.ndarray] = {}
 
-    def embedding(path_text: str) -> np.ndarray:
-        """取 CSV 中某个路径的 embedding，相对路径按 CSV 所在目录解析喵。"""
-        path = Path(path_text)
-        if not path.is_absolute():
-            path = (source.parent / path).resolve()
+    def embedding(path: Path) -> np.ndarray:
         if path not in cache:
             internal = engine._analyze_internal(path)
             if (
@@ -107,29 +105,14 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             cache[path] = internal.embedding
         return cache[path]
 
-    scores: list[float] = []
-    labels: list[bool] = []
-    with source.open("r", encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        if not reader.fieldnames or not {"file_a", "file_b", "same"}.issubset(
-            reader.fieldnames
-        ):
-            raise ValueError("校准 CSV 必须包含 file_a,file_b,same 列")
-        for row in reader:
-            # `same` 列接受 1/true/yes/same 与 0/false/no/different，其他值直接报错。
-            value = str(row["same"]).strip().casefold()
-            if value not in {"1", "true", "yes", "same"}:
-                if value not in {"0", "false", "no", "different"}:
-                    raise ValueError(f"无法解释 same 值：{row['same']!r}")
-                same = False
-            else:
-                same = True
-            scores.append(
-                # 相似度就是两个 L2 归一化嵌入的点积。
-                float(np.dot(embedding(row["file_a"]), embedding(row["file_b"])))
-            )
-            labels.append(same)
-    report = compute_calibration(scores, labels, target_far=args.target_far)
+    # 两个 L2 归一化嵌入的点积即为相似度。
+    scores = [
+        float(np.dot(embedding(files[pair.left]), embedding(files[pair.right])))
+        for pair in trials
+    ]
+    report = compute_calibration(
+        scores, (pair.same for pair in trials), target_far=target_far
+    )
     if args.json:
         _emit(report, json_mode=True)
     else:

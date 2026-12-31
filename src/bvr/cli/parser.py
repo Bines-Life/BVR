@@ -9,6 +9,7 @@ from ..asr.service import LANGUAGES
 from ..config import SPEAKER_MODELS
 from ..decomposer.config import SINGLE_MODES
 from ..speaker_clustering import SPEAKER_COUNT_MODES
+from ._trials import trial_probability
 from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
 from .diarize import _cmd_diarize
@@ -358,7 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("trials", help="trial 列表：file1 file2 label")
     speaker_eval.add_argument("--root", help="相对音频路径的数据集根目录")
     speaker_eval.add_argument("--limit", type=int, default=None)
-    speaker_eval.add_argument("--p-target", type=float, default=0.01)
+    speaker_eval.add_argument("--p-target", type=trial_probability, default=0.01)
     speaker_eval.add_argument(
         "--embedding-model",
         choices=SPEAKER_MODELS,
@@ -467,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
         "calibrate", help="用带标签的同人/不同人配对校准阈值"
     )
     calibrate.add_argument("pairs", help="CSV: file_a,file_b,same")
-    calibrate.add_argument("--target-far", type=float, default=0.01)
+    calibrate.add_argument("--target-far", type=trial_probability, default=0.01)
     calibrate.add_argument("--json", action="store_true")
     _add_runtime_options(calibrate)
     calibrate.set_defaults(func=_cmd_calibrate)
