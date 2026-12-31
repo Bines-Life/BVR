@@ -144,6 +144,42 @@ def test_ordinary_high_precision_stereo_decodes_once(tmp_path, monkeypatch, subt
     assert calls == [(16384, np.float64), (len(raw) - 16384, np.float32)]
 
 
+@pytest.mark.parametrize(
+    "codec,format,dtype,amplitude,step",
+    [
+        ("pcm_s16le", "s16", np.int16, 2**13, 1),
+        ("pcm_s32le", "s32", np.int32, 2**29, 1),
+        ("pcm_f64le", "dbl", np.float64, 0.25, 2**-52),
+    ],
+)
+def test_container_polarity_precedes_float32_conversion(
+    tmp_path, codec, format, dtype, amplitude, step
+):
+    import av
+
+    path = tmp_path / "stereo.mov"
+    left = np.full(12000, amplitude, dtype=dtype)
+    stereo = np.column_stack([left, -left])
+    for exact in (True, False):
+        if not exact:
+            stereo[-1, 1] += step
+        with av.open(str(path), "w", format="mov") as writer:
+            stream = writer.add_stream(codec, rate=16000)
+            stream.layout = "stereo"
+            frame = av.AudioFrame.from_ndarray(
+                stereo.reshape(1, -1), format=format, layout="stereo"
+            )
+            frame.sample_rate = 16000
+            for packet in stream.encode(frame):
+                writer.mux(packet)
+            for packet in stream.encode():
+                writer.mux(packet)
+        for source in (path, path.read_bytes()):
+            master, analysis = audio.load_audio_pair(source)
+            assert master.inverted_stereo is exact
+            assert analysis.samples[0] == (0.25 if exact else 0.0)
+
+
 @pytest.mark.parametrize("format", ["WAVEX", "RF64"])
 def test_sparse_polarity_considers_audio_before_the_clip(tmp_path, format):
     raw = np.tile(np.array([0.25, -0.25], dtype=np.float32), (160000, 1))

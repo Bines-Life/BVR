@@ -17,7 +17,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from .errors import AudioLoadError
-from .media_decode import decode_media
+from .media_decode import decode_media_channels
 
 # 支持的各种输入形态：路径、字节、已解码对象，或裸的 (数组, 采样率)。
 AudioInput = Union[str, Path, bytes, "AudioData", tuple[np.ndarray, int]]
@@ -225,7 +225,7 @@ def _from_bytes(payload: bytes) -> tuple[np.ndarray, int, bool | None]:
         return _read_soundfile(BytesIO(payload))
     except (sf.LibsndfileError, OSError, ValueError):
         try:
-            return (*decode_media(payload), None)
+            return decode_media_channels(payload)
         except AudioLoadError as decode_error:
             raise AudioLoadError(f"无法解码音频字节：{decode_error}") from decode_error
 
@@ -238,7 +238,7 @@ def _read_file(path: Path) -> tuple[np.ndarray, int, bool | None]:
         return _read_soundfile(path)
     except (sf.LibsndfileError, OSError, ValueError):
         try:
-            return (*decode_media(path), None)
+            return decode_media_channels(path)
         except AudioLoadError as decode_error:
             raise AudioLoadError(
                 f"无法解码音频文件 {path.name}：{decode_error}"
