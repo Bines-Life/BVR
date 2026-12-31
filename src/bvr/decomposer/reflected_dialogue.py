@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from math import isfinite
 
 import numpy as np
 
@@ -19,7 +18,7 @@ from .overlap_complement import _moving_copy
 from .pair_identity import verified_owner
 from .role_context import contextual_speech
 from .shift_consensus import separation_views, stable_groups, tile_evidence
-from .solo_turns import can_group_turns
+from .single_music_track import single_music_track
 from .spoken_music import _scores
 from .sung_evidence import correlation
 from .types import _MusicFirstState, _SpeechCandidate
@@ -27,29 +26,18 @@ from .types import _MusicFirstState, _SpeechCandidate
 ORIGIN = "sepformer:reflected_dialogue"
 
 
-def _isolated_label(state: _MusicFirstState, n: int, rate: int) -> bool:
-    """原混音各帧都缺少音乐证据，仅一帧歌声过线，且该帧语音分更高。"""
-    count = last = 0
+def _isolated_label(state: _MusicFirstState) -> bool:
+    """各帧都缺少音乐证据，仅一帧歌声过线，且该帧语音分更高。"""
+    count = 0
     for frame in state.mixture_frames:
         scores = dict(frame.scores)
-        singing = scores.get("singing", 1)
-        if (
-            not isfinite(frame.start)
-            or not isfinite(frame.end)
-            or not 0 <= frame.speech_probability <= 1
-            or len(scores) != len(frame.scores)
-            or round(frame.start * rate) != last
-            or not last < round(frame.end * rate) <= n
-            or not 0 <= scores.get("music", 1) < 0.25
-            or not 0 <= singing <= 1
-        ):
+        if scores["music"] >= 0.25:
             return False
-        if singing >= 0.5:
-            if not singing < frame.speech_probability <= 1:
+        if scores["singing"] >= 0.5:
+            if scores["singing"] >= frame.speech_probability:
                 return False
             count += 1
-        last = round(frame.end * rate)
-    return last == n and count == 1 and len(state.mixture_frames) >= 3
+    return count == 1
 
 
 def _spoken_bed(engine: _DecomposerContext, mix: np.ndarray, bed: np.ndarray) -> bool:
@@ -247,45 +235,14 @@ def reflected_dialogue(
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """仅复核单轨人声被孤立歌声标签误分的情形，证据不足保留原有全部轨道。"""
 
-    state = engine._music_first_state
-    cfg, rate = engine.config, engine.sample_rate
-    if (
-        state is None
-        or state.route != "turn_grouping"
-        or len(tracks) != 1
-        or cfg.single != "all"
-        or cfg.cinematic_vocals
-        or cfg.gallery_guided
-        or not cfg.enable_music_separation
-        or not cfg.enable_blind_speaker_separation
-        or cfg.max_speakers < 2
-        or not 3 * rate <= len(mix) <= 8 * rate
-        or not state.music_intervals
-        or state.vocal_music_intervals
-        or state.singing_rendered is not None
-        or state.transferred_singing_intervals
-        or state.verified_overlap_intervals
-        or state.spatial_overlap_intervals
-        or state.accompaniment_reference_residual is not None
-        or any(v for k, v in vars(state).items() if k.startswith("soundtrack_"))
-        or state.unclassified_intervals
-        or state.unresolved_overlap
-        or state.conservative_embedding_fallbacks
-        or tracks[0].identity_ambiguous
-        or tracks[0].speaker_id
-        or not _isolated_label(state, len(mix), rate)
-        or engine._blind_separator is None
-        or engine._semantic is None
-        or not can_group_turns(engine)
-        or not engine._has_identity_models()
-    ):
+    source = single_music_track(engine, mix, tracks)
+    if source is None:
         return None
-    spans = merge_intervals((s, e) for s, e, _ in tracks[0].clips)
-    if len(spans) != 1 or spans != merge_intervals(state.speech_intervals):
+    state, span = source
+    if not _isolated_label(state):
         return None
+    rate = engine.sample_rate
     old, bed = tracks[0].audio, state.accompaniment_scaled
-    if old.shape != mix.shape or bed.shape != mix.shape or not np.isfinite(old).all():
-        return None
     try:
         if not _spoken_bed(engine, mix, bed):
             return None
@@ -331,11 +288,7 @@ def reflected_dialogue(
         if not _checked_speech(engine, mix, pair, witness, vad):
             return None
         covered = merge_intervals((s, e) for t in tracks_out for s, e, _ in t.clips)
-        if (
-            len(covered) != 1
-            or covered[0][0] > spans[0][0]
-            or covered[0][1] < spans[0][1]
-        ):
+        if len(covered) != 1 or covered[0][0] > span[0] or covered[0][1] < span[1]:
             return None
         residual = mix - tracks_out[0].audio - tracks_out[1].audio
         if _retained(engine, old, tracks_out, residual):
