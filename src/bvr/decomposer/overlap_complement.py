@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy.signal import correlate
 
 from ..audio import normalize_level
 from ..models.sync import wideband_checkpoint
@@ -96,6 +97,29 @@ def _corroborated_image(
     return images[0] if len(images) == 1 else None
 
 
+def _moving_copy(primary: np.ndarray, weak: np.ndarray, rate: int) -> bool:
+    """逐窗在整条主轨上找相关峰，排除延时变化使整段相关性变低的回声。"""
+    # 最多 8 秒。用累积能量归一化每个候选位置，避免大声片段主导所有匹配。
+    width = round(0.16 * rate)
+    x = primary.astype(float)
+    energy = np.r_[0.0, np.cumsum(x * x)]
+    total = float(weak @ weak)
+    explained = 0.0
+    for start in range(0, len(weak), width):
+        part = weak[start : start + width].astype(float)
+        power = float(part @ part)
+        if len(part) < width // 2 or power < 0.001 * total:
+            continue
+        dots = correlate(x, part, mode="valid", method="fft")
+        reference = energy[len(part) :] - energy[: -len(part)]
+        projection = float(np.max(dots**2 / np.maximum(1e-12, reference)))
+        if projection > 0.65**2 * power:
+            explained += projection
+            if explained >= 0.25 * total:
+                return True
+    return False
+
+
 def _aligned_overlap(
     engine: _DecomposerContext, mix: np.ndarray, first: np.ndarray, second: np.ndarray
 ) -> bool:
@@ -106,12 +130,18 @@ def _aligned_overlap(
     rate = engine.sample_rate
     pair = np.stack([first, second])
     clips = [normalize_level(x) for x in (mix, first + second)]
+    common = np.ones(len(mix), dtype=bool)
     for offset in (0, round(0.8 * rate)):
         activity = diarizer.local_activity(clips, offset)
         if activity is None:
             return False
         labels, centers, hop = activity
-        if labels.shape[:2] != (2, len(centers)) or not len(centers):
+        if (
+            labels.ndim != 3
+            or labels.shape[:2] != (2, len(centers))
+            or not len(centers)
+            or not 0 < hop <= 0.1
+        ):
             return False
         # 限定在两条导出语音都有能量的时刻，排除标签拖尾或不相关的片段。
         pos = np.clip(
@@ -122,7 +152,14 @@ def _aligned_overlap(
         evidence = both & (labels.sum(axis=-1) >= 2).all(axis=0)
         if evidence.sum() * hop < 0.32 or evidence.sum() < 0.5 * both.sum():
             return False
-    return True
+        # 偏移会改变帧中心，先按每帧实际覆盖的采样区间对齐，再取交集。
+        mask = np.zeros(len(mix), dtype=bool)
+        step = round(hop * rate)
+        for center in centers[evidence]:
+            start = int(center) - step // 2
+            mask[max(0, start) : min(len(mix), start + step)] = True
+        common &= mask
+    return bool(common.sum() >= 0.32 * rate)
 
 
 def _recover_weak_voice(
@@ -141,6 +178,8 @@ def _recover_weak_voice(
         or not witness.available
         or diarizer is None
         or not 2 * rate <= len(mix) <= 8 * rate
+        or not 0.80 <= guide.confidence <= 1.0
+        or guide.duration < 1.2
         or engine.config.num_speakers != -1
         or engine.config.gallery_guided
         or bool(getattr(engine, "_gallery_warning", ""))
@@ -172,13 +211,23 @@ def _recover_weak_voice(
     ):
         return None
     candidate = engine._analyze_candidate(estimate, ORIGIN)
-    if candidate is None or candidate.duration < 1.2 or candidate.confidence < 0.80:
+    if (
+        candidate is None
+        or candidate.duration < 1.2
+        or not 0.80 <= candidate.confidence <= 1.0
+    ):
         return None
     candidate = _restore_turn_edges(candidate, estimate, rate, engine.config.fade_ms)
     y = candidate.audio
     remaining = residual - y
+    if any(
+        not np.isfinite(v).all() or np.linalg.norm(v) < 1e-5
+        for v in (candidate.embedding, guide.embedding)
+    ):
+        return None
     if (
-        candidate.embedding @ guide.embedding >= engine._engine_config.match_threshold
+        correlation(candidate.embedding, guide.embedding)
+        >= engine._engine_config.match_threshold
         or not _simultaneous(y, primary, rate)
         or abs(correlation(y, primary)) > 0.15
         or engine._lagged_waveform_correlation(
@@ -187,6 +236,7 @@ def _recover_weak_voice(
         >= 0.18
         or np.linalg.norm(remaining) > 0.90 * np.linalg.norm(residual)
         or abs(correlation(remaining, y)) > 0.15
+        or _moving_copy(primary, y, rate)
         or not _aligned_overlap(engine, mix, primary, y)
     ):
         return None

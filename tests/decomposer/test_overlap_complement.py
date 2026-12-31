@@ -226,3 +226,61 @@ def test_ambiguous_weak_voice_is_not_exported(engine, weak_scene, reason, monkey
         views[-1][1] = -weak
     mix = a + noise + (1.5 if reason == "cancellation" else 1.0) * weak
     assert recover_complement(engine, mix, [primary], views) is None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "disjoint",
+        "moving delay",
+        "low confidence",
+        "empty",
+        "nonfinite",
+        "small same voice",
+    ],
+)
+def test_weak_voice_needs_concurrent_evidence_and_distinct_identity(
+    engine, weak_scene, reason
+):
+    a, noise, weak, _, activity = weak_scene
+    primary = _candidate(a, 0)
+    if reason == "disjoint":
+
+        def read(clips, offset):
+            labels = activity[0].copy()
+            if offset:
+                labels[:, :150, 1] = 0
+            else:
+                labels[:, 150:, 1] = 0
+            return labels, activity[1], activity[2]
+
+        engine._diarizer.local_activity = read
+    if reason == "moving delay":
+        for k, delay in enumerate((947, 1720, 1430, 2557, 1551, 517, 1220, 2647)):
+            span = slice(k * 6000, (k + 1) * 6000)
+            weak[span] = 0.25 * np.roll(a, delay)[span]
+        assert engine._lagged_waveform_correlation(weak, a, 16000) < 0.18
+    if reason == "low confidence":
+        primary.confidence = 0.36
+    if reason == "empty":
+        primary.embedding[:] = 0
+    if reason == "nonfinite":
+        primary.embedding[0] = np.nan
+    if reason == "small same voice":
+        primary.embedding = 0.25 * np.eye(3)[2]
+    views = _views(a + noise, np.zeros_like(a), weak)
+    assert recover_complement(engine, a + noise + weak, [primary], views) is None
+
+
+def test_weak_voice_allows_different_frame_grids(engine, weak_scene):
+    a, noise, weak, _, (labels, centers, hop) = weak_scene
+    engine._diarizer.local_activity = lambda clips, offset: (
+        labels,
+        centers + (67 if offset else 0),
+        hop,
+    )
+    views = _views(a + noise, np.zeros_like(a), weak)
+    assert (
+        recover_complement(engine, a + noise + weak, [_candidate(a, 0)], views)
+        is not None
+    )
