@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import tarfile
 import time
 from pathlib import Path
@@ -60,6 +61,23 @@ def default_data_dir() -> Path:
         return base / "bvr" / "data"
     base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     return base / "bvr"
+
+
+def _verified_bytes(path: Path, asset: ModelAsset) -> bytes:
+    """只读一次固定大小的本地文件，加载器直接使用已校验的同一份字节。"""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        state = os.fstat(fd)
+        if not stat.S_ISREG(state.st_mode) or state.st_size != asset.size:
+            raise ModelError(f"{asset.key} 模型大小或类型异常")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(asset.size + 1)
+    finally:
+        os.close(fd)
+    if len(data) != asset.size or hashlib.sha256(data).hexdigest() != asset.sha256:
+        raise ModelError(f"{asset.key} 模型校验失败")
+    return data
 
 
 def file_sha256(path: Path) -> str:

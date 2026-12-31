@@ -433,10 +433,16 @@ class Decomposer(
     def _has_identity_models(self) -> bool:
         from ..models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
 
-        return self._review_embedders is not None or all(
-            (self.models.campplus.parent / m.filename).is_file()
-            for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
-        )
+        try:
+            return self._review_embedders is not None or all(
+                (self.models.campplus.parent / m.filename).is_file()
+                for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
+            )
+        except OSError:
+            # 自动复核允许只部署一套声纹模型，也允许宿主隔离可选权重。
+            if self.config.identity_review != "auto":
+                raise
+            return False
 
     def _identity_models(self) -> tuple[list[SpeakerEmbedder] | None, dict]:
         """话轮分组和末端复核共享同一对模型与离线策略。"""

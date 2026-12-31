@@ -40,7 +40,11 @@ def _valid_frames(state: _MusicFirstState, n: int, rate: int) -> bool:
 
 
 def single_music_track(
-    engine: _DecomposerContext, mix: np.ndarray, tracks: list[_SpeechCandidate]
+    engine: _DecomposerContext,
+    mix: np.ndarray,
+    tracks: list[_SpeechCandidate],
+    *,
+    explicit_pair: bool = False,
 ) -> tuple[_MusicFirstState, tuple[float, float]] | None:
     """只接纳未做过其他修复、原有一个连续发言区间的音乐优先结果。"""
     state = engine._music_first_state
@@ -71,7 +75,7 @@ def single_music_track(
         or tracks[0].speaker_id
         or engine._blind_separator is None
         or engine._semantic is None
-        or not can_group_turns(engine)
+        or not can_group_turns(engine, explicit_pair=explicit_pair)
         or not engine._has_identity_models()
     ):
         return None

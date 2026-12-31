@@ -62,14 +62,21 @@ def _estimates(
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """拟合两路宽带估计。三种时间偏移的另一分离器还应给出唯一相符的分组。"""
     sep = engine._pair_separator
-    if (
-        sep is None
-        or wideband_checkpoint(sep.root, download=False, asset=sep.asset) is None
-    ):
+    if sep is None:
         return None
-    y = sep.separate(mix)
+    if engine.config.num_speakers == 2:
+        # 人数由调用者给出，不能当作两人的证据。仅使用本地独立估计。
+        separate = getattr(sep, "separate_cached", None)
+        if not callable(separate):
+            return None
+        y = separate(mix)
+    else:
+        if wideband_checkpoint(sep.root, download=False, asset=sep.asset) is None:
+            return None
+        y = sep.separate(mix)
     if (
         not isinstance(y, np.ndarray)
+        or np.ma.isMaskedArray(y)
         or y.shape != (2, len(mix))
         or y.dtype.kind != "f"
         or not np.isfinite(y).all()
@@ -147,6 +154,7 @@ def _checked_speech(
         [normalize_level(x) for x in (mix, *dry, *dry_witness)],
         (2, 1, 1, 1, 1),
         fixed_slots=(0, 1, 2, 3, 4),
+        explicit_pair=True,
     )
     if common is None:
         return False
@@ -235,7 +243,7 @@ def reflected_dialogue(
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """仅复核单轨人声被孤立歌声标签误分的情形，证据不足保留原有全部轨道。"""
 
-    source = single_music_track(engine, mix, tracks)
+    source = single_music_track(engine, mix, tracks, explicit_pair=True)
     if source is None:
         return None
     state, span = source

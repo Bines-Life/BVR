@@ -14,13 +14,17 @@ from bvr.evaluation import si_sdr
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("case", ["BVR-019", "BVR-004"])
-def test_reflected_speech_distinct_from_music(tmp_path, case):
+@pytest.mark.parametrize(
+    "case, speakers", [("BVR-019", -1), ("BVR-019", 2), ("BVR-004", -1)]
+)
+def test_reflected_speech_distinct_from_music(tmp_path, case, speakers):
     root = os.getenv("BVR_DIALOGUE_46")
     if not root:
         pytest.skip("set BVR_DIALOGUE_46 to a prepared BVR-Dialogue-46 corpus")
     source = Path(root) / "cases" / case
-    e = Decomposer(DecompositionConfig(auto_download=False, num_threads=2))
+    e = Decomposer(
+        DecompositionConfig(auto_download=False, num_threads=2, num_speakers=speakers)
+    )
     p = e.decompose(source / "mix.wav", tmp_path)
     speech = [t for t in p.tracks if t.kind == TrackKind.SPEECH]
     refs = [sf.read(f)[0] for f in sorted(source.glob("ref-*.wav"))]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..separation.pair_activity import valid_pair_activity
 from .context import _DecomposerContext
 
 
@@ -13,6 +14,7 @@ def shared_activity(
     expected: tuple[int, ...],
     *,
     fixed_slots: tuple[int, ...] = (),
+    explicit_pair: bool = False,
 ) -> np.ndarray | None:
     """返回所有观测都达到目标人数的采样点。出现更多人或网格缺失则放弃。"""
     diarizer = engine._diarizer
@@ -23,8 +25,14 @@ def shared_activity(
         return None
     rate = engine.sample_rate
     common = np.ones(size, dtype=bool)
+    pair = explicit_pair and engine.config.num_speakers == 2
+    if pair and not callable(getattr(diarizer, "pair_activity", None)):
+        return None
+    read = diarizer.pair_activity if pair else diarizer.local_activity
     for offset in (0, rate):
-        reading = diarizer.local_activity(signals, offset)
+        reading = read(signals, offset)
+        if pair and not valid_pair_activity(reading, len(signals), size, offset):
+            return None
         if not isinstance(reading, tuple) or len(reading) != 3:
             return None
         labels, centers, hop = reading
