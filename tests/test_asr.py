@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
+from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,6 +29,7 @@ from bvr.config import EngineConfig
 from bvr.errors import BvrError, ModelChecksumError, ModelError, ModelUnavailableError
 from bvr.models import ensure_asr_models
 from bvr.models.manifest import SENSE_VOICE_MODEL
+from bvr.progress import decode_progress
 from bvr.vad import SileroSegmenter, SpeechSegment
 
 
@@ -253,8 +256,12 @@ def test_project_cli_preserves_tracks_overlap_and_last_good_output(
     manifest = tmp_path / "timeline.json"
     manifest.write_text(json.dumps(project), encoding="utf-8")
     original = manifest.read_bytes()
-    assert main(["transcribe", str(tmp_path), "--offline", "--json"]) == 0
-    result = json.loads(capsys.readouterr().out)
+    assert main(["transcribe", str(tmp_path), "--offline", "--json", "--progress"]) == 0
+    output = capsys.readouterr()
+    events = [decode_progress(line) for line in output.err.splitlines()]
+    assert [e.detail for e in events if e.fraction == 1] == ["字幕已写入"]
+    assert events[0].stage == "prepare" and events[-1].fraction == 1
+    result = json.loads(output.out)
     sidecar = tmp_path / "timeline.asr.json"
     # 打印结果和落盘 sidecar 完全一致，而原 timeline.json 一个字节都没动。
     assert (
@@ -692,3 +699,221 @@ def test_silero_segmenter_new_detector_accepts_stream_config(monkeypatch, tmp_pa
     assert config.silero_vad.min_silence_duration == pytest.approx(0.2)
     assert config.silero_vad.threshold == pytest.approx(0.6)
     assert buffer_size == 32
+
+
+@pytest.fixture
+def progress_project(tmp_path):
+    sf.write(tmp_path / "a.wav", np.full(64000, 0.2, np.float32), 16000)
+    tracks = [
+        {
+            "track_id": "a",
+            "file": "a.wav",
+            "kind": "speech",
+            "clips": [
+                {"start_ms": 0, "end_ms": 900},
+                {"start_ms": 3000, "end_ms": 3800},
+            ],
+        },
+        {"track_id": "b", "file": "a.wav", "kind": "speech"},
+    ]
+    (tmp_path / "timeline.json").write_text(
+        json.dumps({"schema_version": "bvr.timeline.v1", "tracks": tracks}),
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def _check_project_events(events, *, finished=True):
+    assert all(event.stage == "decode" for event in events)
+    values = [event.fraction for event in events]
+    assert values == sorted(values) and values[0] == 0.08
+    assert sum(v == 1.0 for v in values) == int(finished)
+    assert all(v <= 0.99 or v == 1.0 for v in values)
+
+
+def test_project_progress_resets_after_success_and_failures(
+    backend, progress_project, monkeypatch
+):
+    events, published = [], []
+    target = progress_project / "timeline.asr.json"
+
+    def report(event):
+        events.append(event)
+        if event.fraction == 1:
+            published.append(target.read_bytes() if target.exists() else None)
+
+    engine = Transcriber(progress=report)
+    assert events[0].fraction == 0 and events[-1].fraction == 0.08
+    initial = engine.progress_tracker
+    events.clear()
+    first = engine.transcribe_project(progress_project, write=False)
+    _check_project_events(events)
+    assert [len(t["utterances"]) for t in first["tracks"]] == [2, 1]
+    assert published == [None] and "写入" not in events[-1].detail
+    events.clear()
+    assert engine.transcribe_project(progress_project) == first
+    _check_project_events(events)
+    saved = target.read_bytes()
+    assert published == [None, saved]
+    for method in ("decode", "publish"):
+        events.clear()
+        with monkeypatch.context() as patch:
+            if method == "decode":
+                patch.setattr(
+                    backend.decode_stream, "side_effect", RuntimeError(method)
+                )
+            else:
+                patch.setattr(
+                    "bvr.asr.project_io.os.replace",
+                    Mock(side_effect=RuntimeError(method)),
+                )
+            with pytest.raises(RuntimeError, match=method):
+                engine.transcribe_project(progress_project)
+        _check_project_events(events, finished=False)
+        assert target.read_bytes() == saved and engine.progress_tracker is initial
+    events.clear()
+    backend.create_stream.return_value.result.text = "。"
+    result = engine.transcribe_project(progress_project)
+    assert all(not t["utterances"] for t in result["tracks"])
+    _check_project_events(events)
+    assert published == [None, saved, target.read_bytes()]
+    assert saved != published[-1] and engine.progress_tracker is initial
+
+
+def test_project_progress_on_empty_tracks_and_callback_failure(
+    backend, progress_project
+):
+    events = []
+    fail = True
+
+    def report(event):
+        if event.stage == "decode":
+            events.append(event)
+            if fail and 0.1 < event.fraction < 1.0:
+                raise RuntimeError("progress unavailable")
+
+    engine = Transcriber(progress=report)
+    target = progress_project / "timeline.asr.json"
+    target.write_bytes(b"{}")
+    with pytest.raises(RuntimeError, match="progress unavailable"):
+        engine.transcribe_project(progress_project)
+    _check_project_events(events, finished=False)
+    assert target.read_bytes() == b"{}"
+    fail = False
+    for tracks in [
+        [],
+        [{"kind": "speech", "track_id": "a", "file": "a.wav", "clips": []}],
+    ]:
+        events.clear()
+        (progress_project / "timeline.json").write_text(
+            json.dumps({"schema_version": "bvr.timeline.v1", "tracks": tracks}),
+            encoding="utf-8",
+        )
+        engine.transcribe_project(progress_project, write=False)
+        _check_project_events(events)
+        assert target.read_bytes() == b"{}"
+
+
+@pytest.mark.parametrize("mode", ["nested", "nested_error", "worker"])
+def test_project_callback_can_reenter_without_sharing_or_locking_progress(
+    backend, progress_project, mode
+):
+    runs = {}
+    threads = set()
+
+    def report(event):
+        if event.stage != "decode":
+            return
+        tracker = engine.progress_tracker
+        threads.add(get_ident())
+        runs.setdefault(tracker, []).append(event)
+        if tracker is not next(iter(runs)) and mode == "nested_error":
+            raise RuntimeError("nested failure")
+        if len(runs) == 1 and event.fraction > 0.08:
+            assert tracker.active_stage == "decode"
+            if mode == "worker":
+                future = pool.submit(
+                    engine.transcribe_project, progress_project, write=False
+                )
+                future.result(timeout=5)
+            elif mode == "nested_error":
+                with pytest.raises(RuntimeError, match="nested failure"):
+                    engine.transcribe_project(progress_project, write=False)
+            else:
+                engine.transcribe_project(progress_project, write=False)
+            assert (
+                engine.progress_tracker is tracker and tracker.active_stage == "decode"
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        engine = Transcriber(progress=report)
+        initial = engine.progress_tracker
+        engine.transcribe_project(progress_project)
+    assert engine.progress_tracker is initial and initial not in runs
+    outer, inner = runs.values()
+    _check_project_events(outer)
+    _check_project_events(inner, finished=mode != "nested_error")
+    assert len(threads) == (2 if mode == "worker" else 1)
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_final_project_event_cannot_undo_publication(
+    backend, progress_project, write, failure, caplog
+):
+    events, trackers = [], []
+
+    def report(event):
+        if event.stage == "decode":
+            events.append(event)
+            trackers.append(engine.progress_tracker)
+            if event.fraction == 1:
+                raise failure("terminal callback")
+
+    engine = Transcriber(progress=report)
+    initial = engine.progress_tracker
+    if failure is RuntimeError:
+        result = engine.transcribe_project(progress_project, write=write)
+        assert result["tracks"][0]["utterances"]
+        assert "进度回调失败" in caplog.text
+    else:
+        with pytest.raises(failure):
+            engine.transcribe_project(progress_project, write=write)
+    _check_project_events(events)
+    assert (progress_project / "timeline.asr.json").exists() is write
+    assert engine.progress_tracker is initial and trackers[-1].active_stage is None
+
+
+@pytest.mark.parametrize("project", [False, True])
+@pytest.mark.parametrize("use_json", [False, True])
+@pytest.mark.parametrize("failure", [None, "write", "flush"])
+def test_cli_reports_success_once_and_only_after_stdout(
+    backend, progress_project, project, use_json, failure, capsys, monkeypatch
+):
+    source = progress_project if project else progress_project / "a.wav"
+    args = ["transcribe", str(source), "--progress", "--offline"]
+    if use_json:
+        args.append("--json")
+    output = Mock(spec=["write", "flush"])
+    if failure:
+        getattr(output, failure).side_effect = BrokenPipeError("output closed")
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stdout", output)
+        status = main(args)
+    assert status == int(failure is not None)
+    stderr = capsys.readouterr().err
+    events = [e for line in stderr.splitlines() if (e := decode_progress(line))]
+    assert events[0].fraction == 0
+    assert sum(e.fraction == 1 for e in events) == int(not failure)
+    if failure:
+        assert "output closed" in stderr
+        assert all(e.fraction <= 0.99 for e in events)
+    else:
+        assert events[-1].fraction == 1
+        output.flush.assert_called_once()
+        text = "".join(c.args[0] for c in output.write.call_args_list)
+        if use_json:
+            assert json.loads(text)["tracks" if project else "utterances"]
+        else:
+            assert ("timeline.asr.json" if project else "猫") in text
+    assert (progress_project / "timeline.asr.json").exists() is project

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -158,11 +159,11 @@ def write_project_transcript(
             if tracker is None:
                 return
             prefix = f"第 {index}/{len(tracks)} 条语音轨"
-            value = (
-                None
-                if local is None
-                else (index - 1 + min(1.0, max(0.0, float(local)))) / len(tracks)
-            )
+            value = None
+            if local is not None:
+                # 保留末尾 2% 给输入复核和字幕发布，避免整数百分比提前显示完成。
+                position = index - 1 + min(1.0, max(0.0, float(local)))
+                value = 0.98 * position / len(tracks)
             tracker.update("decode", value, detail=f"{prefix} · {detail}")
 
         check_audio(track, audio)
@@ -195,5 +196,11 @@ def write_project_transcript(
     else:
         check_inputs()
     if tracker is not None:
-        tracker.finish("decode", detail="字幕已写入" if write else "工程转写完成")
+        try:
+            tracker.finish("decode", detail="字幕已写入" if write else "工程转写完成")
+        except Exception:
+            # 结果已提交，终点通知失败不应让宿主误以为要重新写入。
+            logging.getLogger(__name__).warning(
+                "工程转写已完成，进度回调失败", exc_info=True
+            )
     return timeline
