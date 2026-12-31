@@ -1,12 +1,6 @@
-"""GUI 处理配置：本地持久化、加载与配置对话框喵。"""
+"""桌面端处理配置对话框及配置接口。"""
 
 from __future__ import annotations
-
-import json
-import os
-from dataclasses import dataclass
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -20,9 +14,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..decomposer.config import SINGLE_MODES
-from ..models import default_data_dir
+from .config import GuiConfig, config_path, load_config, save_config
 from .timeline import button
+
+__all__ = [
+    "SINGLE_OPTIONS",
+    "ConfigDialog",
+    "GuiConfig",
+    "config_path",
+    "load_config",
+    "save_config",
+]
 
 # 分轨模式的界面文案与说明，顺序和 SINGLE_MODES 保持一致。
 SINGLE_OPTIONS = (
@@ -39,79 +41,14 @@ SINGLE_OPTIONS = (
     (
         "all",
         "全部（all）",
-        "输出 speech、music.vocals、music、background 以及动物/环境事件轨的完整工程。",
+        "传统多视图工程：背景包含伴奏，伴奏与事件轨默认不参与混音。",
+    ),
+    (
+        "remix",
+        "独立混音轨（remix）",
+        "对白、歌声、伴奏和其余背景可分别静音；不导出重复事件切片。需影视音乐模型与 PyTorch。",
     ),
 )
-
-
-@dataclass(frozen=True)
-class GuiConfig:
-    """GUI 处理配置：是否运行 ASR、是否开启 ITN，以及分轨输出模式喵。"""
-
-    use_itn: bool = True
-    asr: bool = True
-    single: str = "all"
-
-    def __post_init__(self) -> None:
-        """校验分轨模式，避免配置文件或调用方传入未知取值喵。"""
-        if self.single not in SINGLE_MODES:
-            raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
-
-
-def config_path() -> Path:
-    """返回 GUI 配置文件路径，跟随 `BVR_DATA_DIR` 与平台默认数据目录喵。"""
-    return default_data_dir() / "gui_config.json"
-
-
-def load_config(path: Path | str | None = None) -> GuiConfig:
-    """读取配置；文件缺失、损坏或字段非法时逐项回退到默认值喵。"""
-    target = Path(path) if path is not None else config_path()
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return GuiConfig()
-    if not isinstance(data, dict):
-        return GuiConfig()
-    use_itn = data.get("use_itn", True)
-    asr = data.get("asr", True)
-    single = data.get("single", "all")
-    if type(use_itn) is not bool:
-        use_itn = True
-    if type(asr) is not bool:
-        asr = True
-    if not isinstance(single, str) or single not in SINGLE_MODES:
-        single = "all"
-    return GuiConfig(use_itn=use_itn, asr=asr, single=single)
-
-
-def save_config(config: GuiConfig, path: Path | str | None = None) -> Path:
-    """把配置原子写入磁盘，返回实际写入路径喵。"""
-    target = Path(path) if path is not None else config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "use_itn": config.use_itn,
-        "asr": config.asr,
-        "single": config.single,
-    }
-    temporary: Path | None = None
-    try:
-        with NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=target.parent,
-            prefix=".gui-config-",
-            suffix=".tmp",
-            delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        os.replace(temporary, target)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    return target
 
 
 class ConfigDialog(QDialog):
@@ -190,6 +127,12 @@ class ConfigDialog(QDialog):
                 radio.setChecked(True)
         layout.addWidget(single_box)
 
+        self.mps_check = QCheckBox("Apple GPU 加速多人分轨（MPS）")
+        self.mps_check.setChecked(self.initial.mps)
+        self.mps_check.setToolTip(
+            "需要支持 MPS 的 Apple Silicon 和 PyTorch；不改变分离窗口或声纹复核规则。"
+        )
+        layout.addWidget(self.mps_check)
         note = QLabel("当前版本分轨后统一使用离线 ASR，暂不提供流式处理开关。")
         note.setObjectName("dialogNote")
         note.setWordWrap(True)
@@ -224,6 +167,7 @@ class ConfigDialog(QDialog):
             use_itn=self.itn_check.isChecked(),
             asr=self.asr_check.isChecked(),
             single=self.single_value(),
+            mps=self.mps_check.isChecked(),
         )
 
     def _sync_dependencies(self) -> None:

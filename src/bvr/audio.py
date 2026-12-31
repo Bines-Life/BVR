@@ -84,9 +84,7 @@ def _rms_and_peak(samples: np.ndarray, *, mean: float = 0.0) -> tuple[float, flo
     energy = 0.0
     peak = 0.0
     for start in range(0, len(flat), _STAT_CHUNK_SAMPLES):
-        chunk = np.asarray(
-            flat[start : start + _STAT_CHUNK_SAMPLES], dtype=np.float64
-        )
+        chunk = np.asarray(flat[start : start + _STAT_CHUNK_SAMPLES], dtype=np.float64)
         if mean != 0.0:
             chunk -= mean
         energy += float(np.dot(chunk, chunk))
@@ -259,7 +257,8 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
         end = min(len(data), start + _STAT_CHUNK_SAMPLES)
         chunk = data[start:end]
         clipping_samples += int(np.count_nonzero(np.abs(chunk) >= 0.999))
-        mono_chunk = np.mean(chunk, axis=1, dtype=np.float64).astype(np.float32)
+        mono_chunk = mono[start:end]
+        mono_chunk[:] = np.mean(chunk, axis=1, dtype=np.float64)
         if not np.all(np.isfinite(mono_chunk)):
             np.nan_to_num(
                 mono_chunk,
@@ -269,7 +268,6 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
                 neginf=-1.0,
             )
         np.clip(mono_chunk, -1.0, 1.0, out=mono_chunk)
-        mono[start:end] = mono_chunk
     clipping = float(clipping_samples / data.size) if data.size else 0.0
     samples = _resample(mono, source_rate, target_rate)
     samples = np.ascontiguousarray(samples, dtype=np.float32)
@@ -283,7 +281,7 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
     )
 
 
-def load_master_audio(source: AudioInput) -> MasterAudio:
+def load_master_audio(source: AudioInput, *, clip: bool = True) -> MasterAudio:
     """尽量不做混单声道和重采样，直接解码出源音频。
 
     用于时间轴导出这类要按原样保留声道布局的场景。与 :func:`load_audio` 不
@@ -330,8 +328,30 @@ def load_master_audio(source: AudioInput) -> MasterAudio:
                 posinf=1.0,
                 neginf=-1.0,
             )
-        np.clip(chunk, -1.0, 1.0, out=chunk)
+        # Independent FLOAT stems can exceed full scale individually and cancel in the remix.
+        if clip:
+            np.clip(chunk, -1.0, 1.0, out=chunk)
     return MasterAudio(samples=cleaned, sample_rate=sample_rate)
+
+
+def load_audio_pair(
+    source: AudioInput, *, target_rate: int = 16000
+) -> tuple[MasterAudio, AudioData]:
+    """Decode a container once, then build the master and analysis from the *raw* samples.
+
+    Downmixing the already clipped master is not equivalent for float input with overshoot.
+    """
+    if isinstance(source, (str, Path)):
+        source = _read_file(Path(source).expanduser())
+    elif isinstance(source, bytes):
+        source = _from_bytes(source)
+    return load_master_audio(source), load_audio(source, target_rate=target_rate)
+
+
+def levels_dbfs(samples: np.ndarray) -> tuple[float | None, float | None]:
+    """RMS and peak in a single bounded scan."""
+    rms, peak = _rms_and_peak(samples)
+    return db_from_amplitude(rms), db_from_amplitude(peak)
 
 
 def remove_dc(samples: np.ndarray) -> np.ndarray:

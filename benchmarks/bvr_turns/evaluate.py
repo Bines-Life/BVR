@@ -50,6 +50,11 @@ def analyze(case, record, root):
         audio(root / "cases" / case["id"] / s["reference"]) for s in case["speakers"]
     ]
     outs = [audio(root / p) for p in record["tracks"]]
+    return analyze_waveforms(case, record["predicted"], refs, outs)
+
+
+def analyze_waveforms(case, predicted, refs, outs):
+    """用同一组已对齐的参考和导出波形判定整段话轮归属。"""
     roles = [s["role"] for s in case["speakers"]]
     wins = np.zeros((len(roles), len(outs)), dtype=int)
     support = np.zeros_like(wins, dtype=float)
@@ -98,14 +103,18 @@ def analyze(case, record, root):
         "no_dominant": sum(t["owner"] is None for t in turns),
         "split_roles": [r for r in roles if len(tracks[r]) > 1],
         "target_pairs_sharing_track": collision,
-        "perfect": complete == len(roles) and record["predicted"] == case["count"],
+        "perfect": complete == len(roles) and predicted == case["count"],
     }
 
 
 def totals(rows):
     """在基础分数字段上叠加话轮归属相关的累计指标喵。"""
+    return {**summarize(rows), **turn_totals(rows)}
+
+
+def turn_totals(rows):
+    """只汇总话轮指标，可在没有转写结果时单独使用。"""
     return {
-        **summarize(rows),
         "speakers": sum(c["count"] for c in rows),
         "turns": sum(len(c["assignment"]["turns"]) for c in rows),
         "correct_turns": sum(c["assignment"]["correct_turns"] for c in rows),

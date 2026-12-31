@@ -156,9 +156,9 @@ def cluster_constrained_speaker_embeddings(
             centers = [matrix[first_index]]
             while len(centers) < count:
                 center_matrix = np.stack(centers)
-                similarities = np.max(matrix @ center_matrix.T, axis=1)
+                best_similarities = (matrix @ center_matrix.T).max(axis=1)
                 # 每次挑与现有中心最不相似的样本补进来，把中心摊开。
-                centers.append(matrix[int(np.argmin(similarities))])
+                centers.append(matrix[int(np.argmin(best_similarities))])
             center_matrix = np.stack(centers)
             labels = np.zeros(sample_count, dtype=np.int64)
             # 最多迭代 20 轮；分配步骤按窗口整组处理，保证同窗口不撞簇。
@@ -174,7 +174,7 @@ def cluster_constrained_speaker_embeddings(
                     else:
                         # 窗口行数多于簇数时无法全不撞，按最高相似度降序贪心挑空簇，剩的归最近簇。
                         used: set[int] = set()
-                        order = np.argsort(-np.max(similarities, axis=1), kind="stable")
+                        order = np.argsort(-similarities.max(axis=1), kind="stable")
                         for row in order.tolist():
                             available = [
                                 cluster
@@ -202,8 +202,9 @@ def cluster_constrained_speaker_embeddings(
                         )
                     else:
                         # 簇空了就把中心挪到离所有中心最远的样本上，别让这簇白占名额。
-                        similarities = np.max(matrix @ center_matrix.T, axis=1)
-                        center_matrix[cluster] = matrix[int(np.argmin(similarities))]
+                        best_similarities = (matrix @ center_matrix.T).max(axis=1)
+                        farthest = int(np.argmin(best_similarities))
+                        center_matrix[cluster] = matrix[farthest]
                 # 标签完全不再变化即视为收敛，提前收工。
                 if np.array_equal(previous, labels):
                     break

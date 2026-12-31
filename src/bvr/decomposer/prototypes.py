@@ -20,6 +20,7 @@ from ..embedding import (
 )
 from ..errors import BvrError
 from ..gallery import GallerySearchSnapshot, decide_match
+from ..semantic import SemanticAssessor
 from ..separation import (
     DiarizationResult,
     DiarizationSegment,
@@ -46,6 +47,8 @@ class PrototypeMixin(_DecomposerContext):
         """返回这段音频是语音的概率；没装语义模型时就当作 1.0。"""
         if self._semantic is None:
             return 1.0
+        if isinstance(self._semantic, SemanticAssessor):
+            return self._semantic.speech_probability(audio, self.sample_rate)
         return self._semantic.assess(audio, self.sample_rate).speech_probability
 
     def _embed_track(

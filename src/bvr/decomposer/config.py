@@ -9,7 +9,7 @@ from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
 
 # `single` 输出模式：speech 只留说话人轨和背景残差，vocal 只留歌声轨，all 输出完整工程。
-SINGLE_MODES = ("speech", "vocal", "all")
+SINGLE_MODES = ("speech", "vocal", "all", "remix")
 
 
 @dataclass(frozen=True)
@@ -76,12 +76,31 @@ class DecompositionConfig:
     recover_dialogue_gaps: bool = False
     legacy_raw_context: bool = False
     gallery_guided: bool = False
+    identity_review: str = (
+        "auto"  # cached dual-model review; 'on' explicitly requests required models
+    )
+
+    separator_device: str = (
+        "cpu"  # torch SepFormer only; other models keep their own provider
+    )
+
+    enable_background_reduction: bool = True
 
     def __post_init__(self) -> None:
         """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
+        if self.separator_device not in ("cpu", "mps"):
+            raise ValueError("separator_device 必须是 cpu 或 mps")
+        if self.separator_device != "cpu" and not self.enable_blind_speaker_separation:
+            raise ValueError("separator_device=mps 需要开启 SepFormer")
+        if self.identity_review not in ("auto", "on", "off"):
+            raise ValueError("identity_review 必须是 auto、on 或 off")
         if self.single not in SINGLE_MODES:
             raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
         # 只要说话人轨时不需要音乐分离和事件分类，顺手关掉还能省下模型加载与推理。
+        if self.single == "remix" and not (
+            self.enable_music_separation and self.enable_event_tracks
+        ):
+            raise ValueError("remix 依赖音乐分离和事件检测，不能同时关闭音乐或事件")
         if self.single == "speech":
             object.__setattr__(self, "enable_music_separation", False)
             object.__setattr__(self, "enable_event_tracks", False)

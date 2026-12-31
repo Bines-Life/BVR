@@ -11,7 +11,7 @@ import pytest
 
 def test_gui_config_round_trip_and_invalid_fallback(tmp_path) -> None:
     """配置能原子保存、原样读回，损坏或非法字段逐项回退默认值喵。"""
-    from bvr.gui.settings import GuiConfig, config_path, load_config, save_config
+    from bvr.gui.config import GuiConfig, config_path, load_config, save_config
 
     assert GuiConfig() == GuiConfig(use_itn=True, asr=True, single="all")
     with pytest.raises(ValueError, match="single"):
@@ -75,7 +75,7 @@ def test_config_dialog_dependencies_and_explanations(qt_app) -> None:
 
 def test_command_builders_and_project_speech_detection(tmp_path) -> None:
     """GUI 子进程参数包含 single/ITN 配置，且能识别工程里是否有 speech 轨喵。"""
-    from bvr.gui.window import (
+    from bvr.gui.commands import (
         _project_has_speech,
         decompose_command,
         transcribe_command,

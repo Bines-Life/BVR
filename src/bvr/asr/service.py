@@ -28,6 +28,7 @@ from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
 from .activity import SemanticActivityGate, SemanticCutPolicy
+from .clip_audio import padded_regions, sparse_windows, split_long_region
 from .project import write_project_transcript
 from .stream import TranscriptionStream
 
@@ -70,29 +71,8 @@ def _windows(
 
     间隔不超过 300 ms 的区间会合并以保留词间停顿；每个窗口最长 30 秒，超长时在静音处切开喵。
     """
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(regions):
-        start, end = max(0, start), min(len(samples), end)
-        if end <= start:
-            continue
-        # 300 ms 以内的空隙当作词间停顿，合并进同一个窗口。
-        if merged and start - merged[-1][1] <= RATE * 300 // 1000:
-            merged[-1] = merged[-1][0], max(merged[-1][1], end)
-        else:
-            merged.append((start, end))
-    # 前后各留 100 ms 余量，免得切掉首尾弱音。
-    padding = RATE // 10
-    for start, end in merged:
-        start, end = max(0, start - padding), min(len(samples), end + padding)
-        while end - start > 30 * RATE:
-            # 在最后五秒里找能量最低的 20 ms 帧下刀，切点落在该帧中间。
-            tail = start + 25 * RATE
-            frames = samples[tail : start + 30 * RATE].reshape(-1, RATE // 50)
-            power = np.mean(np.square(frames), axis=1)
-            cut = tail + int(np.argmin(power)) * (RATE // 50) + RATE // 100
-            yield start, cut
-            start = cut
-        yield start, end
+    for start, end in padded_regions(len(samples), regions):
+        yield from split_long_region(samples, start, end)
 
 
 class Transcriber:
@@ -197,29 +177,41 @@ class Transcriber:
             and isinstance(source[0], np.ndarray)
         ):
             source = (_normalize_pcm(source[0]), source[1])
-        audio = load_audio(source, target_rate=RATE)
-        if clips is None:
-            if progress is not None:
-                progress(None, "正在检测语音区间")
-            regions = [
-                (s.start_sample, s.end_sample)
-                for s in self._vad.segments(audio.samples)
-            ]
-        else:
-            # clip 是毫秒，16 kHz 下 1 ms 正好 16 个采样点。
-            regions = [(c.start_ms * 16, c.end_ms * 16) for c in clips]
-        utterances = []
-        # 最后一个重采样帧可能略微超出主时间轴，用源时长来兜底。
-        duration = audio.source_duration_seconds
-        recording_end_ms = offset_ms + round(
-            1000 * (audio.duration_seconds if duration is None else duration)
+        regions = (
+            None if clips is None else [(c.start_ms * 16, c.end_ms * 16) for c in clips]
         )
-        windows = list(_windows(audio.samples, regions))
+        sparse = (
+            sparse_windows(Path(source).expanduser(), regions)
+            if isinstance(source, (str, Path)) and regions is not None
+            else None
+        )
+        if sparse is not None:
+            blocks, duration = sparse
+        else:
+            audio = load_audio(source, target_rate=RATE)
+            if regions is None:
+                if progress is not None:
+                    progress(None, "正在检测语音区间")
+                regions = [
+                    (s.start_sample, s.end_sample)
+                    for s in self._vad.segments(audio.samples)
+                ]
+            blocks = [
+                (start, audio.samples[start:end])
+                for start, end in _windows(audio.samples, regions)
+            ]
+            duration = (
+                audio.duration_seconds
+                if audio.source_duration_seconds is None
+                else audio.source_duration_seconds
+            )
+        utterances = []
+        recording_end_ms = offset_ms + round(1000 * duration)
         if progress is not None:
-            progress(0.0, f"共 {len(windows)} 段语音")
-        for index, (start, end) in enumerate(windows, 1):
+            progress(0.0, f"共 {len(blocks)} 段语音")
+        for index, (start, samples) in enumerate(blocks, 1):
             caption = self._decode(
-                audio.samples[start:end],
+                samples,
                 start,
                 offset_ms,
                 track_id,
@@ -229,7 +221,7 @@ class Transcriber:
             if caption is not None:
                 utterances.append(caption)
             if progress is not None:
-                progress(index / max(1, len(windows)), f"第 {index}/{len(windows)} 段")
+                progress(index / max(1, len(blocks)), f"第 {index}/{len(blocks)} 段")
         return tuple(utterances)
 
     def _decode(

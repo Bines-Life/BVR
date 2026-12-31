@@ -9,19 +9,21 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..separation.cinematic import CinematicSeparator
 
 import numpy as np
 import soundfile as sf
 
 from ..audio import (
     AudioInput,
-    load_audio,
-    load_master_audio,
-    peak_dbfs,
-    rms_dbfs,
+    levels_dbfs,
+    load_audio_pair,
 )
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
-from ..embedding import load_speaker_embedder
+from ..embedding import SpeakerEmbedder, load_speaker_embedder
 from ..errors import BvrError, GalleryError, ModelError, ModelMismatchError
 from ..gallery import Gallery
 from ..models import (
@@ -50,10 +52,7 @@ from ..timeline import (
 from ..vad import SileroSegmenter
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .anchor_residual import ANCHOR_CHECK
-from .audio_ops import (
-    _normalized_with_gain,
-    _resample_to_master,
-)
+from .audio_ops import _normalized_with_gain
 from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
 from .conditioned_turns import split_mixed_turn
@@ -63,9 +62,14 @@ from .crowded_vocal_bus import recover_crowded_bus
 from .echo_recovery import recover_echo
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
+from .identity_review import review_tracks
+from .master_mix import master_tracks
+from .mix_stems import remix_tracks
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
+from .noise_reduction import refine_noisy_stems
 from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
@@ -76,6 +80,7 @@ from .sepformer_continuous import SepFormerContinuousMixin
 from .sepformer_initial import SepFormerInitialMixin
 from .sepformer_recovery import SepFormerRecoveryMixin
 from .sepformer_windows import SepFormerWindowMixin
+from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .soundtrack_repair import repair_soundtrack
 from .speech_finalization import SpeechFinalizationMixin
 from .speech_peeling import SpeechPeelingMixin
@@ -169,12 +174,14 @@ class Decomposer(
             and find_spec("speechbrain") is not None
         )
         components = speaker_model_components(cfg.voiceprint_model)
-        if cfg.cinematic_vocals and find_spec("torch") is None:
-            raise ModelError("影视歌声复核需要 PyTorch，请安装 bvr[sepformer]")
-        self._cinematic = None
+        needs_film_model = cfg.cinematic_vocals or cfg.single == "remix"
+        if needs_film_model and find_spec("torch") is None:
+            raise ModelError("影视音乐分离需要 PyTorch，请安装 bvr[sepformer]")
+        self._review_embedders: list[SpeakerEmbedder] | None = None
+        self._cinematic: CinematicSeparator | None = None
         self.models: ModelPaths = ensure_models(
             self._models_dir,
-            include_cinematic=cfg.cinematic_vocals,
+            include_cinematic=needs_film_model,
             include_denoiser=False,
             include_semantic=cfg.enable_event_tracks,
             include_diarization=cfg.enable_diarization,
@@ -258,12 +265,16 @@ class Decomposer(
         if cfg.enable_blind_speaker_separation:
             separator_dir = self.models.sepformer_libri3mix
             if separator_dir is None:
+                if cfg.separator_device != "cpu":
+                    raise ModelError("显式 GPU 分离需要安装 bvr[sepformer] 并准备模型")
                 self._blind_separation_warning = (
                     "blind_speaker_separation_unavailable:install bvr[sepformer]"
                 )
             else:
                 try:
-                    self._blind_separator = SepFormerSeparator(separator_dir)
+                    self._blind_separator = SepFormerSeparator(
+                        separator_dir, device=cfg.separator_device
+                    )
                 except (
                     ImportError,
                     ModelError,
@@ -271,6 +282,10 @@ class Decomposer(
                     RuntimeError,
                     ValueError,
                 ) as exc:
+                    if cfg.separator_device != "cpu":
+                        raise ModelError(
+                            f"无法在 {cfg.separator_device} 初始化 SepFormer：{exc}"
+                        ) from exc
                     self._blind_separation_warning = (
                         f"blind_speaker_separation_unavailable:{exc}"
                     )
@@ -323,6 +338,84 @@ class Decomposer(
             else:
                 self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
         self._progress_update("prepare", 0.9, "模型已就绪")
+
+    def _review_speaker_tracks(
+        self, tracks: list[_RenderedTrack]
+    ) -> tuple[list[_RenderedTrack], dict]:
+        cfg = self.config
+        if (
+            cfg.identity_review == "off"
+            or cfg.num_speakers != -1
+            or self._gallery is not None
+            or self._gallery_warning
+            or cfg.single == "vocal"
+            or not cfg.enable_blind_speaker_discovery
+        ):
+            return tracks, {"status": "disabled_or_fixed_identity"}
+        if not any(t.kind == TrackKind.SPEECH and len(t.clips) >= 3 for t in tracks):
+            return tracks, {"status": "insufficient_turns"}
+        embedders, diagnostics = self._identity_models()
+        if embedders is None:
+            return tracks, diagnostics
+        reviewed, changes = review_tracks(
+            tracks,
+            self.sample_rate,
+            [m.embed for m in embedders],
+            cfg.max_speakers,
+        )
+        return reviewed, {
+            "status": "reviewed",
+            "changes": changes,
+            "recipe": "eres2net-wespeaker-turns-v1",
+        }
+
+    def _has_identity_models(self) -> bool:
+        from ..models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
+
+        return self._review_embedders is not None or all(
+            (self.models.campplus.parent / m.filename).is_file()
+            for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
+        )
+
+    def _identity_models(self) -> tuple[list[SpeakerEmbedder] | None, dict]:
+        """话轮分组和末端复核共享同一对模型与离线策略。"""
+        cfg = self.config
+        if self._review_embedders is None:
+            root = self.models.campplus.parent
+            if cfg.identity_review == "auto" and not self._has_identity_models():
+                return None, {"status": "missing_cached_models"}
+            try:
+                paths = ensure_models(
+                    root,
+                    include_eres2net=True,
+                    include_wespeaker_en=True,
+                    include_denoiser=False,
+                    include_semantic=False,
+                    download=cfg.identity_review == "on" and cfg.auto_download,
+                )
+                self._review_embedders = [
+                    self._embedder
+                    if name == cfg.voiceprint_model
+                    else load_speaker_embedder(
+                        paths, replace(self._engine_config, embedding_model=name)
+                    )[0]
+                    for name in ("eres2net_base", "wespeaker_en_r34_lm")
+                ]
+            except (BvrError, RuntimeError, OSError, ValueError) as exc:
+                if cfg.identity_review == "on":
+                    raise
+                return None, {
+                    "status": "models_unavailable",
+                    "reason": type(exc).__name__,
+                }
+        return self._review_embedders, {}
+
+    def _remix_music_head(self, samples: np.ndarray) -> np.ndarray:
+        if self._cinematic is None:
+            from ..separation.cinematic import CinematicSeparator
+
+            self._cinematic = CinematicSeparator(self.models.cinematic)
+        return self._cinematic.music_only(samples)
 
     def _open_identity_gallery(self, path: Path) -> None:
         """打开声纹库，并让 identity embedder 与库里记录的模型配方保持一致。
@@ -401,11 +494,11 @@ class Decomposer(
                 (output / name).unlink(missing_ok=True)
         output.mkdir(parents=True, exist_ok=True)
         self._progress_update("prepare", 0.92, "正在读取并解码音频")
-        master = load_master_audio(source)
-        analysis = load_audio(source, target_rate=self.sample_rate)
+        master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
         mixture = analysis.samples
         mixture_scaled, gain = _normalized_with_gain(mixture)
         duration = master.duration_seconds
+        decoded_at = time.monotonic()
         self._progress_finish("prepare", "音频已就绪")
 
         # 主流程：抽取语音候选后，依次尝试音乐重叠、节目对白、立体声、回声、单人/轮流等恢复手段喵。
@@ -438,9 +531,12 @@ class Decomposer(
         if echo is not None:
             candidates, residual_scaled = echo
         # 没走回声恢复时，单声道或左右完全一致的立体声按单声道流程再挖一遍喵。
-        elif master.channels == 1 or (
-            master.channels == 2
-            and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+        elif not any(SOLO_ORIGIN in c.origins for c in candidates) and (
+            master.channels == 1
+            or (
+                master.channels == 2
+                and np.array_equal(master.samples[:, 0], master.samples[:, 1])
+            )
         ):
             self._progress_update("speech", 0.82, "正在补全单声道轮流发言")
             mono = recover_mono(self, mixture_scaled, candidates, residual_scaled)
@@ -473,8 +569,20 @@ class Decomposer(
         candidates, residual_scaled = repair_soundtrack(
             self, mixture_scaled, candidates, residual_scaled
         )
+        # 等重叠补人结束再分摊频谱差额，避免提前消耗轻声说话人的残差证据。
+        cleaned, self._pending_speech_bus = self._pending_speech_bus, None
+        if cleaned is not None and refine_noisy_stems(self, cleaned, candidates):
+            residual_scaled = mixture_scaled.copy()
+            for candidate in candidates:
+                candidate.origins = (*candidate.origins, DENOISE_ORIGIN)
+                residual_scaled -= candidate.audio
         self._progress_update("speech", 0.97, "正在渲染语音轨")
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
+        speech_at = time.monotonic()
+        self._progress_update("speech", 0.99, "正在复核跨话轮说话人身份")
+        rendered_tracks, identity_audit = self._review_speaker_tracks(rendered_tracks)
+        review_at = time.monotonic()
+        final_speakers = sum(t.kind == TrackKind.SPEECH for t in rendered_tracks)
         self._progress_finish("speech", "语音分轨已完成")
         music_first = self._music_first_state
         if music_first is not None and (
@@ -532,12 +640,20 @@ class Decomposer(
             if checked
             else None,
         )
-        self._progress_finish("background", "背景分析已完成")
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
-        rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
+        remix = self.config.single == "remix"
+        if remix:
+            self._progress_update("background", 0.99, "正在从伴奏中分离剩余环境声")
+            rendered_tracks, mix_warnings = remix_tracks(
+                rendered_tracks, mixture, self.sample_rate, self._remix_music_head
+            )
+            warnings.extend(mix_warnings)
+        else:
+            rendered_tracks = _select_single_tracks(rendered_tracks, self.config.single)
+        background_at = time.monotonic()
+        self._progress_finish("background", "背景分析已完成")
 
-        # master.wav 原样写出解码结果；所有派生轨都按 master 采样率重采样并夹到 [-1, 1] 喵。
         self._progress_start("write", "正在写出工程文件")
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
@@ -545,6 +661,7 @@ class Decomposer(
         tracks_dir = output / "tracks"
         tracks_dir.mkdir(parents=True, exist_ok=True)
         full_duration_ms = round(duration * 1000)
+        master_rms, master_peak = levels_dbfs(np.mean(master.samples, axis=1))
         master_track = Track(
             track_id="master",
             kind=TrackKind.MASTER,
@@ -558,21 +675,27 @@ class Decomposer(
                 TimelineClip(0, full_duration_ms, labels=("master",), confidence=1.0),
             ),
             confidence=1.0,
-            rms_dbfs=rms_dbfs(np.mean(master.samples, axis=1)),
-            peak_dbfs=peak_dbfs(np.mean(master.samples, axis=1)),
+            rms_dbfs=master_rms,
+            peak_dbfs=master_peak,
             notes=("unedited decoded source; all derived tracks align to t=0",),
         )
         tracks: list[Track] = [master_track]
-        track_total = max(1, len(rendered_tracks))
-        for track_index, item in enumerate(rendered_tracks, 1):
-            output_audio = _resample_to_master(item.audio, self.sample_rate, master)
-            output_audio = np.clip(output_audio, -1.0, 1.0).astype(
-                np.float32, copy=False
-            )
+        track_total = len(rendered_tracks) + int(
+            self.config.single != "vocal"
+            and not any(t.kind == TrackKind.BACKGROUND for t in rendered_tracks)
+        )
+        exported = master_tracks(
+            rendered_tracks, master, self.sample_rate, self.config.single
+        )
+        for track_index, (item, output_audio, subtype) in enumerate(exported, 1):
             relative = f"tracks/{item.track_id}.wav"
             sf.write(
-                output / relative, output_audio, master.sample_rate, subtype="PCM_24"
+                output / relative,
+                output_audio,
+                master.sample_rate,
+                subtype=subtype,
             )
+            track_rms, track_peak = levels_dbfs(output_audio)
             tracks.append(
                 Track(
                     track_id=item.track_id,
@@ -588,8 +711,8 @@ class Decomposer(
                     display_name=item.display_name,
                     confidence=float(np.clip(item.confidence, 0.0, 1.0)),
                     identity_score=item.identity_score,
-                    rms_dbfs=rms_dbfs(output_audio),
-                    peak_dbfs=peak_dbfs(output_audio),
+                    rms_dbfs=track_rms,
+                    peak_dbfs=track_peak,
                     models=item.models,
                     notes=item.notes,
                 )
@@ -599,6 +722,9 @@ class Decomposer(
                 0.12 + 0.78 * track_index / track_total,
                 f"正在写入轨道 {track_index}/{track_total}",
             )
+        # 背景虽最后写盘，工程中仍沿用原来的显示顺序。
+        order = {item.track_id: i for i, item in enumerate(rendered_tracks)}
+        tracks[1:] = sorted(tracks[1:], key=lambda t: order.get(t.track_id, len(order)))
         # dict.fromkeys 保序去重：告警和模型列表都只在原顺序里保留第一次出现。
         used_models = tuple(
             dict.fromkeys(model for track in tracks for model in track.models)
@@ -615,9 +741,24 @@ class Decomposer(
             warnings=tuple(dict.fromkeys(warnings)),
             models=used_models,
             processing_seconds=round(time.monotonic() - started, 3),
-            metadata=self._build_project_metadata(
-                tracks, candidates, music_first, gain
-            ),
+            metadata={
+                **self._build_project_metadata(tracks, candidates, music_first, gain),
+                "speakers_extracted": final_speakers,
+                "identity_review": identity_audit,
+                "separator_device": self.config.separator_device
+                if self._blind_separator is not None
+                else None,
+                "stage_seconds": {
+                    key: round(value, 4)
+                    for key, value in (
+                        ("prepare_audio", decoded_at - started),
+                        ("speech", speech_at - decoded_at),
+                        ("identity_review", review_at - speech_at),
+                        ("background_remix", background_at - review_at),
+                        ("write_wavs", time.monotonic() - background_at),
+                    )
+                },
+            },
         )
         (output / "timeline.json").write_text(
             json.dumps(project.to_dict(), ensure_ascii=False, indent=2) + "\n",

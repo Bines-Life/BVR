@@ -121,6 +121,8 @@ bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 | `--diarization-boundary-padding SECONDS` | 日志边界向空白扩展的时长，默认 0.25，`0` 关闭 |
 | `--diarization-batch-size N` | adaptive 日志分段模型每次推理的窗口数，默认 `1`；增大可提速但占用更多内存 |
 | `--voiceprint-model` | 声纹命名与复核使用的模型 |
+| `--identity-review auto\|on\|off` | 用两套声纹模型分组独立话轮并复核匿名轨。默认只使用本地缓存 |
+| `--no-background-reduction` | 关闭持续宽带底噪处理，保留背景轨导出 |
 | `--no-target-extraction`、`--no-blind-separation` | 关闭目标说话人提取或 SepFormer 盲分离前端 |
 | `--no-extraction-consistency`、`--no-crosstalk-gating` | 关闭一致性检查或串音门控 |
 | `--threads N`、`--offline` | CPU 线程数与禁止补下载模型 |

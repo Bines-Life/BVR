@@ -36,6 +36,7 @@ PROJECT_DIR/
 
 1. **解码母带**并生成 16 kHz 分析单声道。WAV/FLAC/OGG 由 soundfile 读取，M4A/MP4/WebM 等容器由 PyAV 解码默认音频流。
 2. **音乐优先路由**：检测到持续 music/singing 证据时，先用 Spleeter 分离 vocal 与伴奏；回混误差超过 15% 时退回常规路由。vocal 按活动边界分为 speech、vocal_music 和 unclassified；speech 使用活动边界并做有界局部伴奏投影。未知人数按话轮声纹聚类；检测到真实重叠时回退到常规分离。
+   当音乐优先路由未接管时，先检查[持续底噪与独立话轮](#持续底噪与独立话轮)。确认没有重叠的录音可以直接按话轮分轨，其余录音进入下列常规分离步骤。
 3. **说话人日志与人数估计**：默认使用 ERes2Net-Base 槽位嵌入，在 pyannote 10 秒窗口/1 秒步长上提取局部槽位。可靠独白槽位参与质心与人数选择，较短槽位在聚类后按余弦相似度重新归属。人数由谱特征值间隔产生候选，结合 AHC、谱聚类和加权轮廓选择；证据不足时回退单人。样本充足且平均嵌入存在明显公共方向时，人数仍由原始空间估计，再在去均值空间尝试同人数重划，只有轮廓分至少提升 0.03 且簇占比达标才采用，避免公共分量压缩说话人差异；原始空间判成单人时不会仅凭中心化结果拆成多人。`--num-speakers` 或 `--speaker-count-mode threshold` 可改用固定人数或旧阈值。
 4. **常规分离路由**：可用 SepFormer-Libri3Mix 输出最多 3 路盲分离候选，再按日志人数、混合相关度与声纹独立性筛选，并用最小二乘恢复幅度。残差明显时继续运行 VoxLock 目标提取、残差锚点和盲剥离；长音频未知人数还会使用多尺度窗口分离。
 5. **定向复核路由**：针对单声道漏人、误拆、回声、短对白、配乐串音、弱对白或真实会议等场景，BVR 会在原混音、活动区间、重建误差和声纹一致性上复核候选；只有通过验证的候选才替换原轨。立体声且声像稳定时，可额外利用左右声道电平差恢复重叠对白。
@@ -43,23 +44,63 @@ PROJECT_DIR/
 7. **背景与事件分类**：对剩余背景用 AudioSet 按 2 秒窗口分类为 music、singing、animal、environment 和 unknown；`background = master - Σ speech.* - music.vocals`，`music.wav` 是伴奏平行视图。
 8. **渲染与记录**：输出母带、全部轨道和 `timeline.json`，并记录实际路由、模型来源、告警和门控统计。
 
+## 持续底噪与独立话轮
+
+- **持续底噪**。默认 `all` 和 `speech` 模式按短块估计各频点的底噪。检测到持续宽带噪声后才加载 GTCRN。模型提供软掩码，输出保留原始相位，并限制高于噪声底的语音频点受到的衰减。相邻块交叉淡化。离线缺少模型、增强后没有语音证据或改动过大时保留原始输入。连续盲分离和声纹库引导跳过这一步。
+- **轮流发言**。默认自适应人数且未指定身份时，检测停顿、复查多人同时活动，并用 ERes2Net-Base 和 WeSpeaker R34-LM 分组。降噪时按同一边界提取原音与增强声纹。边界靠近低能量停顿，邻接片段不重复使用同一段波形。详见[分组与复核](SPEAKER_IDENTITY_REVIEW.md)。
+- **重叠发言**。SepFormer 使用原始混音。长音频按相邻块的共同波形对齐输出次序，无法可靠配对时保留原序。单声道补轨要求多次错位分离得到一致的额外波形，同时排除串音、相同声纹和延时反射。补轨标记为 `sepformer:overlap_complement`。处理完漏人后，至多 8 秒的两至三轨录音可按已有频谱分摊增强差额，只修改已确认的发言区间。无法解释的残差过大时放弃修复。
+- **工程记录**。`metadata.background_reduction_applied` 标明最终候选是否采用了降噪结果。`metadata.separation_route` 为 `diarization:solo_turns` 时表示按独立话轮分轨。极短插话、持续混响、多人同时轻声发言仍可能漏分或错并，建议对照母带和背景试听。
+
 ## 轨道事实与估计
 
 `render_mode` 区分可追溯输出和模型估计：
 
-- `separated_stem`：来自 SepFormer、VoxLock 或 Spleeter 的模型输出。
+- `separated_stem`：经 SepFormer、VoxLock、Spleeter 或 GTCRN 等模型处理的输出。
 - `residual_mix`：`master - Σ speech.* - music.vocals` 的完整背景残差。
-- `region_slice`：背景残差上的时间段切片；动物、环境、警报等尚无通用盲源分离。
+- `region_slice`：原声中的独立话轮，或背景中的动物、环境、警报等时间段切片。
 - `original_master`：未改写的解码母带。
 
-所有轨道都可以在时间线上重叠。重建和固定为 `master ≈ Σ speech.* + music.vocals + background`；`music.wav` 不参与该和。
+背景在母带采样率上计算。默认 `all` 用母带声道均值扣除实际导出的语音和歌声。`speech` 只扣语音。`music.wav` 和事件切片是平行视图，回混时无需再加。若独立背景峰值超过满幅，写出浮点 WAV 以保留反相抵消所需的幅度。常规 PCM 轨的量化会产生微小的重建误差。即使各轨之和准确，背景里也可能残留未能分离的人声。
+
+### 独立混音轨（remix）
+
+`bvr decompose INPUT --single remix --out PROJECT_DIR` 导出可直接相加的对白（可有多位说话人）、歌声、器乐和剩余背景。需要 `bvr[sepformer]` 的 PyTorch 和 BandIt v2 影视模型；离线部署可先执行 `bvr models download --cinematic-vocals`（此外需要常规分轨模型）。GUI 的“处理配置”中可选择“独立混音轨”。默认 `all` 和旧工程的播放方式不变。
+
+算法保留原有的对白和歌声候选，对已有伴奏再过一次影视模型的音乐头，降低其中的非音乐成分，再在已扣除对白/歌声的信号上进行有界时频投影。分块带上下文并交叉淡化；不会把简单的时间切片导出为独立音乐轨。证据不足可以不出歌声/伴奏，不补造声源。`background` 是扣除实际输出后的剩余，而非保证干净的环境声；漏分的人声、音乐和分析带宽以外的内容仍可能留在里面。
+
+新工程在 `metadata.remix_track_ids` 中显式列出参与混音的轨道（不含母带），同一段音频只在总和里计入一次。混音目标是 **母带各声道的算术平均、使用原采样率**，不是原立体声声像；派生轨为 FLOAT WAV，允许瞬时超过 0 dBFS 以避免逐轨削波破坏相加关系。`background` 在母带采样率计算，保留未分配频段与直流。验收时既要检查总和，也要用独立参考验证静音某一轨后目标声是否真的被去除。
+
+复跑对照：`python benchmarks/independent_stems.py SOURCES MODELS NEW_OUTPUT` 在同一版本、同一组权重上分别运行 `all` 和 `remix`，保存每个真实导出的 WAV 与 `scores.json`。`SOURCES` 是 `mandarin_soundtracks.py --extra-pairs` 准备的素材目录。加 `--field-recordings /path/to/ESC-50/audio` 可改跑三段实录环境声控制；脚本固定文件及哈希，不自动下载录音。分数包含逐源 SI-SDR、跨轨投影系数和重建误差；缺轨记录为 null，不是零误差。
+
+### 分阶段计时与 Apple GPU
+
+Apple Silicon 上可在 GUI「处理配置」勾选「Apple GPU 加速多人分轨（MPS）」，或执行 `bvr decompose INPUT --out PROJECT_DIR --single remix --separator-device mps`。仅 SepFormer 使用 GPU；声纹、标签器、BandIt 和 ASR 的设备不变。不减少滑窗、不改人数、不关闭复核。CPU 仍是默认值，适合不支持 MPS 的环境或需要沿用原数值路径的回归。选择 MPS 而设备不可用或盲分离前端启动失败时会报错，不以跳过盲分离代替加速。
+
+`timeline.json` 的 `metadata.stage_seconds` 分别记录音频准备、语音分轨、身份复核、背景/混音、WAV 写出耗时。计时从 `decompose()` 开始，不含构造引擎加载模型、最后写清单或另行运行的 ASR。复测可用 `python benchmarks/decompose_speed.py AUDIO MODELS NEW_OUTPUT --device cpu`，再用同一文件、同一线程数和新目录将 `cpu` 换为 `mps`；脚本另记模型初始化和整体墙钟时间。异设备浮点结果可能略有不同，应同时比较每轨波形、片段边界和声纹决策。
+
+离线工程转写遇到带 clips 的稀疏 WAV 时，仅解码标注附近并保留重采样的滤波上下文；短轨、密集轨和普通媒体使用原路径。`python benchmarks/sparse_asr_speed.py PROJECT MODELS` 可在不写字幕的情况下交替比较全读和稀疏读，核对文字和时间戳。
+
+#### 实测：多人对白和配乐混合的视频
+
+同一台 Apple Silicon Mac，使用离线模型，启用 `remix` 和双模型身份复核。下表区分初始化口径；未运行的组合不从片段外推。
+
+| 对照 | 旧版 CPU（57c55ef） | 新版 CPU | 新版 MPS |
+| --- | ---: | ---: | ---: |
+| 完整 299.166 秒视频，分轨、混音、写 WAV（不含引擎初始化和 ASR） | 1240.119 s | 未重跑 | 570.847 s |
+| 同片开头 42 秒，含引擎初始化，2 线程 | 141.338 s | 133.477 s | 57.652 s |
+
+整片旧值来自同素材、同配置的历史导出；42 秒的新版 CPU/MPS 对照串行运行，每种一次。短片纯 CPU 少用 5.6%，不能据此推断所有文件；短片背景阶段约 16 秒，切换 MPS 并没有缩短它。整片 MPS 下，语音分轨 374.15 秒、身份复核 2.10 秒、背景/混音 190.31 秒。整片仍为六条对白：02 合并 05，其余编号不变；母带逐样本相同，各轨的片段边界一致，派生轨相对 L2 差异最大 0.0552%。这不是所有波形都逐位相同，也不是对未知输入的质量保证。
+
+另以 5 个有独立参考轨的双人、三人中英重叠混音比较 SepFormer 前端，逐说话人 SI-SDR 改善量在 CPU/MPS 间最大差约 0.000025 dB（不是整条流水线的评分）。在六条原视频对白轨上，另用同一个已加载的 SenseVoice 交替执行全读、稀疏、稀疏、全读：均值 2.736 → 2.391 秒，65 条字幕的文字和时间戳一致。字幕耗时不计入表内分轨数据。
 
 ## 关键选项
 
 | 选项 | 说明 |
 | --- | --- |
+| `--identity-review auto\|on\|off` | 独立话轮分组与末端匿名轨复核，默认复用缓存的双模型。[阈值、评测与边界](SPEAKER_IDENTITY_REVIEW.md) |
 | `--num-speakers N` | 已知人数，约束日志聚类数 |
 | `--max-speakers N` | 最大提取轨数，默认 8 |
+| `--no-background-reduction` | 禁用宽带底噪估计和增强，不影响背景导出 |
 | `--speaker-count-mode adaptive\|threshold` | 默认自适应估计；`threshold` 使用旧的固定阈值聚类 |
 | `--min-speaker-eigengap` | 谱间隔接受多人的绝对门槛，默认 `0.01` |
 | `--diarization-boundary-padding` | 日志边界向空白扩展的秒数，默认 `0.25`，设为 `0` 关闭 |

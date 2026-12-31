@@ -94,12 +94,20 @@ class CinematicSeparator:
     @torch.inference_mode()
     def separate(self, audio):
         """对一段 16 kHz 上下文音频用原生 48 kHz 模型做双头分离，返回形状 `(2, len(audio))` 的数组。"""
+        return np.stack(self._separate_heads(audio, ("speechMask", "musicMask")))
+
+    @torch.inference_mode()
+    def music_only(self, audio):
+        """Use the same shared model, but do not synthesize a discarded dialogue stem."""
+        return self._separate_heads(audio, ("musicMask",))[0]
+
+    def _separate_heads(self, audio, heads):
         # 模型原生采样率是 48 kHz，先上采样 3 倍，算完再降回来。
         wave = torch.from_numpy(resample_poly(audio, 3, 1).astype(np.float32))
         spectrum = torch.stft(wave, 2048, 512, window=self.window, return_complex=True)
         state = self._features(spectrum / self.scale)
         result = []
-        for head in ("speechMask", "musicMask"):
+        for head in heads:
             signal = torch.istft(
                 spectrum * self._mask(state, head),
                 2048,
@@ -109,4 +117,4 @@ class CinematicSeparator:
             )
             # 降采样后长度可能差一两个点，裁到原长保证对齐。
             result.append(resample_poly(signal.numpy(), 1, 3)[: len(audio)])
-        return np.stack(result)
+        return result

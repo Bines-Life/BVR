@@ -170,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["campplus", "eres2net_base"],
         default="eres2net_base",
     )
+    decompose.add_argument(
+        "--identity-review",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="匿名话轮分组与末端复核。auto 仅用缓存双模型，on 要求模型就绪，off 关闭",
+    )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
     decompose.add_argument(
@@ -187,6 +193,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="短单声道对白仍混有多人时，额外搜索并核验四至五人；较慢，无需指定人数",
     )
+    decompose.add_argument(
+        "--separator-device",
+        choices=("cpu", "mps"),
+        default="cpu",
+        help="仅为 SepFormer 指定设备；mps 使用 Apple Silicon GPU，CPU 为兼容默认值",
+    )
     decompose.add_argument("--no-blind-speakers", action="store_true")
     decompose.add_argument("--no-music", action="store_true")
     decompose.add_argument("--no-events", action="store_true")
@@ -194,13 +206,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--single",
         choices=SINGLE_MODES,
         default="all",
-        help="输出分轨模式：speech 仅说话人轨与背景残差；vocal 仅歌声轨；all 输出完整工程",
+        help="speech 仅对白及残差；vocal 仅歌声；all 为传统多视图工程；remix 导出可相加的对白、歌声、伴奏及剩余背景（需 BandIt 模型）",
     )
     _add_context_options(decompose)
     decompose.add_argument(
         "--no-extraction-consistency",
         action="store_true",
         help="关闭提取轨与声纹簇原型的一致性检查",
+    )
+    decompose.add_argument(
+        "--no-background-reduction",
+        action="store_true",
+        help="关闭常规分轨前的持续背景降噪",
     )
     decompose.add_argument(
         "--no-crosstalk-gating",

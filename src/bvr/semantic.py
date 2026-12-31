@@ -127,6 +127,20 @@ class SemanticAssessor:
             return SemanticAssessment()
         return classify_probabilities(probabilities)
 
+    def speech_probability(
+        self, samples: np.ndarray, sample_rate: int = 16000
+    ) -> float:
+        """Same speech score as assess(), without clipping and sorting every non-speech label."""
+        values = self.probabilities(samples, sample_rate)
+        return max(
+            (
+                float(np.clip(p, 0.0, 1.0))
+                for label, p in values.items()
+                if label.casefold().strip() in _SPEECH_LABELS
+            ),
+            default=0.0,
+        )
+
     def probabilities(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> dict[str, float]:

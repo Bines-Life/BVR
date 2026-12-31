@@ -185,15 +185,8 @@ class BackgroundRenderingMixin(_DecomposerContext):
             > 1e-4 * np.linalg.norm(mixture_scaled)
         )
         if has_background or keep_quiet_bed:
-            background_models = (
-                music_first.background_models
-                if music_first is not None
-                else tuple(
-                    ("voxlock",)
-                    if getattr(self, "_extractor", None) is not None
-                    else ()
-                )
-            )
+            # 常规背景是母带与前景之差，提取模型由实际使用它的语音轨记录。
+            background_models = music_first.background_models if music_first else ()
             background_notes = (
                 (
                     (

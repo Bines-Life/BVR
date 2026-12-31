@@ -14,6 +14,7 @@ from .types import _MusicFirstState
 if TYPE_CHECKING:
     from ..config import EngineConfig
     from ..embedding import SpeakerEmbedder
+    from ..enhance import GtcrnDenoiser
     from ..gallery import Gallery
     from ..models import ModelPaths
     from ..semantic import SemanticAssessor
@@ -45,6 +46,8 @@ class _DecomposerContext:
     _speaker_model_sha256: str
     _embedder: SpeakerEmbedder
     _segmenter: SileroSegmenter
+    _background_denoiser: GtcrnDenoiser | None = None
+    _pending_speech_bus: np.ndarray | None = None
     _semantic: SemanticAssessor | None
     _diarizer: SherpaDiarizer | None
     _extractor: TargetSpeakerExtractor | None
