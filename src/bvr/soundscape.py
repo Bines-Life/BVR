@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ._audio_clock import integer, sample_grid, seconds
+from ._audio_clock import finite_real, integer, sample_grid, seconds
 from ._soundscape_taxonomy import family_scores
 from .audio import _sample_rate
 from .semantic import SemanticAssessor
@@ -118,6 +118,17 @@ class SoundscapeAnalyzer:
                 # 首尾窗口不足整窗时补零，模型输入长度必须固定。
                 window = np.pad(window, (0, target - len(window)))
             probabilities = self.assessor.probabilities(window, sample_rate)
+            # 额外复核须有可靠的竞争分数，损坏或非有限值不能当作无干扰。
+            if normalization is not None and (
+                not isinstance(probabilities, dict)
+                or any(
+                    not isinstance(label, str)
+                    or not label.strip()
+                    or not 0 <= finite_real(score, "标签概率") <= 1
+                    for label, score in probabilities.items()
+                )
+            ):
+                raise ValueError("导出背景的标签概率无效")
             scores = family_scores(probabilities)
             # speech 单独拎出来汇报，不参与后面「非语音 family」的竞争。
             speech = scores.pop("speech")

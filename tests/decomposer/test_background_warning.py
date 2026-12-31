@@ -133,3 +133,55 @@ def test_unconfirmed_background_checks_each_hop_once(engine):
     engine._semantic.probabilities.return_value = {"Speech": 0.86, "Music": 0.80}
     assert not engine._export_has_speech(data, RATE, 1, 0)
     assert engine._semantic.probabilities.call_count == 86
+
+
+@pytest.mark.parametrize(
+    "hop, start, count, stride",
+    [(4800, 6, 5, 1), (1600, 8, 15, 1), (4800, 5, 5, 2), (240, 11, 100, 3)],
+)
+@pytest.mark.parametrize(
+    "delta,minimum,warn", [(0, 1.5, True), (-1, 1.5, False), (0, 1.500001, False)]
+)
+def test_threshold_counts_actual_samples_across_noncontiguous_hops(
+    engine, hop, start, count, stride, delta, minimum, warn
+):
+    # 多段累计正好 24000 点。浮点秒累加曾随起点不同漏掉 1.5 秒。
+    recorded = range(start, start + count * stride, stride)
+    end = recorded[-1] + 1
+    audio = np.full(hop * end + delta, 0.04, dtype="f")
+    frames = [
+        SoundscapeFrame(i * hop / RATE, (i + 1) * hop / RATE, "unknown", 0, 0.91)
+        for i in recorded
+    ]
+    assert _has_background_speech(frames, audio, RATE, 1, minimum) is warn
+    engine.config = DecompositionConfig(
+        auto_download=False,
+        event_hop_seconds=hop / RATE,
+        min_speaker_track_seconds=minimum,
+    )
+    engine._semantic.probabilities.side_effect = [
+        {"Speech": 0.91 if i in recorded else 0.0} for i in range(end)
+    ]
+    assert engine._export_has_speech(audio, RATE, 1, 0) is warn
+    assert engine._semantic.probabilities.call_count == end
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        {None: 0.8},
+        {"Speech": None},
+        {"Speech": np.array([0.8, 0.5])},
+        {"Speech": 10**888},
+        {"Speech": 1.0, "Music": np.nan},
+        {"Speech": True},
+        {"Speech": "0.87"},
+        {"Speech": 0.9, "Music": -0.01},
+    ],
+)
+def test_invalid_extra_tagger_response_is_not_evidence(engine, bad):
+    engine._semantic.probabilities.side_effect = [{"Speech": 0.9}, bad]
+    audio = np.full(2 * RATE, 0.04, dtype="f")
+    assert not engine._export_has_speech(audio, RATE, 1, 0)

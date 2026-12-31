@@ -580,6 +580,63 @@ def reporting(engines):
     return split, asr
 
 
+def test_long_background_review_cancels_before_last_window_and_retries(
+    reporting, tmp_path, monkeypatch
+):
+    pipeline = BVRPipeline()
+    engine = pipeline._decomposer = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(auto_download=False)
+    engine._request_lock, engine._request_thread = RLock(), local()
+    engine._progress_callback = None
+    engine._semantic = Mock()
+    calls = 0
+    cancel = Event()
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: calls * 0.025
+    monkeypatch.setattr("bvr.progress.time", clock)
+    monkeypatch.setattr("bvr.decomposer.background_rendering.time", clock)
+
+    def predict(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 5:
+            cancel.set()
+        return {"Speech": 0.01}
+
+    def render(source, stage, name):
+        project = TimelineProject(source_name="recording")
+        stage.reserve("timeline.json").write_text(
+            json.dumps(project.to_dict()), encoding="utf-8"
+        )
+        engine._review_pruned_background = True
+        engine._progress_start("write")
+        assert not engine._export_has_speech(source[0], source[1], 1, 0)
+        return project
+
+    engine._semantic.probabilities.side_effect = predict
+    engine._render_project = render
+    source = np.full(30 * 16000 + 1, 0.04, dtype="f"), 16000
+    out = tmp_path / "output"
+    events = []
+    with pytest.raises(PipelineCancelledError):
+        pipeline.process(source, out, progress=events.append, cancel=cancel)
+    assert 5 <= calls < 9
+    assert not any(tmp_path.iterdir())
+    assert not engine._review_pruned_background
+    reporting[1].transcribe_project.assert_not_called()
+    assert not any(e.fraction == 1.0 for e in events)
+
+    previous = calls
+    cancel.clear()
+    events.clear()
+    pipeline.process(source, out, progress=events.append, cancel=cancel)
+    assert calls - previous == 31  # 包含最后不足一秒的时间格
+    assert 2 < sum(e.busy and e.stage == "write" for e in events) < 20
+    fractions = [e.fraction for e in events]
+    assert fractions == sorted(fractions) and fractions.count(1.0) == 1
+    assert list(tmp_path.iterdir()) == [out]
+
+
 def test_pipeline_progress_only_completes_after_publish(reporting, tmp_path):
     pipeline = BVRPipeline()
     target = tmp_path / "ready"

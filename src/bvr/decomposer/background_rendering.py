@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterable, Iterator
 
 import numpy as np
@@ -12,6 +13,7 @@ from ..audio import (
     rms_dbfs,
 )
 from ..errors import AudioLoadError, ModelError
+from ..progress import ProgressTracker
 from ..soundscape import (
     EventRegion,
     SoundscapeAnalyzer,
@@ -46,7 +48,8 @@ def _has_background_speech(
     dc: float = 0.0,
 ) -> bool:
     """按原始电平累计不重叠的时间格。只还原当前格，避免逐帧复制整段。"""
-    duration = 0.0
+    # 分散时间格的浮点秒差相加会在 1.5 秒边缘漏掉一个判定。
+    evidence_samples = 0
     safe_gain = gain if gain > 1e-12 else 1.0
     for frame in frames:
         if not (
@@ -56,13 +59,15 @@ def _has_background_speech(
             continue
         first = max(0, round(frame.start * rate))
         last = min(len(samples), round(frame.end * rate))
+        if last <= first:
+            continue
         block = samples[first:last]
         if dc:
             block = np.subtract(block, dc, dtype=np.float32)
         level = rms_dbfs(block if safe_gain == 1.0 else block / safe_gain)
         if level is not None and level >= -55.0:
-            duration += frame.end - frame.start
-            if duration >= max(1.5, min_seconds):
+            evidence_samples += last - first
+            if evidence_samples / rate >= max(1.5, min_seconds):
                 return True
     return False
 
@@ -99,18 +104,38 @@ class BackgroundRenderingMixin(_DecomposerContext):
             stream = analyzer._iter_frames(
                 aligned, self.sample_rate, normalization=(dc, gain)
             )
+            index = 0
+            last_update = 0.0
             while True:
                 try:
                     frame = next(stream, None)
-                except (ModelError, OSError, RuntimeError, ValueError):
+                except (
+                    ModelError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    OverflowError,
+                    AttributeError,
+                ):
                     logging.getLogger(__name__).warning(
                         "背景语音复核失败", exc_info=True
                     )
                     return
                 if frame is None:
                     return
+                # 不同窗使用不同的进度消息，避免去重吞掉长任务的取消检查。
                 # 回调可取消工程或抛出异常，不能被可选的标签检查捕获。
-                self._progress_update("write", None, "正在复核导出背景中的语音")
+                index += 1
+                now = time.monotonic()
+                if (
+                    index == 1
+                    or now - last_update >= ProgressTracker.MIN_INTERVAL_SECONDS
+                ):
+                    self._progress_update(
+                        "write", None, f"正在复核导出背景中的语音（第 {index} 窗）"
+                    )
+                    last_update = now
                 yield frame
 
         return _has_background_speech(
