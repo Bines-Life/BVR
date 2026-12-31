@@ -114,6 +114,34 @@ def test_context_for_automatic_detection_is_unchanged():
     np.testing.assert_array_equal(chunk, 1)
 
 
+@pytest.mark.parametrize("clock", [np.int16, np.uint16, np.int32, np.uint32, np.uint64])
+def test_fixed_width_milliseconds_do_not_overflow(tmp_path, clock):
+    rate = 44100
+    pcm = np.full(12 * rate, 0.25, dtype=np.float32)
+    path = tmp_path / "selected.wav"
+    sf.write(path, pcm, rate, subtype="FLOAT")
+    clips = [TimelineClip(clock(10000), clock(11000))]
+    ((left, expected),) = _blocks((pcm, rate), [TimelineClip(10000, 11000)])
+    assert left == 9900 * 16 and np.count_nonzero(expected) == 16000
+    with np.errstate(over="raise"):
+        for source in (path, (pcm, rate)):
+            ((start, samples),) = _blocks(source, clips)
+            assert type(start) is int and start == left
+            np.testing.assert_array_equal(samples, expected)
+
+
+def test_sdk_clip_bounds_are_cropped_but_never_silently_rounded():
+    source = (np.ones(16000, dtype=np.float32), 16000)
+    clips = [TimelineClip(-800, 20), TimelineClip(990, 10**60)]
+    first, last = _blocks(source, clips)
+    assert first[0] == 0 and np.count_nonzero(first[1]) == 320
+    assert last[0] == 890 * 16 and np.count_nonzero(last[1]) == 160
+    assert _blocks(source, [TimelineClip(1500, 10**60)]) == []
+    for invalid in (False, np.bool_(True), 0.5):
+        with pytest.raises(TypeError):
+            _blocks(source, [TimelineClip(invalid, 100)])
+
+
 def test_long_window_and_tail_are_identical_with_noisy_gap_or_silence(tmp_path):
     # 合窗后含边距共 30.001 秒。间隙位于低能量切点搜索区间内。
     rate = 16000

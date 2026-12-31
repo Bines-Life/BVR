@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from math import isfinite
@@ -65,6 +66,13 @@ def _only_punctuation(text: str) -> bool:
         char in _SENTENCE_PUNCTUATION or char.isspace() or category(char) == "Cf"
         for char in text
     )
+
+
+def _clip_sample(ms: int) -> int:
+    # NumPy 整数直接乘采样率会按原位宽溢出。先取 Python 整数，不截断小数。
+    if isinstance(ms, (bool, np.bool_)):
+        raise TypeError("clips 的时间必须是整数毫秒")
+    return operator.index(ms) * (RATE // 1000)
 
 
 def _has_varying_pitch(local: np.ndarray, peak: float) -> bool:
@@ -245,7 +253,9 @@ class Transcriber:
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
         if clips is not None:
-            regions = [(c.start_ms * 16, c.end_ms * 16) for c in clips]
+            regions = [
+                (_clip_sample(c.start_ms), _clip_sample(c.end_ms)) for c in clips
+            ]
             blocks, duration = clip_windows(source, regions)
         else:
             audio = load_audio(source, target_rate=RATE)
