@@ -28,8 +28,13 @@ def _scores(engine: _DecomposerContext, x: np.ndarray) -> dict[str, float]:
     if not np.isfinite(x).all() or np.linalg.norm(x) < 1e-5:
         raise ValueError("无可复核的人声或伴奏")
     raw = engine._semantic.probabilities(normalize_level(x), engine.sample_rate)
-    if not {"Speech", "Music", "Singing"} <= raw.keys() or not all(
-        0 <= score <= 1 for score in raw.values()
+    if (
+        not isinstance(raw, dict)
+        or not {"Speech", "Music", "Singing"} <= raw.keys()
+        or not all(
+            isinstance(score, (int, float, np.integer, np.floating)) and 0 <= score <= 1
+            for score in raw.values()
+        )
     ):
         raise ValueError("音频标签证据不完整")
     return family_scores(raw)
@@ -61,7 +66,7 @@ def _speech_score(
 def _confirmed_activity(engine: _DecomposerContext, y: np.ndarray) -> bool:
     """两个不同位置的单人帧和 VAD 要在同一批采样上覆盖发言主体。"""
     rate = engine.sample_rate
-    supported = shared_activity(engine, [y], (1,), fixed_slots=True)
+    supported = shared_activity(engine, [y], (1,), fixed_slots=(0,))
     if supported is None:
         return False
     common = np.zeros(len(y), dtype=bool)

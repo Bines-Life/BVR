@@ -168,7 +168,8 @@ def recover_music_overlap(
             for t in edits.tracks:
                 edits.residual -= t.audio
             models.append("convtasnet-libri3mix-16k")
-            accepted.extend(state.speech_intervals)
+            # 与局部恢复一样，此字段记录新波形替换的范围。
+            accepted.append((0.0, len(mix) / rate))
     if accepted:
         # 拿整段录音和最初那版独立 vocal 估计比残差，别只比新两条 stem 自己的和，
         # 那样等于拿自己的答案批自己的卷子，漏掉的语音根本看不出来喵。

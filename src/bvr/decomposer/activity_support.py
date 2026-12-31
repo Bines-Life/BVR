@@ -12,7 +12,7 @@ def shared_activity(
     signals: list[np.ndarray],
     expected: tuple[int, ...],
     *,
-    fixed_slots: bool = False,
+    fixed_slots: tuple[int, ...] = (),
 ) -> np.ndarray | None:
     """返回所有观测都达到目标人数的采样点。出现更多人或网格缺失则放弃。"""
     diarizer = engine._diarizer
@@ -29,7 +29,9 @@ def shared_activity(
             return None
         labels, centers, hop = reading
         if (
-            centers.ndim != 1
+            not isinstance(centers, np.ndarray)
+            or not isinstance(labels, np.ndarray)
+            or centers.ndim != 1
             or not centers.size
             or centers.dtype.kind not in "iu"
             or labels.ndim != 3
@@ -48,9 +50,10 @@ def shared_activity(
             return None
         count = labels.sum(axis=2)
         target = np.asarray(expected)[:, None]
-        if np.any(count > target) or (
-            fixed_slots
-            and not np.array_equal(labels.any(axis=1).sum(axis=1), target[:, 0])
+        # pyannote 的同帧人数有上限。还要检查指定输入在整窗内是否
+        # 轮流激活了更多说话人，避免两个人同时发声时漏掉换人的第三个。
+        if np.any(count > target) or any(
+            labels[i].any(axis=0).sum() != expected[i] for i in fixed_slots
         ):
             return None
         mask = np.zeros(size, dtype=bool)

@@ -28,7 +28,12 @@ ORIGIN = "sepformer:continuous_music_overlap"
 
 def _corroborated(images: np.ndarray, estimate: np.ndarray, rate: int) -> bool:
     """另一组独立估计必须解释两条对白和伴奏，不能以同一通道重复作证。"""
-    if estimate.shape != images.shape or not np.isfinite(estimate).all():
+    if (
+        not isinstance(estimate, np.ndarray)
+        or estimate.dtype.kind not in "if"
+        or estimate.shape != images.shape
+        or not np.isfinite(estimate).all()
+    ):
         return False
     scores = np.array([[correlation(a, b) for b in estimate] for a in images])
     order = np.argmax(scores, axis=1)
@@ -55,9 +60,36 @@ def _role_evidence(engine: _DecomposerContext, images: np.ndarray) -> bool:
     return True
 
 
+def _local_support(
+    old: np.ndarray, images: np.ndarray, rate: int, min_dbfs: float
+) -> bool:
+    """旧片段整体拟合良好仍可能漏掉一个词。重叠短窗逐一复核，包含末窗。"""
+    width, hop = round(0.080 * rate), round(0.020 * rate)
+    last = len(old) - width
+    for start in (*range(0, last, hop), last):
+        part = slice(start, start + width)
+        signal = old[part]
+        level = rms_dbfs(signal)
+        if level is None or level < min_dbfs:
+            continue
+        basis = images[:, part].T
+        energy = float(signal @ signal)
+        # 伴奏能解释局部串音，但不能为两路对白同时近乎静音提供依据。
+        if np.sum(basis[:, :2] ** 2) < energy / 64:
+            return False
+        gains = np.linalg.lstsq(basis, signal, rcond=None)[0]
+        residual = signal - basis @ np.clip(gains, 0.0, 1.5)
+        if not residual @ residual <= 0.5 * energy:
+            # 旧片段刚过门槛时，拟合余量可能已低于可成轨电平。
+            missing = rms_dbfs(residual)
+            if missing is None or not missing < min_dbfs:
+                return False
+    return True
+
+
 def _preserved(
     engine: _DecomposerContext,
-    voices: np.ndarray,
+    images: np.ndarray,
     tracks: list[_SpeechCandidate],
 ) -> bool:
     """两路声纹应全程稳定。每一条旧发言都必须保留对应的声音和身份。"""
@@ -73,6 +105,7 @@ def _preserved(
             raise ValueError("声纹无效")
         return v
 
+    voices = images[:2]
     centers = [vectors(x) for x in voices]
     if not all(
         correlation(a, b) < ceiling
@@ -105,6 +138,10 @@ def _preserved(
         for start, end, _ in track.clips:
             region = slice(round(start * rate), round(end * rate))
             old = track.audio[region]
+            if not _local_support(
+                old, images[:, region], rate, engine.config.min_track_rms_dbfs
+            ):
+                return False
             design = voices[:, region].T
             weights, _, rank, _ = np.linalg.lstsq(design, old, rcond=None)
             if (
@@ -159,12 +196,18 @@ def continuous_pair(
         or any(not (0 <= s < e <= duration and e - s >= 0.6) for s, e in turns)
         or merge_intervals(turns) != merge_intervals(state.speech_intervals)
         or any(abs(b - c) > 1 / rate for (_, b), (c, _) in pairwise(turns))
-        or not state.mixture_frames
-        or any(
-            not 0 <= dict(frame.scores).get("singing", 1) < 0.15
-            for frame in state.mixture_frames
-        )
     ):
+        return None
+    last = 0
+    for frame in state.mixture_frames:
+        if (
+            not 0 <= frame.start < frame.end <= duration
+            or round(frame.start * rate) != last
+            or not 0 <= dict(frame.scores).get("singing", 1) < 0.15
+        ):
+            return None
+        last = round(frame.end * rate)
+    if last != len(mix):
         return None
     try:
         bed = _scores(engine, state.accompaniment_scaled)
@@ -190,9 +233,13 @@ def continuous_pair(
             engine,
             [normalize_level(x) for x in (mix, state.vocals_scaled, *images[:2])],
             (2, 2, 1, 1),
+            # 原混音及独立人声只能检出两个人。已分离轨的静音可能导致
+            # 同一个人换槽，按单帧人数和两种声纹模型复核这些轨。
+            fixed_slots=(0, 1),
         )
         if common is None:
             return None
+        covered = np.zeros(len(mix), dtype=bool)
         for t in pair.speakers:
             active = np.zeros(len(mix), dtype=bool)
             for s, e, _ in t.clips:
@@ -203,6 +250,9 @@ def continuous_pair(
             if level is None or not level >= cfg.min_track_rms_dbfs:
                 return None
             common &= active
+            covered |= active
+        if any(not covered[round(s * rate) : round(e * rate)].all() for s, e in turns):
+            return None
         if common.mean() < 0.40 or any(
             x.mean() < 0.25 for x in np.array_split(common, 2)
         ):
@@ -218,7 +268,7 @@ def continuous_pair(
         witness = wide.separate(mix)
         if witness is None or not _corroborated(images, witness, rate):
             return None
-        if not _preserved(engine, images[:2], tracks):
+        if not _preserved(engine, images, tracks):
             return None
     except (BvrError, OSError, RuntimeError, ValueError, np.linalg.LinAlgError):
         return None
