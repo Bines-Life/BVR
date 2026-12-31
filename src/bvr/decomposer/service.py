@@ -40,6 +40,7 @@ from ..models import (
     speaker_model_components,
 )
 from ..models.storage import resolve_models_dir
+from ..models.sync import sepformer_uninstalled
 from ..progress import ProgressCallback, ProgressStage, ProgressTracker
 from ..semantic import SemanticAssessor
 from ..separation import (
@@ -102,6 +103,25 @@ from .turn_recovery import recover_turns
 from .types import _MusicFirstState, _RenderedTrack
 from .vocal_bus import recover_vocal_dialogue
 from .window_candidate_pruning import WindowCandidatePruningMixin
+
+
+def _allow_offline_separator_fallback(config: DecompositionConfig) -> bool:
+    """普通 CPU 离线任务须有完整的说话人分段和 VoxLock 路线才可回退。"""
+    return (
+        not config.auto_download
+        and config.provider == "cpu"
+        and config.separator_device == "cpu"
+        and config.single in ("all", "speech")
+        and config.num_speakers == -1
+        and config.enable_diarization
+        and config.enable_target_extraction
+        and config.enable_blind_speaker_discovery
+        and not config.continuous_sepformer_stems
+        and not config.gallery_guided
+        and not config.refine_crowded_speech
+        and not config.recover_dialogue_gaps
+        and not config.cinematic_vocals
+    )
 
 
 def _select_single_tracks(
@@ -183,11 +203,16 @@ class Decomposer(
         self._progress_start("prepare", "正在检查模型")
         self._progress_update("prepare", None, "正在检查或下载模型")
         cfg = self.config
-        # 只有装了 torch 和 speechbrain 才真正启用盲分离，否则悄悄降级喵。
+        # 宿主可能因其他业务安装了 Torch 和 SpeechBrain，但只分发核心模型。
         use_blind_separation = (
             cfg.enable_blind_speaker_separation
             and find_spec("torch") is not None
             and find_spec("speechbrain") is not None
+        )
+        missing_separator = (
+            use_blind_separation
+            and _allow_offline_separator_fallback(cfg)
+            and sepformer_uninstalled(self._models_dir)
         )
         components = speaker_model_components(cfg.voiceprint_model)
         # 音乐和歌声同样需要 AudioSet 的分类证据，与是否导出环境事件轨无关。
@@ -206,7 +231,7 @@ class Decomposer(
             include_semantic=needs_semantic,
             include_diarization=cfg.enable_diarization,
             include_target_extraction=cfg.enable_target_extraction,
-            include_blind_separation=use_blind_separation,
+            include_blind_separation=use_blind_separation and not missing_separator,
             include_music_separation=cfg.enable_music_separation,
             include_eres2net=(
                 "eres2net_base" in components
@@ -288,7 +313,11 @@ class Decomposer(
                 if cfg.separator_device != "cpu":
                     raise ModelError("显式 GPU 分离需要安装 bvr[sepformer] 并准备模型")
                 self._blind_separation_warning = (
-                    "blind_speaker_separation_unavailable:install bvr[sepformer]"
+                    "blind_speaker_separation_unavailable:缺少 SepFormer 权重，"
+                    "未启用盲分离，重叠语音可能漏拆或误拆。"
+                    "请运行 bvr models download 后重新创建实例"
+                    if missing_separator
+                    else "blind_speaker_separation_unavailable:install bvr[sepformer]"
                 )
             else:
                 try:

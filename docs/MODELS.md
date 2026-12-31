@@ -30,6 +30,20 @@ ASR 模型不随默认的 `bvr models download` 下载，单独运行 `bvr model
 
 `Transcriber.open_stream()` 每次创建新检测器前都会只读复验 Silero VAD 权重。缺失或损坏会抛出 `ModelUnavailableError` 或 `ModelChecksumError`。启用流式语义门控时，实例在首次开流时再校验 AudioSet 模型和标签表。两者都没安装时直接使用 VAD 和时长上限。安装不完整、校验失败或标签器加载失败时记录一次告警并使用同样的回退方式。修复缓存后请新建实例以启用门控。`stream_semantic=False` 会跳过这些可选文件。开流不会触发下载。
 
+## 离线使用 SepFormer
+
+`enable_blind_speaker_separation=True` 是默认值，表示可用时启用。关闭时跳过 SepFormer。CPU 缺少 Torch 或 SpeechBrain 时，分轨器沿用已有的安装提示。显式选择 MPS 时必须能启动对应的分离器。
+
+Python 依赖已装好、`sepformer_libri3mix` 下四个文件都未安装时，以下条件同时满足才允许继续分轨。
+
+- 离线，推理和分离设备均为 CPU，`single` 为 `all` 或 `speech`，人数自动估计。
+- 说话人分段、目标提取和盲发现均开启，所需的核心模型通过校验。
+- 未请求连续 SepFormer 音轨、声纹库引导、拥挤语音精修、对白缺口补全或影视歌声复核。
+
+这时可用说话人分段和 VoxLock 处理对白，但重叠发言可能漏拆或误拆。工程的 `warnings` 会带有 `blind_speaker_separation_unavailable:` 提示，`metadata.separator_device` 为 `null`。需要盲分离时请在部署前运行 `bvr models download` 并重新创建实例。仅用 ConvTasNet 宽带权重无法代替 SepFormer。宽带模型仍按需校验和加载。
+
+分轨器探测到 Python 依赖、准备启用 SepFormer 时，离线缓存中部分文件缺失、链接失效或校验不通过均会报错。直接调用 `ensure_models(include_blind_separation=True, download=False)` 也始终要求四个文件齐全且校验通过。
+
 ## 固定校验值
 
 | 文件 | 字节数 | SHA-256 |
