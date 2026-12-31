@@ -16,6 +16,7 @@ import numpy as np
 import sherpa_onnx
 
 from .._audio_clock import finite_real, integer, offset_millis
+from .._options import boolean
 from .._pitch import pitch_periods
 from ..audio import AudioInput, load_audio
 from ..config import EngineConfig
@@ -168,6 +169,9 @@ class Transcriber:
         自动退回 VAD 加单段上限的行为。``stream_semantic_policy`` 可调整窗口、
         阈值和最短确认时长。
         """
+        auto_download = boolean(auto_download, "auto_download")
+        use_itn = boolean(use_itn, "use_itn")
+        stream_semantic = boolean(stream_semantic, "stream_semantic")
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
         num_threads = integer(num_threads, "num_threads")
@@ -253,8 +257,7 @@ class Transcriber:
         没给 clips 时由 Silero 检测语音区间。若已确认整段低电平录音含有人声，
         可用 quiet_vad=True 仅提高本次检测的输入电平。变速机械声仍可能误触发。
         """
-        if not isinstance(quiet_vad, bool):
-            raise TypeError("quiet_vad 必须是布尔值")
+        quiet_vad = boolean(quiet_vad, "quiet_vad")
         if quiet_vad and clips is not None:
             raise ValueError("指定 clips 后不运行语音检测，不能同时启用 quiet_vad")
         offset_ms = offset_millis(offset_ms)
@@ -501,6 +504,7 @@ class Transcriber:
         progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """返回带逐轨字幕的工程。write=False 时只读。progress 只覆盖本次工程。"""
+        write = boolean(write, "write")
         if self._project_progress is None:
             return write_project_transcript(self, project, write=write)
         # 同一回调可以发起嵌套转写。内层未指定回调时只读构造参数，

@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 
+from .._options import boolean
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import (
     ASR_CORE_ASSETS,
@@ -128,6 +129,8 @@ def ensure_asr_models(
     必装 `ASR_CORE_ASSETS`（SenseVoice 模型、词表与 VAD）。默认还会安装 AudioSet
     音效标签器，供流式转写识别纯背景/纯音乐；`include_semantic=False` 可跳过它。
     """
+    download = boolean(download, "download")
+    include_semantic = boolean(include_semantic, "include_semantic")
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None
@@ -174,6 +177,24 @@ def ensure_models(
     `include_target_extraction`（VoxLock）、`include_music_separation`（Spleeter）
     以压缩包形式安装。`download=False` 时只读校验，不创建目录或下载锁。
     """
+    download = boolean(download, "download")
+    include_denoiser = boolean(include_denoiser, "include_denoiser")
+    include_semantic = boolean(include_semantic, "include_semantic")
+    include_diarization = boolean(include_diarization, "include_diarization")
+    include_target_extraction = boolean(
+        include_target_extraction, "include_target_extraction"
+    )
+    include_blind_separation = boolean(
+        include_blind_separation, "include_blind_separation"
+    )
+    include_wideband = boolean(include_wideband, "include_wideband")
+    include_cinematic = boolean(include_cinematic, "include_cinematic")
+    include_music_separation = boolean(
+        include_music_separation, "include_music_separation"
+    )
+    include_eres2net = boolean(include_eres2net, "include_eres2net")
+    include_wespeaker_en = boolean(include_wespeaker_en, "include_wespeaker_en")
+    include_titanet = boolean(include_titanet, "include_titanet")
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None
@@ -288,6 +309,7 @@ def wideband_checkpoint(
     校验通过返回路径；`download=False` 时缺了就返回 `None`，等于告诉调用方
     “旧的离线缓存也能凑合用”；`download=True` 时才加锁补齐。
     """
+    download = boolean(download, "download")
     path = root / asset.filename
     if _matches(path, asset):
         return path

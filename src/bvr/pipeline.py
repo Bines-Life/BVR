@@ -13,6 +13,7 @@ from tempfile import mkdtemp
 from threading import Event, RLock, local
 from typing import Any
 
+from ._options import boolean
 from .audio import AudioInput
 from .decomposer import Decomposer, DecompositionConfig
 from .decomposer.publication import _publish_new
@@ -138,14 +139,15 @@ class BVRPipeline:
 
         if config is None:
             config = DecompositionConfig(auto_download=False)
+        elif not issubclass(type(config), DecompositionConfig):
+            raise TypeError("config 必须是 DecompositionConfig 或 None")
         if config.overwrite:
             raise ValueError("BVRPipeline 只创建新工程，不支持 overwrite=True")
         if config.single == "vocal":
             raise ValueError("single='vocal' 不输出可供转写的 speech 轨道")
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
-        if not isinstance(use_itn, bool):
-            raise TypeError("use_itn 必须是布尔值")
+        use_itn = boolean(use_itn, "use_itn")
 
         root = resolve_models_dir(models_dir)
         self._lock = RLock()

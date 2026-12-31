@@ -7,6 +7,7 @@ from typing import cast
 
 import numpy as np
 
+from .._options import boolean
 from ..audio import AudioInput
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS
 from ..embedding import mean_cosines_to_others, mean_pairwise_cosine, weighted_aggregate
@@ -30,6 +31,7 @@ class _EngineEnrollmentMixin(_EngineState):
         metadata: dict | None = None,
     ) -> EnrollmentResult:
         """用一段或多段音频给 `speaker_id` 注册/替换声纹，返回注册结果喵。"""
+        replace = boolean(replace, "replace")
         # 裸数组不能独立构成一条录音。采样率与 analyze 共用解码器校验。
         is_rate_tuple = (
             isinstance(sources, tuple)
