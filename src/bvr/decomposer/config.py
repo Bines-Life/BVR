@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from math import isfinite
 
-from .._audio_clock import sample_grid, seconds
+import numpy as np
+
+from .._audio_clock import finite_real, integer, sample_grid, seconds
+from .._options import boolean
 from ..config import SPEAKER_MODELS
 from ..speaker_clustering import SPEAKER_COUNT_MODES
 from .constants import _MUSIC_FIRST_SPEAKER_SIMILARITY
@@ -87,8 +91,38 @@ class DecompositionConfig:
 
     enable_background_reduction: bool = True
 
+    def _normalize_options(self) -> None:
+        """在组合判断和模式自动设置之前检查宿主传入的每个标量。"""
+        # 此配置的每个字段都有同类型的 Python 标量默认值。遍历声明，保证
+        # 新增开关和数值也会先校验，避免漏掉某个可触发下载或写入的选项。
+        for option in fields(DecompositionConfig):
+            name = option.name
+            value = getattr(self, name)
+            kind = type(option.default)
+            if kind is bool:
+                value = boolean(value, name)
+            elif kind is int:
+                value = integer(value, name)
+                if value > 2**31 - 1:
+                    raise ValueError(f"{name} 超出原生 32 位整数范围")
+            elif kind is float:
+                if isinstance(value, np.timedelta64):
+                    raise ValueError(f"{name} 必须是有限实数")
+                if name.endswith("_seconds"):
+                    value = seconds(value, name)
+                else:
+                    value = finite_real(value, name)
+            elif kind is str:
+                if not isinstance(value, str):
+                    raise ValueError(f"{name} 必须是字符串")
+                value = str.__str__(value)
+            object.__setattr__(self, name, value)
+
     def __post_init__(self) -> None:
-        """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
+        """校验开关类型、数值和组合约束，避免加载模型后才发现配置错误。"""
+        self._normalize_options()
+        if not self.provider.strip():
+            raise ValueError("provider must not be empty")
         if self.separator_device not in ("cpu", "mps"):
             raise ValueError("separator_device 必须是 cpu 或 mps")
         if self.separator_device != "cpu" and not self.enable_blind_speaker_separation:
@@ -139,13 +173,23 @@ class DecompositionConfig:
             "extraction_consistency_margin",
             "music_first_speaker_similarity",
         ):
-            value = float(getattr(self, name))
+            value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} must be between 0 and 1")
+        # 指定人数的日志分段后端以 float32 秒数接收这两个参数。
+        native = np.finfo(np.float32)
+        lo, hi = float(native.smallest_subnormal), float(native.max)
+        if not lo <= self.min_duration_on <= hi:
+            raise ValueError("min_duration_on 必须是正的有限时长")
+        if not 0 <= self.min_duration_off <= hi:
+            raise ValueError("min_duration_off 必须是非负有限时长")
+        # 淡入淡出先乘采样率再除以 1000，检查到支持的最高母带采样率。
+        if self.fade_ms < 0 or not isfinite(self.fade_ms * 768000):
+            raise ValueError("fade_ms 必须非负且能换算为采样点")
         if self.min_speaker_track_seconds <= 0 or self.min_event_track_seconds <= 0:
             raise ValueError("Minimum track durations must be positive")
-        window = seconds(self.event_window_seconds, "event_window_seconds")
-        hop = seconds(self.event_hop_seconds, "event_hop_seconds")
+        window = self.event_window_seconds
+        hop = self.event_hop_seconds
         if window <= 0 or hop <= 0:
             raise ValueError("Event window and hop must be positive")
         if self.enable_event_tracks or self.enable_music_separation:

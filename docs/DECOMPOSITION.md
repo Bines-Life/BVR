@@ -169,6 +169,12 @@ Apple Silicon 上可在 GUI「处理配置」勾选「Apple GPU 加速多人分�
 
 `--single vocal` 支持 `--no-events`，只有检测到歌声且成功取得分离波形时才会写出 `music.vocals`，否则仅保留母带。它不能与 `--no-music` 一起使用。`--single remix` 仍要求同时开启两项。Python 的 `DecompositionConfig` 对相同组合执行相同校验。从已有 `speech` 配置切换到 `vocal` 时，请使用 `dataclasses.replace(cfg, single="vocal", enable_music_separation=True)` 恢复音乐分离。
 
+## Python 配置
+
+`DecompositionConfig` 在加载模型或写入工程前校验参数。所有开关仅接受 Python `bool` 或 NumPy `bool_` 标量。环境变量中的 `"False"` 是字符串，宿主应先把它明确解析为 `False`。直接传入字符串或数字 `0`、`1` 会抛出 `TypeError`。请特别检查允许下载模型的 `auto_download` 和允许更新已有工程的 `overwrite`。
+
+线程数、人数及分段批量大小使用整数，支持 NumPy 整数，最大为 `2**31 - 1`。`num_speakers=-1` 仍表示自动判断。时长、阈值与电平须为有限实数，可继续使用负 dB 值。分段时长 `min_duration_on` 必须大于零，`min_duration_off` 与 `fade_ms` 可为零。无效数值会抛出 `ValueError`。有效标量统一转换为 Python 原生值。
+
 ## 质量与边界
 
 - `possible_unresolved_speech_in_background`：提取后的残差在响度不低于 -55 dBFS 的帧中仍有高置信语音证据。可增大 `max_speakers`、检查上游分离或改用其他路由。
