@@ -85,6 +85,8 @@ bvr decompose video.mp4 --out project/ --single remix --separator-device mps  # 
 bvr decompose video.mp4 --out project/ --overwrite --json
 ```
 
+`--overwrite` 在新工程完成后更新旧清单登记的音轨，并移除失效的字幕。其他文件会保留。输入音频若是待替换的母带或音轨，请另选输出目录。已有工程只支持单写者，详见[覆盖与失败恢复](docs/INTEGRATION.md#覆盖与失败恢复)。
+
 更多选项：
 
 - 人数与聚类：`--speaker-count-mode adaptive|threshold`、`--cluster-threshold`、`--min-speaker-eigengap`、`--diarization-embedding`、`--diarization-boundary-padding`。
@@ -169,7 +171,7 @@ bvr decompose mix.wav --out project/ --gallery fused.sqlite3 --gallery-guided
 
 ## Python API
 
-宿主需要同时取得分轨文件与逐轨字幕时，可以复用一个 `BVRPipeline`。先用 `bvr models download` 准备模型。每次调用指定一个尚不存在的工程目录，分轨与转写都成功后才会生成该目录。
+宿主需要同时取得分轨文件与逐轨字幕时，可以复用一个 `BVRPipeline`。先分别运行 `bvr models download` 和 `bvr models download --asr-only` 准备两套模型。每次调用指定一个尚不存在的工程目录，分轨与转写都成功后才会生成该目录。
 
 ```python
 from bvr import BVRPipeline
