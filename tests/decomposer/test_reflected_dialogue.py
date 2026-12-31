@@ -159,6 +159,7 @@ def test_existing_decisions_have_priority(scene, name):
     [
         {"speech_probability": 0.4},
         {"speech_probability": np.nan},
+        {"events": (("Music", np.nan),)},
         {"start": 1.1},
         {"end": float("inf")},
         {"scores": (("music", 0.03),)},
@@ -172,6 +173,21 @@ def test_incomplete_or_musical_frames(scene, changes):
     scene.e._music_first_state = replace(
         st, mixture_frames=(f, replace(g, **changes), h, j)
     )
+    assert scene.run() is None
+
+
+@pytest.mark.parametrize("events", [(), (("Music", 0.0),)])
+def test_empty_prediction_in_unrelated_frame(scene, events):
+    st = scene.e._music_first_state
+    f, *rest = st.mixture_frames
+    empty = replace(
+        f,
+        confidence=0.0,
+        events=events,
+        speech_probability=0.0,
+        scores=(("music", 0.0), ("singing", 0.0)),
+    )
+    scene.e._music_first_state = replace(st, mixture_frames=(empty, *rest))
     assert scene.run() is None
 
 

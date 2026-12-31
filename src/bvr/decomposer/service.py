@@ -78,6 +78,7 @@ from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .noise_reduction import refine_noisy_stems
+from .partial_music import partial_music_dialogue
 from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
@@ -660,18 +661,33 @@ class Decomposer(
         candidates, residual_scaled = repair_soundtrack(
             self, mixture_scaled, candidates, residual_scaled
         )
-        # 仅在既有配乐修复均结束后核对孤立的歌声误报，避免后续重复分离。
-        spoken_pair = (
-            reflected_dialogue(self, mixture_scaled, candidates)
-            if master.channels == 1
+        # 后续只复核尚未修改过的单轨结果。误报歌声和真实配乐使用不同的证据。
+        spoken_pair = partial_pair = None
+        if (
+            master.channels == 1
             and self._pending_speech_bus is None
             and echo is None
             and vocal is None
-            else None
-        )
-        if spoken_pair is not None:
-            candidates, residual_scaled = spoken_pair
-            self._music_first_state = None
+            and self._music_first_state is not None
+        ):
+            spoken_pair = reflected_dialogue(self, mixture_scaled, candidates)
+            if spoken_pair is not None:
+                candidates, residual_scaled = spoken_pair
+                self._music_first_state = None
+            else:
+                partial_pair = partial_music_dialogue(self, mixture_scaled, candidates)
+                if partial_pair is not None:
+                    candidates = partial_pair
+                    residual_scaled = (
+                        mixture_scaled - candidates[0].audio - candidates[1].audio
+                    )
+                    # 两条主讲无法证明说话人已找全。保留伴奏视图及原来的活动记录。
+                    self._music_first_state = replace(
+                        self._music_first_state,
+                        route="partial_dialogue",
+                        unresolved_overlap=True,
+                    )
+                    speech_warnings = [*speech_warnings, "possible_unresolved_overlap"]
         # 等重叠补人结束再分摊频谱差额，避免提前消耗轻声说话人的残差证据。
         cleaned, self._pending_speech_bus = self._pending_speech_bus, None
         if cleaned is not None and refine_noisy_stems(self, cleaned, candidates):
@@ -716,6 +732,7 @@ class Decomposer(
         # 只要有任何一条候选来自“已复核”类来源，就传重建直流分量给背景轨估计。
         checked = (
             spoken_pair is not None
+            or partial_pair is not None
             or echo is not None
             or vocal is not None
             or any(

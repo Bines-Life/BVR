@@ -26,6 +26,7 @@ from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .overlap_complement import WEAK_ORIGIN
+from .partial_music import ORIGIN as PARTIAL_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .reflected_dialogue import ORIGIN as REFLECTED_ORIGIN
@@ -221,6 +222,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "speech image corroborated across shifted separator inputs"
                 )
+            elif PARTIAL_ORIGIN in candidate.origins:
+                notes.append(
+                    "two primary voices recovered over music. Other speech may remain mixed"
+                )
             elif CONTINUOUS_MUSIC_ORIGIN in candidate.origins:
                 notes.append(
                     "simultaneous speech and accompaniment verified across the full recording"
@@ -332,6 +337,7 @@ class SpeechRenderingMixin(_DecomposerContext):
             if (
                 CONTINUOUS_MUSIC_ORIGIN in candidate.origins
                 or REFLECTED_ORIGIN in candidate.origins
+                or PARTIAL_ORIGIN in candidate.origins
             ):
                 models.extend(
                     (
