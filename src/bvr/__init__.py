@@ -17,6 +17,7 @@ from .errors import (
     ModelError,
     ModelMismatchError,
     ModelUnavailableError,
+    PipelineCancelledError,
     ProfileExistsError,
     ProfileNotFoundError,
 )
@@ -78,6 +79,7 @@ __all__ = [
     "ModelError",
     "ModelMismatchError",
     "ModelUnavailableError",
+    "PipelineCancelledError",
     "ProfileExistsError",
     "ProfileNotFoundError",
     "ProfileSummary",

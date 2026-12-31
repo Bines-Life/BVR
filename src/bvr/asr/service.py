@@ -178,8 +178,8 @@ class Transcriber:
         self._tracker = (
             ProgressTracker(progress, ASR_STAGES) if progress is not None else None
         )
+        self._project_progress = local()
         if self._tracker is not None:
-            self._project_progress = local()
             self._tracker.start("prepare", detail="正在检查模型文件")
             self._tracker.update("prepare", None, detail="正在检查或下载模型")
         # 单次推理上限 30 秒，和 `_windows` 的切分阈值保持一致。
@@ -464,15 +464,25 @@ class Transcriber:
         return self._stream_semantic
 
     def transcribe_project(
-        self, project: Path | str, *, write: bool = True
+        self,
+        project: Path | str,
+        *,
+        write: bool = True,
+        progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
-        """返回带逐轨字幕的工程。默认写出 timeline.asr.json，write=False 时只读。"""
+        """返回带逐轨字幕的工程。write=False 时只读。progress 只覆盖本次工程。"""
         path = Path(project).expanduser()
-        if self._project_progress is None or self._tracker is None:
+        if self._project_progress is None:
             return write_project_transcript(self, path, write=write)
-        # 同一回调可以发起嵌套转写，也可以等待另一个线程完成不同工程。
+        # 同一回调可以发起嵌套转写。内层未指定回调时只读构造参数，
+        # 即使构造时未设回调，也不能向外层任务发送进度。
         parent = getattr(self._project_progress, "tracker", None)
-        self._project_progress.tracker = self._tracker.fork(completed=("prepare",))
+        tracker = (
+            self._tracker if progress is None else ProgressTracker(progress, ASR_STAGES)
+        )
+        self._project_progress.tracker = (
+            tracker.fork(completed=("prepare",)) if tracker is not None else None
+        )
         try:
             return write_project_transcript(self, path, write=write)
         finally:

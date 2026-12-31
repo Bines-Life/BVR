@@ -8,6 +8,10 @@ class BvrError(Exception):
     """BVR 所有预期内失败的基类，用来和真正的程序 bug 区分开喵。"""
 
 
+class PipelineCancelledError(BvrError):
+    """联合分轨转写任务在工程发布前被取消。"""
+
+
 class AudioLoadError(BvrError):
     """输入无法被解码成音频时抛出喵。"""
 

@@ -119,6 +119,35 @@ for track in timeline["tracks"]:
 - **发布与失败**。将工程写入输出路径同一父目录下的临时目录，转写成功后整体改名。输出路径必须是新路径，父目录可自动创建。检测到已有文件、空目录或符号链接时抛出 `BvrError`，不接受 `overwrite=True`。任一阶段失败时清理本次暂存并传递原异常，例如 `AudioLoadError`、`ModelError` 或文件系统的 `OSError`，可继续用同一实例重试。若希望在 ASR 失败时保留分轨成果，请分别调用下文的两个接口。
 - **并发**。同一实例的 `process` 会串行执行。并行作业应使用独立实例和独立的输出路径。父目录可以包含符号链接和 `..`，暂存和发布在解析后的实际父目录内完成。请选择宿主管理的本地父目录，并在处理期间保持目录和链接不变。如果发布前发现父目录改指别处，操作会失败。外部程序替换暂存目录或分轨回滚后仍有来历不明的文件时，BVR 会记录告警并跳过清理。目录改名提供完整工程的可见性，进程被强制终止时可能遗留 `.bvr-*` 暂存目录。
 
+### 每次任务的进度与取消
+
+`process` 可接收一个同步进度回调和一个独立的 `threading.Event`。两者都可以单独使用。例如，宿主界面把这次任务的“取消”按钮绑定到 `cancel.set`，让工作线程执行下面的调用。
+
+```python
+from threading import Event
+from bvr import PipelineCancelledError
+from bvr.progress import ProgressEvent
+
+cancel = Event()
+
+def on_progress(event: ProgressEvent) -> None:
+    if event.busy:
+        print(event.label, event.detail)
+    else:
+        print(f"{event.fraction:.0%}", event.label, event.detail)
+
+try:
+    result = pipeline.process(
+        "call.wav", "jobs/call-003.bvr", progress=on_progress, cancel=cancel
+    )
+except PipelineCancelledError:
+    print("已取消，未发布新工程")
+```
+
+- 分轨、转写和发布各占总进度的 80%、18% 和 2%。这些权重只表示处理阶段。每次任务独立计数，只有输出目录发布后才会发送一次 `stage="publish"`、`fraction=1.0` 的事件。
+- 等待同一实例、收到中间进度、切换阶段和即将发布时都会检查取消信号。正在运行的原生推理可能要等到返回才能响应。请为每个任务准备单独的事件，结束前保持取消信号。发布开始后到达的取消不会撤销结果。取消可能留下自动创建的空父目录。
+- 回调在处理线程同步执行，适合向界面队列投递事件。回调内重入同一实例会抛出 `BvrError`。请勿在回调中等待需要该实例的另一个任务。中途回调抛出的异常会中止任务，已发布后的普通通知异常只记入日志。
+
 ### 分别调用各模块
 
 ```python
@@ -173,7 +202,7 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 
 #### 工程转写进度
 
-`Transcriber(progress=on_progress)` 在构造时报告一次模型准备进度。每次 `transcribe_project()` 从模型已就绪的 8% 开始，单独计算进度。完成输入复核和字幕发布后才发送一次 100% 事件。只读模式在结果可用时报告完成。终点回调抛出的普通异常不会撤销已完成的结果，`KeyboardInterrupt` 和 `SystemExit` 会继续向上传递。
+`Transcriber(progress=on_progress)` 在构造时报告一次模型准备进度。`transcribe_project(..., progress=job_callback)` 仅在本次调用使用指定回调，不重放初始化进度。未传回调时使用构造参数，嵌套调用也遵循这条规则。单独调用转写模块时，进度跟踪器会忽略显示回调中的 `OSError` 和 `ValueError`。联合接口在发布前会向宿主传递这些回调异常。每次 `transcribe_project()` 从模型已就绪的 8% 开始，单独计算进度。完成输入复核和字幕发布后才发送一次 100% 事件。只读模式在结果可用时报告完成。终点回调抛出的普通异常不会撤销已完成的结果，`KeyboardInterrupt` 和 `SystemExit` 会继续向上传递。
 
 多个线程共用实例时，同一个回调可能交错收到不同工程的事件。回调可以读取 `asr.progress_tracker` 区分当前任务。嵌套转写返回时该属性恢复为外层任务的跟踪器。在转写之外，它指向初始化时的跟踪器。没有设置回调时，该属性为 `None`。
 
