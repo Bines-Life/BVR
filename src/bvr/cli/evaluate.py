@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any, cast
@@ -35,6 +36,7 @@ from ..evaluation.stems import evaluate_project_stems
 from ..evaluation.wsj0mix import export_wsj0mix
 from ..timeline import TrackKind
 from ..types import AnalysisStatus
+from ._output import NewOutput, output_paths, publish_text
 from .common import _emit, _write_json
 
 
@@ -65,16 +67,18 @@ def _cmd_evaluate_wsj0mix(args: argparse.Namespace) -> int:
 
 def _cmd_evaluate_stems(args: argparse.Namespace) -> int:
     """执行 `evaluate stems`，拿对齐干声参考检查已有工程的分轨喵。"""
+    output_file = NewOutput(args.out) if args.out is not None else None
     report = evaluate_project_stems(
         Path(args.project), list(map(Path, args.references))
     )
-    _write_json(args.out, report)
+    _write_json(output_file, report)
     _emit(report, json_mode=True)
     return 0
 
 
 def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
     """执行 `evaluate separation`，在 Libri2Mix 风格清单上跑分解并统计 SI-SDR/PESQ 等指标喵。"""
+    output_file = NewOutput(args.out) if args.out is not None else None
     if args.manifest:
         cases = load_separation_manifest(args.manifest, limit=args.limit)
     else:
@@ -99,12 +103,12 @@ def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
         enable_event_tracks=False,
     )
     decomposer = Decomposer(config, models_dir=args.models_dir)
-    with tempfile.TemporaryDirectory(prefix="bvr-eval-") as directory:
-        root = Path(directory)
 
-        def extract(case):
-            """对单个 case 跑分解，读回所有 SPEECH 轨并混成单声道供指标计算喵。"""
-            output = root / case.case_id
+    def extract(case):
+        # 清单中的标识只随结果返回。按条创建并回收临时工程，避免重名冲突
+        # 或把绝对路径、上级目录当作实际输出路径。
+        with tempfile.TemporaryDirectory(prefix="bvr-eval-") as directory:
+            output = Path(directory) / "project"
             project = decomposer.decompose(case.mixture, output)
             return [
                 sf.read(output / track.file, dtype="float32", always_2d=True)[0].mean(
@@ -114,13 +118,13 @@ def _cmd_evaluate_separation(args: argparse.Namespace) -> int:
                 if track.kind is TrackKind.SPEECH
             ]
 
-        report = evaluate_separation(
-            cases,
-            extract,
-            compute_audio_metrics=not args.no_audio_metrics,
-        )
+    report = evaluate_separation(
+        cases,
+        extract,
+        compute_audio_metrics=not args.no_audio_metrics,
+    )
     payload = report.to_dict()
-    _write_json(args.out, payload)
+    _write_json(output_file, payload)
     if args.json:
         _emit(payload, json_mode=True)
     else:
@@ -147,6 +151,7 @@ def _cmd_evaluate_speaker(
     engine_cls: type[VoiceprintEngine] | None = None,
 ) -> int:
     """执行 `evaluate speaker`：在 trial 列表上算 EER/minDCF，可选施加 RIR 与覆盖率统计喵。"""
+    output_file = NewOutput(args.out) if args.out is not None else None
     trials = load_trial_list(
         args.trials,
         dataset_root=args.root,
@@ -287,7 +292,7 @@ def _cmd_evaluate_speaker(
             "count": len(room_responses),
             "assignment": "sorted_unique_files_round_robin",
         }
-    _write_json(args.out, payload)
+    _write_json(output_file, payload)
     if args.json:
         _emit(payload, json_mode=True)
     else:
@@ -314,6 +319,7 @@ def _cmd_evaluate_speaker(
 
 def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
     """执行 `evaluate diarization`，用参考 RTTM 对比系统 RTTM 或 timeline.json 算 DER/JER 喵。"""
+    output_file = NewOutput(args.out) if args.out is not None else None
     reference = parse_rttm(args.reference)
     if args.hypothesis:
         hypothesis = parse_rttm(args.hypothesis)
@@ -329,7 +335,7 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
         ignore_overlap=args.ignore_overlap,
     )
     payload = metrics.to_dict()
-    _write_json(args.out, payload)
+    _write_json(output_file, payload)
     if args.json:
         _emit(payload, json_mode=True)
     else:
@@ -369,10 +375,9 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     )
     metrics = transcript_metrics(refs, transcript_tracks(transcript), unit=args.unit)
     payload = metrics.to_dict()
-    if args.out:
-        target = Path(args.out).expanduser()
+    if args.out is not None:
+        requested, target = output_paths(args.out)
         target.parent.mkdir(parents=True, exist_ok=True)
-        # 新建父目录后再检查别名，兼顾 new/../ref.json、符号链接和硬链接。
         # 只允许原子替换旧评测报告。即使从别处链接到字幕，也不能覆盖工程文件。
         try:
             existing = target.lstat()
@@ -399,32 +404,23 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
                 or saved.keys() != payload.keys()
             ):
                 raise ValueError(message)
-        with tempfile.TemporaryDirectory(
-            dir=target.parent, prefix=".bvr-asr-"
-        ) as folder:
-            staged = Path(folder) / "report.json"
-            _write_json(str(staged), payload)
-            if existing is None:
-                # 同一挂载点建立硬链接，目标已被其他写者创建时原子失败。
-                target.hardlink_to(staged)
-            else:
-                # 更新约定为单写者；在发布前再排除暂存期间的替换或修改。
-                final = target.lstat()
-                if (
-                    existing.st_dev,
-                    existing.st_ino,
-                    existing.st_size,
-                    existing.st_mtime_ns,
-                    existing.st_ctime_ns,
-                ) != (
-                    final.st_dev,
-                    final.st_ino,
-                    final.st_size,
-                    final.st_mtime_ns,
-                    final.st_ctime_ns,
-                ):
-                    raise ValueError("报告在评测期间被其他程序修改，停止覆盖")
-                staged.replace(target)
+
+        parent = target.parent.stat()
+
+        def check_parent() -> None:
+            if output_paths(requested)[1] != target or not target.parent.samefile(
+                requested.parent
+            ):
+                raise ValueError("输出目录已更改，停止发布")
+            if not os.path.samestat(target.parent.lstat(), parent):
+                raise ValueError("输出目录已更改，停止发布")
+
+        publish_text(
+            target,
+            lambda stream: _write_json(stream, payload),
+            check_parent,
+            previous=existing,
+        )
     if args.json:
         _emit(payload, json_mode=True)
     else:

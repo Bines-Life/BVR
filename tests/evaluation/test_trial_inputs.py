@@ -287,16 +287,22 @@ def test_malformed_trial_has_location_and_no_partial_result(tmp_path, suffix, ba
         load_trial_list(p)
 
 
-def test_cli_rejects_bad_trial_before_model_or_report(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", [False, True])
+def test_cli_rejects_bad_trial_before_model_or_report(tmp_path, monkeypatch, existing):
     trials = _write(tmp_path, "t.txt", "1 a b\n0 a c\na c unknown\n")
-    output = _write(tmp_path, "prior.json", '{"value":1}')
-    before = output.read_bytes()
+    output = tmp_path / "report.json"
+    before = b'{"value":1}'
+    if existing:
+        output.write_bytes(before)
     engine = Mock(side_effect=AssertionError("unexpected model"))
     monkeypatch.setattr(cli, "VoiceprintEngine", engine)
     args = cli.build_parser().parse_args(
         ["evaluate", "speaker", str(trials), "--offline", "--out", str(output)]
     )
-    with pytest.raises(ValueError, match="第 3 行"):
+    with pytest.raises(ValueError, match="输出路径已存在" if existing else "第 3 行"):
         cli._cmd_evaluate_speaker(args)
     engine.assert_not_called()
-    assert output.read_bytes() == before
+    if existing:
+        assert output.read_bytes() == before
+    else:
+        assert not output.exists()

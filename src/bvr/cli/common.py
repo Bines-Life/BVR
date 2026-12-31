@@ -7,13 +7,14 @@ import json
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import numpy as np
 
 from .._paths import audio_file
 from ..config import SPEAKER_MODELS, DenoiseMode, EngineConfig
 from ..engine import VoiceprintEngine
+from ._output import NewOutput
 
 
 def _json_default(value: Any) -> Any:
@@ -126,14 +127,16 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _write_json(path: str | None, payload: dict) -> None:
-    """把 payload 写成 UTF-8 JSON 文件；`path` 为空时直接跳过喵。"""
-    if path:
-        target = Path(path).expanduser()
-        # 输出目录不存在就顺手建好，别让主人再去手动 mkdir。
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default)
-            + "\n",
-            encoding="utf-8",
-        )
+def _write_json(path: NewOutput | IO[str] | str | Path | None, payload: dict) -> None:
+    """新建已绑定的评测报告，或写入调用者已独占打开的暂存文件。"""
+    if path is None:
+        return
+    text = (
+        json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default) + "\n"
+    )
+    if isinstance(path, (str, Path)):
+        path = NewOutput(path)
+    if isinstance(path, NewOutput):
+        path.write_text(text)
+    else:
+        path.write(text)

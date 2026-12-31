@@ -278,7 +278,7 @@ bvr gui project/        # 直接打开已有工程
 ```bash
 # 带干净参考轨的分离评测：LibriMix 或自定义 JSONL 清单
 bvr evaluate separation --librimix-root /data/LibriMix --subset test --mode min --limit 100 --out separation.json
-bvr evaluate separation --manifest cases.jsonl --out separation.json
+bvr evaluate separation --manifest cases.jsonl --out custom-separation.json
 
 # 检查已有工程的分轨
 bvr evaluate stems project/ --references ref0.wav ref1.wav ref2.wav
