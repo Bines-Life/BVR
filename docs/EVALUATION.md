@@ -53,7 +53,7 @@ bvr evaluate speaker trials.txt \
 
 同人标签可用 `1`、`true`、`yes`、`same`、`target`。不同人可用 `0`、`false`、`no`、`different`、`nontarget`、`non-target`。文本标签忽略大小写和首尾空白。SDK 和 JSONL 也接受布尔值以及精确等于 0 或 1 的数值。未知标签、缺少必需字段以及 CSV 或空白分隔清单列数错误均会报错并给出行号。`--limit N` 只解析前 N 条记录，N 须为正整数。
 
-`compute_calibration` 和 `min_dcf` 的分数与标签须为等长的一维序列或迭代器，含同人和不同人两类。每个分数须为有限实数，布尔值不能当分数。校准目标 `target_far` 可取 0 到 1。`min_dcf` 要求 `0 < p_target <= 1`，两种误判代价均为非负有限实数。
+`compute_calibration` 和 `min_dcf` 的分数与标签须为等长的一维序列或迭代器，含同人和不同人两类。每个分数须为有限实数，布尔值不能当分数。校准目标 `target_far` 可取 0 到 1。`min_dcf` 要求 `0 < p_target <= 1`，两种误判代价均为非负有限实数。评测按双精度计算，若非零输入或最小非零加权错误率会被舍入为零，程序会报告数值范围错误。
 
 输出 AUC、EER、EER 阈值和归一化 minDCF。官方 Vox1-O/E/H 使用对应 trial 列表；中文场景应增加 CN-Celeb trial。
 

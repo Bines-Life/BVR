@@ -164,6 +164,7 @@ def test_bad_rates_costs_and_unrepresentable_endpoint():
     for options in (
         {"p_target": 0},
         {"p_target": 5e-324},
+        {"p_target": Fraction(2**55 - 1, 2**55)},
         {"p_target": 1e-200, "c_miss": 1e-150},
         {"p_target": 0.99, "c_fa": 5e-324},
         {"c_miss": -1},
@@ -174,6 +175,16 @@ def test_bad_rates_costs_and_unrepresentable_endpoint():
             min_dcf(*args, **options)
     with pytest.raises(CalibrationError):
         min_dcf([2**53, 0], [1, 0])
+
+
+@pytest.mark.parametrize("tiny", [Fraction(1, 10**400), Fraction(-1, 10**400)])
+def test_nonzero_values_cannot_disappear_when_cast_to_double(tiny):
+    for metric in (compute_calibration, min_dcf):
+        with pytest.raises(CalibrationError):
+            metric([tiny, 0], [True, False])
+    for option in ("c_miss", "c_fa"):
+        with pytest.raises(CalibrationError):
+            min_dcf([0.1, 0.9], [True, False], **{option: tiny})
 
 
 @pytest.mark.parametrize(

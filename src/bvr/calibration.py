@@ -41,9 +41,12 @@ def _same_speaker(value: object) -> bool:
 
 def _number(value: object, name: str) -> float:
     try:
-        return finite_real(value, name)
+        number = finite_real(value, name)
     except ValueError as exc:
         raise CalibrationError(str(exc)) from exc
+    if number == 0.0 and value != 0:
+        raise CalibrationError(f"{name} 的非零值小于双精度范围")
+    return number
 
 
 def _target_far(value: float) -> float:

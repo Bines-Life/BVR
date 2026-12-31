@@ -36,6 +36,8 @@ def _prior(value: float) -> float:
     prior = _number(value, "p_target")
     if not 0.0 < prior <= 1.0 or value > 1.0:
         raise CalibrationError("p_target 必须大于 0 且不超过 1")
+    if prior == 1.0 and value != 1:
+        raise CalibrationError("p_target 与 1 的差小于双精度范围")
     return prior
 
 
