@@ -496,6 +496,8 @@ class Decomposer(
         source_name: str | None,
         progress: ProgressCallback | None,
     ) -> TimelineProject:
+        if isinstance(source, (str, Path)):
+            source = Path(source).expanduser().absolute()
         callback = self._progress_callback if progress is None else progress
         if callback is not None and (
             callback is not self._progress_callback or self._progress_tracker is None

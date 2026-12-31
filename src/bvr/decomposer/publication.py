@@ -109,6 +109,44 @@ def _existing_files(output: Path) -> dict[str, os.stat_result]:
     return files
 
 
+def _verify(output: Path, expected: dict[str, os.stat_result]) -> None:
+    for name, source in expected.items():
+        current = _inspect(output / name)
+        if current is None or not os.path.samestat(source, current):
+            raise BvrError(f"无法确认文件已落盘：{output / name}")
+
+
+def _restore(
+    output: Path,
+    backup: Path,
+    previous: dict[str, os.stat_result],
+    incoming: dict[str, os.stat_result],
+    had_tracks: bool,
+) -> None:
+    # 改名已生效后仍可能收到 IO 错误或中断。按事前记录的文件身份还原，
+    # 不依赖 replace 的返回值，也不删除可能由其他程序创建的同名文件。
+    _inspect(output / "tracks", directory=True)
+    for name, staged in reversed(incoming.items()):
+        current = _inspect(output / name)
+        if current is not None and os.path.samestat(current, staged):
+            (output / name).unlink()
+    for name, original in reversed(previous.items()):
+        current = _inspect(output / name)
+        if current is not None and os.path.samestat(current, original):
+            continue
+        saved = _inspect(backup / name)
+        if (
+            current is not None
+            or saved is None
+            or not os.path.samestat(saved, original)
+        ):
+            raise BvrError(f"无法确认原文件或还原位置：{name}")
+        (backup / name).replace(output / name)
+    _verify(output, previous)
+    if not had_tracks and _inspect(output / "tracks", directory=True):
+        (output / "tracks").rmdir()
+
+
 def _install(
     output: Path, stage: Path, previous: dict[str, os.stat_result], incoming: list[str]
 ) -> None:
@@ -131,49 +169,59 @@ def _install(
         ):
             raise BvrError(f"文件未登记或已被修改，停止覆盖：{output / name}")
 
+    staged = {name: (stage / name).lstat() for name in incoming}
     backup = Path(mkdtemp(dir=output, prefix=".bvr-backup-"))
-    saved: list[str] = []
-    installed: list[str] = []
-    created_tracks = False
-    keep_backup = False
+    cleanup = False
     try:
         (backup / "tracks").mkdir()
         if not had_tracks:
             (output / "tracks").mkdir()
-            created_tracks = True
         for name in previous:
             (output / name).replace(backup / name)
-            saved.append(name)
         for name in incoming:
             if _inspect(output / name) is not None:
                 raise BvrError(f"发布时目标文件已被占用：{output / name}")
             (stage / name).replace(output / name)
-            installed.append(name)
-    except BaseException as exc:
-        keep_backup = True
+        _verify(output, staged)
+    except BaseException:
         try:
-            for name in reversed(installed):
-                (output / name).unlink(missing_ok=True)
-            for name in reversed(saved):
-                if _inspect(output / name) is not None:
-                    raise BvrError(f"还原位置已被占用：{output / name}")
-                (backup / name).replace(output / name)
-            if created_tracks:
-                (output / "tracks").rmdir()
-        except (BvrError, OSError) as recovery:
+            _restore(output, backup, previous, staged, had_tracks)
+        except BaseException as recovery:
             raise BvrError(
                 f"工程发布失败，未还原的原文件保留在 {backup}：{recovery}"
-            ) from exc
-        keep_backup = False
+            ) from recovery
+        cleanup = True
         raise
+    else:
+        cleanup = True
     finally:
-        if not keep_backup:
+        if cleanup:
             try:
                 shutil.rmtree(backup)
             except OSError:
                 logging.getLogger(__name__).warning(
                     "未能清理旧工程备份 %s", backup, exc_info=True
                 )
+
+
+def _publish_new(stage: Path, output: Path) -> None:
+    staged = stage.lstat()
+    try:
+        stage.rename(output)
+    except BaseException:
+        try:
+            current = _inspect(output, directory=True)
+            if current is not None and os.path.samestat(current, staged):
+                output.rename(stage)
+        except BaseException as recovery:
+            raise BvrError(f"请检查新工程发布位置 {output}：{recovery}") from recovery
+        raise
+
+
+def _protect_source(source: Path, previous: dict[str, os.stat_result]) -> None:
+    info = source.stat()
+    if any(os.path.samestat(info, original) for original in previous.values()):
+        raise BvrError("输入音频属于待替换工程，请另选输出目录")
 
 
 def publish_project(
@@ -183,13 +231,17 @@ def publish_project(
     overwrite: bool,
     render: Callable[[Path], TimelineProject],
 ) -> TimelineProject:
-    output = Path(output_dir).expanduser().absolute()
+    path = Path(output_dir).expanduser().absolute()
+    # 按文件系统语义处理链接父目录和 ..，保留最后一级以检查断链或链接。
+    output = path.resolve() if path.name == ".." else path.parent.resolve() / path.name
     existing = _inspect(output, directory=True)
     if existing is None:
         output.parent.mkdir(parents=True, exist_ok=True)
     elif not overwrite and any(output.iterdir()):
         raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
     previous = _existing_files(output) if existing and overwrite else {}
+    if previous and isinstance(source, Path) and source.exists():
+        _protect_source(source, previous)
 
     # 现有目录可能是单独的挂载点。暂存文件和备份均在同一文件系统，不复制整段音频。
     parent = output if existing else output.parent
@@ -203,18 +255,14 @@ def publish_project(
         if existing is None:
             if current is not None:
                 raise BvrError(f"处理期间输出目录已被创建：{output}")
-            stage.rename(output)
+            _publish_new(stage, output)
         else:
             if current is None or not os.path.samestat(current, existing):
                 raise BvrError(f"处理期间输出目录已更改：{output}")
             if not overwrite and any(p != Path(tmp) for p in output.iterdir()):
                 raise BvrError(f"输出目录非空：{output}")
-            if isinstance(source, (str, Path)) and previous:
-                source_info = Path(source).expanduser().stat()
-                if any(
-                    os.path.samestat(source_info, info) for info in previous.values()
-                ):
-                    raise BvrError("输入音频属于待替换工程，请另选输出目录")
+            if previous and isinstance(source, Path):
+                _protect_source(source, previous)
             incoming = [track.file for track in project.tracks]
             _install(output, stage, previous, [*incoming, "timeline.json"])
         return project

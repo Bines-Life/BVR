@@ -143,8 +143,11 @@ def test_before_publish_failure_retains_project(engine, project, stage, monkeypa
 
 
 @pytest.mark.parametrize("fail_at", range(1, 8))
+@pytest.mark.parametrize(
+    "after,error", [(False, OSError), (True, OSError), (True, KeyboardInterrupt)]
+)
 def test_each_backup_or_publish_failure_rolls_back(
-    engine, project, monkeypatch, fail_at
+    engine, project, monkeypatch, fail_at, after, error
 ):
     before = snapshot(project)
     original = Path.replace
@@ -153,23 +156,28 @@ def test_each_backup_or_publish_failure_rolls_back(
     def fault(path, destination):
         steps.append(path)
         if len(steps) == fail_at:
-            raise OSError("disk full")
+            if after:
+                original(path, destination)
+            raise error("interrupted")
         return original(path, destination)
 
     monkeypatch.setattr(Path, "replace", fault)
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(error, match="interrupted"):
         engine.decompose(AUDIO, project, source_name="next")
     assert snapshot(project) == before
 
 
+@pytest.mark.parametrize("recovery_error", [PermissionError, KeyboardInterrupt])
 def test_failed_recovery_keeps_original_files_and_reports_location(
-    engine, project, monkeypatch
+    engine, project, monkeypatch, recovery_error
 ):
     before = snapshot(project)
     original = Path.replace
 
     def fault(path, destination):
-        if ".bvr-stage-" in str(path) or ".bvr-backup-" in str(path):
+        if ".bvr-backup-" in str(path):
+            raise recovery_error("rollback failed")
+        if ".bvr-stage-" in str(path):
             raise PermissionError("volume became read-only")
         return original(path, destination)
 
@@ -186,6 +194,59 @@ def test_failed_recovery_keeps_original_files_and_reports_location(
     ):
         assert (backup / name).read_bytes() == before[Path(name)]
     assert not list(project.glob(".bvr-stage-*"))
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_new_directory_rename_took_effect_before_exception(
+    engine, tmp_path, monkeypatch, error
+):
+    target = tmp_path / "created"
+    rename = Path.rename
+
+    def fault(path, destination):
+        result = rename(path, destination)
+        if destination == target:
+            raise error("interrupted")
+        return result
+
+    monkeypatch.setattr(Path, "rename", fault)
+    with pytest.raises(error):
+        engine.decompose(AUDIO, target)
+    assert not list(tmp_path.iterdir())
+
+
+def test_output_alias_with_parent_component_and_empty_directory(engine, tmp_path):
+    engine.config = replace(engine.config, overwrite=False)
+    (tmp_path / "mid").mkdir()
+    (tmp_path / "blank").mkdir()
+    engine.decompose(AUDIO, tmp_path / "mid/../blank")
+    assert (tmp_path / "blank/master.wav").is_file()
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_input_symlink_checked_before_and_after_render(
+    engine, tmp_path, project, before
+):
+    alias = tmp_path / "input.wav"
+    other = tmp_path / "other.wav"
+    sf.write(other, *AUDIO)
+    track = project / "tracks/background.wav"
+    try:
+        alias.symlink_to(track if before else other)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    def redirect(event):
+        if event.stage == "write":
+            alias.unlink()
+            alias.symlink_to(other if before else track)
+
+    previous = snapshot(project)
+    with pytest.raises(BvrError, match="输入音频"):
+        engine.decompose(str(alias), project, progress=redirect)
+    assert snapshot(project) == previous
+    with pytest.raises(AudioLoadError):
+        engine.decompose(tmp_path / "missing.wav", project)
 
 
 @pytest.mark.parametrize(
