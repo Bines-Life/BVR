@@ -32,6 +32,7 @@ from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .solo_turns import ECHO_TURN_ORIGIN
 from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .soundtrack_provenance import transfer_models
+from .spoken_music import ORIGIN as SPOKEN_TURN_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .turn_export import ORIGIN as TURN_ORIGIN
@@ -315,6 +316,19 @@ class SpeechRenderingMixin(_DecomposerContext):
             elif any(item.startswith("diarization:") for item in model_origins):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)
+                )
+            if SPOKEN_TURN_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "audio-tagger",
+                        "silero-vad",
+                        "pyannote-segmentation-3.0",
+                        "eres2net_base",
+                        "wespeaker_en_r34_lm",
+                    )
+                )
+                notes.append(
+                    "isolated spoken turn confirmed on the vocal stem and accompaniment"
                 )
             if any("voxlock" in item for item in model_origins):
                 models.append("voxlock")
