@@ -11,7 +11,7 @@ import numpy as np
 import sherpa_onnx
 
 from .audio import normalization_parameters
-from .config import EngineConfig
+from .config import _MAX_SPEECH_SECONDS, EngineConfig
 from .errors import ModelError
 from .models import SPEAKER_MODEL_IDS, ModelPaths, speaker_model_components
 
@@ -195,13 +195,17 @@ def extract_windows(
     audio = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
     if len(audio) == 0:
         return []
+    window = round(config.embedding_window_seconds * config.sample_rate)
+    hop = round(config.embedding_hop_seconds * config.sample_rate)
+    # 真实长录音仍可按长窗提取。补零最多允许一个完整的最长 VAD 段，
+    # 避免很短的片段按错误的配置分配数 GiB 静音或改变已有配方。
+    if window - len(audio) > _MAX_SPEECH_SECONDS * config.sample_rate:
+        raise ValueError("embedding_window_seconds 要求补零超过 60 秒")
     mean, gain, silent = normalization_parameters(
         audio,
         target_rms_dbfs=config.target_rms_dbfs,
         peak_ceiling_dbfs=config.peak_ceiling_dbfs,
     )
-    window = round(config.embedding_window_seconds * config.sample_rate)
-    hop = round(config.embedding_hop_seconds * config.sample_rate)
     if len(audio) <= window:
         # 不足一窗也要给一个从 0 开始的窗口，后面会补零。
         starts = [0]

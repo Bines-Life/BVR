@@ -391,23 +391,9 @@ class Transcriber:
         if self.stream_semantic:
             policy._check_tagger_window()
         config = self._stream_vad_config
-        if vad_threshold is not None:
-            vad_threshold = finite_real(vad_threshold, "vad_threshold")
-            # Silero 在 float32 下判断阈值。紧贴 1 的双精度数也可能被舍入到 1。
-            if (
-                not 0.01 < vad_threshold < 1
-                or not 0.01 < float(np.float32(vad_threshold)) < 1
-            ):
-                raise ValueError("vad_threshold 按 float32 换算后须大于 0.01 且小于 1")
+        # replace 会调用 EngineConfig 的 Silero 阈值和原生时钟校验。
         if min_silence_ms is not None:
             min_silence_ms = integer(min_silence_ms, "min_silence_ms")
-            # 原生检测器将 float32 秒数换算为 int32 样本数，边界处须考虑舍入。
-            if (
-                not 0 < min_silence_ms <= np.iinfo(np.int32).max // (RATE // 1000)
-                or float(np.float32(min_silence_ms / 1000) * np.float32(RATE))
-                > np.iinfo(np.int32).max
-            ):
-                raise ValueError("min_silence_ms 必须是正整数，采样数须在 int32 范围内")
         if max_speech_seconds is not None:
             max_speech_seconds = finite_real(max_speech_seconds, "max_speech_seconds")
             if not config.min_speech_seconds <= max_speech_seconds <= 60:
