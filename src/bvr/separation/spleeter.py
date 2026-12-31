@@ -116,10 +116,19 @@ class SpleeterSeparator:
         output = self._separator.process(samples=stereo, sample_rate=int(sample_rate))
         if len(output.stems) != 2:
             raise ModelError(f"Spleeter 应返回 2 条 stem，实际返回 {len(output.stems)}")
+        if output.sample_rate <= 0:
+            raise ModelError("Spleeter 返回了无效采样率")
         result = []
         for stem in output.stems:
-            # 两声道取均值并回单声道，保证输出形状和输入一致。
-            mono = np.mean(np.asarray(stem.data, dtype=np.float32), axis=0)
+            # 先校验模型输出，避免将空轨补成静音或把非有限数送入拟合与回混。
+            channels = np.asarray(stem.data, dtype=np.float32)
+            if (
+                channels.ndim != 2
+                or channels.shape[0] not in (1, 2)
+                or not channels.size
+            ):
+                raise ModelError("Spleeter 返回了无效声道或空波形")
+            mono = np.mean(channels, axis=0)
             if output.sample_rate != sample_rate:
                 divisor = gcd(int(output.sample_rate), int(sample_rate))
                 mono = resample_poly(
@@ -127,6 +136,8 @@ class SpleeterSeparator:
                     int(sample_rate) // divisor,
                     int(output.sample_rate) // divisor,
                 ).astype(np.float32)
+            if not np.isfinite(mono).all():
+                raise ModelError("Spleeter 返回了非有限波形")
             if len(mono) < len(audio):
                 mono = np.pad(mono, (0, len(audio) - len(mono)))
             mono = mono[: len(audio)].copy()

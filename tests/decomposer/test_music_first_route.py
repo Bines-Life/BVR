@@ -27,8 +27,10 @@ from .helpers import (
 )
 
 
+@pytest.mark.parametrize("events", [False, True])
 def test_music_first_route_groups_alternating_turns_and_reconstructs_exactly(
     monkeypatch,
+    events,
 ) -> None:
     """music-first 路由要把交错的 turn 分好组，重建误差接近零并且能量守恒。"""
     sample_rate = 16000
@@ -66,11 +68,11 @@ def test_music_first_route_groups_alternating_turns_and_reconstructs_exactly(
     )
     # 绕过 `__init__` 手工拼一个 Decomposer，只注入本测试关心的组件。
     engine = object.__new__(Decomposer)
-    # 打开音乐分离和 event tracks，关掉 diarization、目标提取和盲分离，让 music-first 成为主路径。
+    # 事件轨开关不应改变音乐优先路线中的对白分组和加性重建。
     engine.config = DecompositionConfig(
         auto_download=False,
         enable_music_separation=True,
-        enable_event_tracks=True,
+        enable_event_tracks=events,
         enable_diarization=False,
         enable_target_extraction=False,
         enable_blind_speaker_separation=False,

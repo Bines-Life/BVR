@@ -96,11 +96,13 @@ class DecompositionConfig:
             raise ValueError("identity_review 必须是 auto、on 或 off")
         if self.single not in SINGLE_MODES:
             raise ValueError(f"single 必须是 {'、'.join(SINGLE_MODES)}")
-        # 只要说话人轨时不需要音乐分离和事件分类，顺手关掉还能省下模型加载与推理。
+        if self.single == "vocal" and not self.enable_music_separation:
+            raise ValueError("single=vocal 需要音乐分离，不能与 --no-music 一起使用")
         if self.single == "remix" and not (
             self.enable_music_separation and self.enable_event_tracks
         ):
             raise ValueError("remix 依赖音乐分离和事件检测，不能同时关闭音乐或事件")
+        # 只要说话人轨时不需要音乐分离和事件分类。
         if self.single == "speech":
             object.__setattr__(self, "enable_music_separation", False)
             object.__setattr__(self, "enable_event_tracks", False)

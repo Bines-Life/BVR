@@ -111,7 +111,12 @@ Apple Silicon 上可在 GUI「处理配置」勾选「Apple GPU 加速多人分�
 | `--recover-dialogue-gaps` | 实验性复核：从背景补回已有说话人轨上可验证的有声音节 |
 | `--cinematic-vocals` | 复核配乐中被对白盖住的歌声（需可选模型） |
 | `--no-extraction-consistency` / `--no-crosstalk-gating` | 分别关闭一致性检查和串音门控 |
-| `--no-music` / `--no-events` | 关闭音乐分离或环境事件轨 |
+| `--no-music` | 设置 `enable_music_separation=False`，禁用音乐优先路线及伴奏、歌声轨。仍可导出动物与环境事件轨 |
+| `--no-events` | 设置 `enable_event_tracks=False`，关闭动物与环境事件轨。音乐分离、歌声判定和背景片段的分类标签仍可用 |
+
+音乐分离和事件轨共用 AudioSet 标签模型。仅关闭事件轨时，旧版离线缓存可能缺少此模型，可先运行 `bvr models download`。两项都关闭或指定 `--single speech` 时，分轨无需 AudioSet、Spleeter 及影视音乐模型。关闭任一轨道类型都不会静音母带。
+
+`--single vocal` 支持 `--no-events`，只有检测到歌声且成功取得分离波形时才会写出 `music.vocals`，否则仅保留母带。它不能与 `--no-music` 一起使用。`--single remix` 仍要求同时开启两项。Python 的 `DecompositionConfig` 对相同组合执行相同校验。从已有 `speech` 配置切换到 `vocal` 时，请使用 `dataclasses.replace(cfg, single="vocal", enable_music_separation=True)` 恢复音乐分离。
 
 ## 质量与边界
 
@@ -120,7 +125,8 @@ Apple Silicon 上可在 GUI「处理配置」勾选「Apple GPU 加速多人分�
 - `extraction_cluster_mismatch:N` / `crosstalk_gate_fallbacks:N`：定向提取与匿名原型不一致，或串音门控因可能过度删减而保守回退的次数。
 - `ambiguous_speaker_identities:N`：声纹库最高分候选虽过阈值，但领先第二候选不足 `match_margin`，轨道保留匿名编号。
 - `sepformer:voiceprint_recovery`：常规路由对相关性偏低或超出初步人数的候选做首尾声纹复核后恢复的语音轨。
-- `music_separation_failed:*`：音乐模型失败时保留背景残差并记录告警。
+- `music_first_separation_failed:*` 表示音乐优先路线的预分离失败，已切换至常规语音分轨。背景阶段有足够证据时仍可重新分离音乐。
+- `music_separation_failed:*` 表示背景阶段的音乐分离失败。本次没有伴奏和歌声轨，相关音频留在背景残差中。动物与环境事件仍可按区域导出。
 - 当前为批处理设计，长时间音频会全部载入内存。
 - `music.vocals` 与 `speech.*` 在说话、说唱、清唱边界附近可能接近；局部伴奏投影不能保证任意混音无串音。
 - 真实音乐视频若只有交替说话，不能替代同时重叠说话人的分离评测。

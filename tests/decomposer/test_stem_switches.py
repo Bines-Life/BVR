@@ -1,0 +1,264 @@
+"""独立控制音乐分离及事件输出，覆盖真实工程写盘、标签证据与模型失败。"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from bvr.cli import main
+from bvr.decomposer import Decomposer, DecompositionConfig, service
+from bvr.decomposer.types import _SpeechCandidate
+from bvr.errors import ModelError
+from bvr.soundscape import SoundscapeAnalyzer, SoundscapeFrame
+from bvr.timeline import RenderMode, TrackKind
+
+from .helpers import _tone
+
+
+def _engine(monkeypatch, *, single="all", music=True, events=True, cinematic=False):
+    cfg = DecompositionConfig(
+        single=single,
+        enable_music_separation=music,
+        enable_event_tracks=events,
+        cinematic_vocals=cinematic,
+        enable_diarization=False,
+        enable_target_extraction=False,
+        enable_blind_speaker_separation=False,
+        enable_background_reduction=False,
+        identity_review="off",
+        auto_download=False,
+        num_speakers=1,
+        fade_ms=0,
+    )
+
+    def models(root, **kwargs):
+        assert not kwargs["download"]
+        assert kwargs["include_music_separation"] == cfg.enable_music_separation
+        assert kwargs["include_semantic"] == (
+            cfg.enable_music_separation or cfg.enable_event_tracks
+        )
+        assert kwargs["include_cinematic"] == (
+            cfg.enable_music_separation and (cinematic or single == "remix")
+        )
+        return SimpleNamespace(
+            silero_vad="vad",
+            audio_tagger_model="tagger",
+            audio_tagger_labels="labels",
+            spleeter_vocals="vocals",
+            spleeter_accompaniment="accompaniment",
+        )
+
+    def conventional(x):
+        candidate = _SpeechCandidate(
+            0.2 * x, ((0.0, 3.0, 0.9),), np.ones(2), 0.9, ("diarization",)
+        )
+        return [candidate], x - candidate.audio, []
+
+    monkeypatch.setattr(
+        service, "find_spec", lambda name: object() if single == "remix" else None
+    )
+    monkeypatch.setattr(service, "ensure_models", models)
+    monkeypatch.setattr(
+        service,
+        "load_speaker_embedder",
+        lambda paths, config: (SimpleNamespace(model_id="fake"), "hash"),
+    )
+    monkeypatch.setattr(service, "SileroSegmenter", lambda *args: object())
+    monkeypatch.setattr(service, "SemanticAssessor", lambda *args: object())
+    monkeypatch.setattr(service, "SpleeterSeparator", lambda *args, **kwargs: object())
+    engine = Decomposer(cfg)
+    assert (engine._music is not None) == cfg.enable_music_separation
+    assert (
+        engine._semantic is not None
+    ) == engine._engine_config.enable_semantic_filter
+    assert (engine._semantic is not None) == (
+        cfg.enable_music_separation or cfg.enable_event_tracks
+    )
+    engine._extract_conventional_speech_tracks = conventional
+    engine._remix_music_head = lambda samples: samples
+    return engine
+
+
+def _render(monkeypatch, out, engine, *, fail_at=(), family="singing", confidence=0.45):
+    calls = []
+
+    def separate(samples, rate):
+        calls.append(samples)
+        if len(calls) in fail_at:
+            raise ModelError("failed")
+        return samples * 0.25, samples * 0.75
+
+    if engine._music is not None:
+        engine._music = SimpleNamespace(separate=separate)
+    # 默认唱歌帧能触发背景分离，但达不到整段音乐优先路线的 0.50 门槛。
+    frames = [
+        SoundscapeFrame(i, i + 1, label, confidence, 0, scores=((label, confidence),))
+        for i, label in enumerate((family, "animal", "environment"))
+    ]
+    monkeypatch.setattr(SoundscapeAnalyzer, "frames", lambda *args: frames)
+    source = _tone(220.0, 0.1, 3.0)
+    project = engine.decompose((source, 16000), out)
+    tracks = {t.kind: t for t in project.tracks}
+    assert len(tracks) == len(project.tracks)
+    assert {out / t.file for t in project.tracks} == set(out.rglob("*.wav"))
+    waves = {
+        kind: sf.read(out / track.file, dtype="float32")[0]
+        for kind, track in tracks.items()
+    }
+    np.testing.assert_allclose(waves[TrackKind.MASTER], source, atol=2e-7)
+    if engine.config.single != "vocal":
+        foreground = waves[TrackKind.SPEECH] + waves.get(TrackKind.MUSIC_VOCALS, 0)
+        if engine.config.single == "remix":
+            foreground += waves.get(TrackKind.MUSIC, 0)
+        np.testing.assert_allclose(waves[TrackKind.SPEECH], source * 0.2, atol=2e-7)
+        np.testing.assert_allclose(
+            foreground + waves[TrackKind.BACKGROUND], source, atol=5e-7
+        )
+    for kind in (TrackKind.MUSIC, TrackKind.MUSIC_VOCALS):
+        if kind in tracks:
+            assert tracks[kind].render_mode is RenderMode.SEPARATED_STEM
+            assert "spleeter" in tracks[kind].models
+    if TrackKind.MUSIC_VOCALS in waves:
+        np.testing.assert_allclose(
+            waves[TrackKind.MUSIC_VOCALS][:16000], source[:16000] * 0.2, atol=2e-7
+        )
+        assert not waves[TrackKind.MUSIC_VOCALS][16000:].any()
+    if TrackKind.ANIMAL in waves:
+        np.testing.assert_allclose(
+            waves[TrackKind.ANIMAL][16000:32000], source[16000:32000] * 0.8, atol=2e-7
+        )
+    return tracks, project.warnings, len(calls)
+
+
+@pytest.mark.parametrize("music", [False, True])
+@pytest.mark.parametrize("events", [False, True])
+def test_all_respects_music_and_event_switches(monkeypatch, tmp_path, music, events):
+    engine = _engine(monkeypatch, music=music, events=events)
+    tracks, warnings, calls = _render(monkeypatch, tmp_path, engine)
+    expected = {TrackKind.MASTER, TrackKind.SPEECH, TrackKind.BACKGROUND}
+    if music:
+        expected.update((TrackKind.MUSIC, TrackKind.MUSIC_VOCALS))
+    if events:
+        expected.update((TrackKind.ANIMAL, TrackKind.ENVIRONMENT))
+    assert set(tracks) == expected
+    assert not warnings
+    assert calls == (2 if music else 0)
+    assert [c.labels[0] for c in tracks[TrackKind.BACKGROUND].clips] == (
+        ["singing", "animal", "environment"] if music or events else ["background"]
+    )
+
+
+@pytest.mark.parametrize("events", [False, True])
+def test_vocal_only_uses_residual_and_requires_singing(monkeypatch, tmp_path, events):
+    engine = _engine(monkeypatch, single="vocal", events=events)
+    tracks, warnings, calls = _render(monkeypatch, tmp_path / "song", engine)
+    assert set(tracks) == {TrackKind.MASTER, TrackKind.MUSIC_VOCALS}
+    assert not warnings and calls == 1
+    tracks, warnings, calls = _render(
+        monkeypatch, tmp_path / "instrumental", engine, family="music"
+    )
+    assert set(tracks) == {TrackKind.MASTER}
+    assert not warnings and calls == 0
+
+
+def test_speech_disables_optional_music_models(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, single="speech", cinematic=True)
+    tracks, warnings, calls = _render(monkeypatch, tmp_path, engine)
+    assert set(tracks) == {TrackKind.MASTER, TrackKind.SPEECH, TrackKind.BACKGROUND}
+    assert not warnings and calls == 0
+
+
+def test_instrumental_needs_no_residual_vocal_inference(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, events=False)
+    tracks, warnings, calls = _render(monkeypatch, tmp_path, engine, family="music")
+    assert set(tracks) == {
+        TrackKind.MASTER,
+        TrackKind.SPEECH,
+        TrackKind.BACKGROUND,
+        TrackKind.MUSIC,
+    }
+    assert not warnings and calls == 1
+
+
+def test_remix_preserves_additive_stems_without_event_views(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, single="remix")
+    tracks, warnings, calls = _render(monkeypatch, tmp_path, engine)
+    assert set(tracks) == {
+        TrackKind.MASTER,
+        TrackKind.SPEECH,
+        TrackKind.BACKGROUND,
+        TrackKind.MUSIC,
+        TrackKind.MUSIC_VOCALS,
+    }
+    assert not warnings and calls == 2
+    with pytest.raises(ValueError, match="remix"):
+        DecompositionConfig(single="remix", enable_event_tracks=False)
+
+
+@pytest.mark.parametrize("single", ["all", "remix"])
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_failed_separation_never_exports_copies_of_the_residual(
+    monkeypatch, tmp_path, single, fail_at
+):
+    engine = _engine(monkeypatch, single=single)
+    tracks, warnings, calls = _render(monkeypatch, tmp_path, engine, fail_at=(fail_at,))
+    expected = {TrackKind.MASTER, TrackKind.SPEECH, TrackKind.BACKGROUND}
+    if single == "all":
+        expected.update((TrackKind.ANIMAL, TrackKind.ENVIRONMENT))
+    assert set(tracks) == expected
+    assert warnings == ("music_separation_failed:ModelError",)
+    assert calls == fail_at
+
+
+def test_music_first_failure_falls_back_and_warning_is_per_job(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, events=False)
+    tracks, warnings, calls = _render(
+        monkeypatch, tmp_path / "first", engine, fail_at=(1,), confidence=0.85
+    )
+    assert TrackKind.MUSIC_VOCALS in tracks
+    assert warnings == ("music_first_separation_failed:ModelError",)
+    assert calls == 3
+    tracks, warnings, calls = _render(
+        monkeypatch, tmp_path / "second", engine, family="unknown"
+    )
+    assert TrackKind.MUSIC_VOCALS not in tracks and TrackKind.MUSIC not in tracks
+    assert not warnings and calls == 0
+
+
+def test_vocal_failed_on_both_routes_preserves_only_master(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, single="vocal", events=False)
+    tracks, warnings, calls = _render(
+        monkeypatch, tmp_path, engine, fail_at=(1, 2), confidence=0.85
+    )
+    assert set(tracks) == {TrackKind.MASTER}
+    assert warnings == (
+        "music_first_separation_failed:ModelError",
+        "music_separation_failed:ModelError",
+    )
+    assert calls == 2
+
+
+def test_vocal_without_music_fails_before_model_loading(monkeypatch, capsys):
+    monkeypatch.setattr(
+        service,
+        "ensure_models",
+        lambda *args, **kwargs: pytest.fail("unexpected model load"),
+    )
+    with pytest.raises(ValueError, match="vocal"):
+        DecompositionConfig(single="vocal", enable_music_separation=False)
+    assert (
+        main(
+            [
+                "decompose",
+                "unused.wav",
+                "--out",
+                "unused",
+                "--single",
+                "vocal",
+                "--no-music",
+            ]
+        )
+        == 1
+    )
+    assert "--no-music" in capsys.readouterr().err

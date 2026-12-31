@@ -200,8 +200,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="仅为 SepFormer 指定设备；mps 使用 Apple Silicon GPU，CPU 为兼容默认值",
     )
     decompose.add_argument("--no-blind-speakers", action="store_true")
-    decompose.add_argument("--no-music", action="store_true")
-    decompose.add_argument("--no-events", action="store_true")
+    decompose.add_argument(
+        "--no-music",
+        action="store_true",
+        help="关闭伴奏和歌声分离，不能与 --single vocal 或 --single remix 一起使用",
+    )
+    decompose.add_argument(
+        "--no-events",
+        action="store_true",
+        help="关闭动物和环境事件轨，音乐分离仍需 AudioSet 标签模型。remix 模式不支持此选项",
+    )
     decompose.add_argument(
         "--single",
         choices=SINGLE_MODES,

@@ -174,7 +174,11 @@ class Decomposer(
             and find_spec("speechbrain") is not None
         )
         components = speaker_model_components(cfg.voiceprint_model)
-        needs_film_model = cfg.cinematic_vocals or cfg.single == "remix"
+        # 音乐和歌声同样需要 AudioSet 的分类证据，与是否导出环境事件轨无关。
+        needs_semantic = cfg.enable_music_separation or cfg.enable_event_tracks
+        needs_film_model = cfg.enable_music_separation and (
+            cfg.cinematic_vocals or cfg.single == "remix"
+        )
         if needs_film_model and find_spec("torch") is None:
             raise ModelError("影视音乐分离需要 PyTorch，请安装 bvr[sepformer]")
         self._review_embedders: list[SpeakerEmbedder] | None = None
@@ -183,7 +187,7 @@ class Decomposer(
             self._models_dir,
             include_cinematic=needs_film_model,
             include_denoiser=False,
-            include_semantic=cfg.enable_event_tracks,
+            include_semantic=needs_semantic,
             include_diarization=cfg.enable_diarization,
             include_target_extraction=cfg.enable_target_extraction,
             include_blind_separation=use_blind_separation,
@@ -205,7 +209,7 @@ class Decomposer(
             provider=cfg.provider,
             auto_download=False,
             enable_denoiser=False,
-            enable_semantic_filter=cfg.enable_event_tracks,
+            enable_semantic_filter=needs_semantic,
             embedding_model=cfg.voiceprint_model,
             use_full_context_embedding=cfg.use_full_context_embedding,
             legacy_raw_context=cfg.legacy_raw_context,
@@ -221,7 +225,7 @@ class Decomposer(
                 self.models.audio_tagger_labels,
                 self._engine_config,
             )
-            if cfg.enable_event_tracks
+            if needs_semantic
             and self.models.audio_tagger_model is not None
             and self.models.audio_tagger_labels is not None
             else None
