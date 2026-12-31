@@ -125,14 +125,13 @@ def ensure_models(
     `include_wideband` 对应 ConvTasNet，`include_denoiser` 对应 GTCRN；
     `include_semantic`（音效标签）、`include_diarization`（pyannote 分段）、
     `include_target_extraction`（VoxLock）、`include_music_separation`（Spleeter）
-    以压缩包形式安装。`download=False` 时只做离线校验，缺文件不会联网。
+    以压缩包形式安装。`download=False` 时只读校验，不创建目录或下载锁。
     """
     root = (
         Path(models_dir).expanduser()
         if models_dir is not None
         else default_models_dir()
     )
-    root.mkdir(parents=True, exist_ok=True)
     # 必选的两个模型：说话人 embedding 与 VAD，缺了核心流程直接跑不起来。
     required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
     if include_eres2net:
@@ -157,7 +156,8 @@ def ensure_models(
         required.extend((CONVTASNET_LIBRI3MIX, CONVTASNET_LIBRI2MIX))
     if include_denoiser:
         required.append(GTCRN_MODEL)
-    with _DownloadLock(root / ".models.lock"):
+    lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
+    with lock:
         for asset in required:
             # 电影感人声模型有专属开关，提示命令时要带上 `--cinematic-vocals`。
             command = "bvr models download" + (

@@ -59,11 +59,15 @@ def file_sha256(path: Path) -> str:
 
 def _matches(path: Path, asset: ModelAsset) -> bool:
     """判断本地文件是否与清单一致：先比大小省一次哈希，再比 SHA-256 喵。"""
-    return (
-        path.is_file()
-        and path.stat().st_size == asset.size
-        and file_sha256(path) == asset.sha256
-    )
+    try:
+        return (
+            path.is_file()
+            and path.stat().st_size == asset.size
+            and file_sha256(path) == asset.sha256
+        )
+    except FileNotFoundError:
+        # 只读校验不持下载锁，另一个进程可能刚好移除了待修复的文件。
+        return False
 
 
 class _DownloadLock:

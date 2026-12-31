@@ -22,6 +22,12 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的�
 
 ASR 模型不随默认的 `bvr models download` 下载，单独运行 `bvr models download --asr-only` 会校验识别模型、配套词表、Silero VAD 和 AudioSet 音效标签器，合计约 267 MB。标签器用于流式转写识别纯背景和纯音乐安全窗；离线部署如果只分发旧的 ASR 三个文件，流式接口会自动退回 VAD 加单段上限。
 
+## 只读部署
+
+同时使用分轨和转写时，先在可写目录分别运行 `bvr models download` 和 `bvr models download --asr-only`。将准备好的目录以只读方式挂载到宿主，设置 `BVR_MODELS_DIR` 并在运行时指定 `--offline` 或 `auto_download=False`。
+
+`ensure_models(download=False)` 和 `ensure_asr_models(download=False)` 不创建模型目录、不打开下载锁，也不联网。它们仍按文件大小和 SHA-256 校验所选权重及解包文件。下载进程之间通过 `.models.lock` 串行写入，离线校验不会等待下载完成。同一目录正在更新时，校验可能暂时报缺失或损坏，请在更新结束后重试。工程输出、声纹库和第三方运行库的缓存另行配置。
+
 ## 固定校验值
 
 | 文件 | 字节数 | SHA-256 |
