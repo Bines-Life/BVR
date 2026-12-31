@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -24,13 +23,7 @@ def _uri(stem: str) -> str:
 def _cmd_diarize(args: argparse.Namespace) -> int:
     """执行 `bvr diarize`：准备日志模型、跑 `SherpaDiarizer`，按需写 RTTM 并打印结果喵。"""
     output = NewOutput(args.rttm) if args.rttm is not None else None
-    if os.path.basename(args.audio) in ("", ".", "..") or "\0" in os.fspath(args.audio):
-        raise ValueError("请指定音频文件")
-    try:
-        source = Path(args.audio).expanduser()
-    except RuntimeError as exc:
-        raise ValueError(f"无法解析音频路径：{args.audio}") from exc
-    audio = load_audio(source).samples
+    audio = load_audio(args.audio).samples
     # 只按需取日志相关模型；只有选了 eres2net_base 嵌入时才顺带取它。
     paths = ensure_models(
         args.models_dir,
@@ -55,7 +48,7 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         num_threads=args.threads or 2,
     )
     result = diarizer.process(audio, diarizer.sample_rate)
-    uri = _uri(source.stem)
+    uri = _uri(Path(args.audio).stem)
     # 生成标准 RTTM 行；说话人编号统一补成两位数，如 speaker_01。
     lines = [
         f"SPEAKER {uri} 1 {segment.start:.3f} {segment.duration:.3f} <NA> <NA> "

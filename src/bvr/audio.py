@@ -15,6 +15,7 @@ from typing import Union
 import numpy as np
 import soundfile as sf
 
+from ._paths import audio_file
 from ._resampling import resample
 from .errors import AudioLoadError
 from .media_decode import decode_media_channels
@@ -223,10 +224,9 @@ def _from_bytes(payload: bytes) -> tuple[np.ndarray, int, bool | None]:
             raise AudioLoadError(f"无法解码音频字节：{decode_error}") from decode_error
 
 
-def _read_file(path: Path) -> tuple[np.ndarray, int, bool | None]:
+def _read_file(source: Path | str) -> tuple[np.ndarray, int, bool | None]:
     """读取磁盘音频文件：先查存在性，再依次尝试 soundfile 与 PyAV。"""
-    if not path.is_file():
-        raise AudioLoadError(f"音频文件不存在：{path}")
+    path = audio_file(source).requested
     try:
         return _read_soundfile(path)
     except (sf.LibsndfileError, OSError, ValueError):
@@ -350,7 +350,7 @@ def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int, bool]:
     elif isinstance(source, bytes):
         data, rate, inverted = _from_bytes(source)
     elif isinstance(source, (str, Path)):
-        data, rate, inverted = _read_file(Path(source).expanduser())
+        data, rate, inverted = _read_file(source)
     else:
         raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .._paths import audio_file
 from ..audio import (
     AudioData,
     AudioInput,
@@ -21,6 +22,7 @@ from ..audio import (
     _sample_rate,
     load_audio,
 )
+from ..errors import AudioLoadError
 
 RATE = 16000
 
@@ -68,11 +70,16 @@ def _silence_outside(
 
 
 def clip_windows(
-    source: AudioInput, regions: list[tuple[int, int]]
+    source: AudioInput, regions: Iterable[tuple[int, int]]
 ) -> tuple[list[tuple[int, np.ndarray]], float]:
     """为显式选区保留原始时钟，补边和间隙不带入相邻发言。"""
-    if isinstance(source, (str, Path)):
-        sparse = sparse_windows(Path(source).expanduser(), regions, isolate=True)
+    bound = audio_file(source) if isinstance(source, (str, Path)) else None
+    regions = list(regions)
+    if bound is not None:
+        source = bound.requested
+        if audio_file(source) != bound:
+            raise AudioLoadError(f"读取选区期间音频文件已更改：{source}")
+        sparse = sparse_windows(source, regions, isolate=True)
         if sparse is not None:
             return sparse
 
@@ -152,7 +159,7 @@ def sparse_windows(
     path: Path, regions: list[tuple[int, int]], *, isolate: bool = False
 ) -> tuple[list[tuple[int, np.ndarray]], float] | None:
     """按整轨时钟读带上下文的窗口。显式选区转写时只保留上下文的时长。"""
-    if path.suffix.lower() != ".wav":
+    if path.suffix.lower() != ".wav" or not path.is_file():
         return None
     try:
         f = sf.SoundFile(path)
