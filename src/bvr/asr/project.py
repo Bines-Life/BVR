@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import soundfile as sf
 
+from .._paths import check_parent_steps
 from ..errors import AudioLoadError, BvrError
 from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_REVISION
 from ..timeline import TimelineClip
@@ -48,19 +51,66 @@ def _read_clips(track: dict, limit: int | None = None) -> list[TimelineClip] | N
     return result
 
 
+def _existing_path(source: Path | str) -> tuple[Path, os.stat_result]:
+    path = Path(source)
+    check_parent_steps(path)
+    # 原路径也要能实际遍历，防止不可穿过的组件藏在软链接目标中。
+    original = os.stat(source)
+    physical = path.resolve(strict=True)
+    if not os.path.samestat(original, physical.lstat()):
+        raise BvrError(f"工程路径指向不一致：{source}")
+    return physical, original
+
+
+def _project_root(parent: Path) -> tuple[Path, os.stat_result]:
+    try:
+        root, state = _existing_path(parent)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BvrError(f"无法定位工程目录：{parent}") from exc
+    if not stat.S_ISDIR(state.st_mode):
+        raise BvrError(f"无效的工程目录：{parent}")
+    return root, state
+
+
+def _requested_manifest(project: Path | str) -> Path:
+    if isinstance(project, str) and not project:
+        raise BvrError("工程路径不能为空")
+    try:
+        # absolute 保留软链接之后的 ..，同时固定相对路径在回调前的工作目录。
+        path = Path(project).expanduser().absolute()
+        if stat.S_ISDIR(path.stat().st_mode):
+            return path / "timeline.json"
+    except FileNotFoundError as exc:
+        raise BvrError(f"找不到工程清单：{project}") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BvrError(f"无效的工程路径：{project}") from exc
+    # Path 会去掉末尾的 / 和 /.，文件路径不能据此变成合法清单。
+    if os.path.basename(project) in ("", "."):
+        raise BvrError(f"无效的工程路径：{project}")
+    return path
+
+
 def _audio_path(root: Path, file: str) -> Path:
+    if os.path.basename(file) in ("", "."):
+        raise BvrError(f"无效的语音轨路径：{file}")
     try:
         source = root / file
         if source.name == SIDECAR and source.parent.resolve() == root:
             raise BvrError("语音轨文件与字幕路径冲突")
-        audio = source.resolve()
+        try:
+            audio, state = _existing_path(os.path.join(root, file))
+        except FileNotFoundError as exc:
+            # 二次解析只为保留越界诊断，仍需防止异常链接导致解析失败。
+            if not source.resolve().is_relative_to(root):
+                raise BvrError(f"语音轨文件位于工程目录之外：{file}") from exc
+            raise AudioLoadError(f"找不到语音轨文件：{file}") from exc
     except (OSError, RuntimeError, ValueError) as exc:
         raise BvrError(f"无效的语音轨路径：{file}") from exc
     if not audio.is_relative_to(root):
         raise BvrError(f"语音轨文件位于工程目录之外：{file}")
     if audio == root / SIDECAR:
         raise BvrError("语音轨文件与字幕路径冲突")
-    if not audio.is_file():
+    if not stat.S_ISREG(state.st_mode):
         raise AudioLoadError(f"找不到语音轨文件：{file}")
     return audio
 
@@ -119,14 +169,14 @@ def _prepare(
 
 
 def write_project_transcript(
-    transcriber: Transcriber, path: Path, *, write: bool = True
+    transcriber: Transcriber, path: Path | str, *, write: bool = True
 ) -> dict[str, Any]:
     """转写工程对白轨；纯读模式只返回时间线，不访问既有字幕输出。"""
     if not isinstance(write, bool):
         raise TypeError("write 必须是布尔值")
-    manifest = path / "timeline.json" if path.is_dir() else path
-    root = manifest.parent.resolve()
-    manifest = root / manifest.name
+    requested = _requested_manifest(path)
+    root, root_state = _project_root(requested.parent)
+    manifest = root / requested.name
     original = version(manifest)
     if original is None:
         raise BvrError(f"找不到工程清单：{manifest}")
@@ -144,9 +194,15 @@ def write_project_transcript(
         ):
             raise BvrError(f"转写期间语音文件已更改：{audio}")
 
-    def check_inputs() -> None:
+    def check_manifest() -> None:
+        current, state = _project_root(requested.parent)
+        if current != root or not os.path.samestat(state, root_state):
+            raise BvrError("转写期间工程目录已更改，请重新转写")
         if version(manifest) != original:
             raise BvrError("转写期间工程清单已更改，请重新转写")
+
+    def check_inputs() -> None:
+        check_manifest()
         for track, audio, _, _ in tracks:
             check_audio(track, audio)
 
@@ -166,6 +222,7 @@ def write_project_transcript(
                 value = 0.98 * position / len(tracks)
             tracker.update("decode", value, detail=f"{prefix} · {detail}")
 
+        check_manifest()
         check_audio(track, audio)
         utterances = transcriber.transcribe(
             audio,
@@ -191,10 +248,9 @@ def write_project_transcript(
         "language": transcriber.language,
         "use_itn": transcriber.use_itn,
     }
+    check_inputs()
     if write:
         publish(timeline, output, previous, check_inputs)
-    else:
-        check_inputs()
     if tracker is not None:
         try:
             tracker.finish("decode", detail="字幕已写入" if write else "工程转写完成")

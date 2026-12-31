@@ -44,7 +44,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         tracker = getattr(transcriber, "progress_tracker", None)
         # 目录或 .json 视为工程输入；否则按普通音频文件逐段转写。
         if is_project:
-            timeline = transcriber.transcribe_project(source)
+            timeline = transcriber.transcribe_project(args.source)
             # 工程输入时结果路径固定落在工程根目录下，方便统一查找。
             root = source if source.is_dir() else source.parent
             _emit(

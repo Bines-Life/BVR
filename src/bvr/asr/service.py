@@ -501,9 +501,8 @@ class Transcriber:
         progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """返回带逐轨字幕的工程。write=False 时只读。progress 只覆盖本次工程。"""
-        path = Path(project).expanduser()
         if self._project_progress is None:
-            return write_project_transcript(self, path, write=write)
+            return write_project_transcript(self, project, write=write)
         # 同一回调可以发起嵌套转写。内层未指定回调时只读构造参数，
         # 即使构造时未设回调，也不能向外层任务发送进度。
         parent = getattr(self._project_progress, "tracker", None)
@@ -514,6 +513,6 @@ class Transcriber:
             tracker.fork(completed=("prepare",)) if tracker is not None else None
         )
         try:
-            return write_project_transcript(self, path, write=write)
+            return write_project_transcript(self, project, write=write)
         finally:
             self._project_progress.tracker = parent
