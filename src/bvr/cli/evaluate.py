@@ -372,23 +372,29 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     if args.out:
         target = Path(args.out).expanduser()
         target.parent.mkdir(parents=True, exist_ok=True)
-        protected = [reference, hypothesis]
-        if "tracks" in transcript:
-            root = hypothesis.parent
-            protected.extend(
-                root / name
-                for name in ("timeline.json", "timeline.asr.json", "master.wav")
-            )
-            if target.resolve().is_relative_to((root / "tracks").resolve()):
-                raise ValueError("评测报告不能覆盖工程轨道")
         # 新建父目录后再检查别名，兼顾 new/../ref.json、符号链接和硬链接。
-        resolved = target.resolve()
-        if any(
-            resolved == path.resolve()
-            or (target.exists() and path.exists() and target.samefile(path))
-            for path in protected
-        ):
-            raise ValueError("评测报告不能覆盖输入或工程文件")
+        # 只允许原子替换旧评测报告。即使从别处链接到字幕，也不能覆盖工程文件。
+        if target.is_symlink() or target.exists():
+            message = "评测报告不能覆盖输入、链接或其他类型的文件"
+            if (
+                target.is_symlink()
+                or not target.is_file()
+                or any(target.samefile(path) for path in (reference, hypothesis))
+            ):
+                raise ValueError(message)
+            try:
+                with target.open(encoding="utf-8-sig") as previous:
+                    if previous.read(1) != "{":
+                        raise ValueError(message)
+                    previous.seek(0)
+                    saved = json.load(previous, object_pairs_hook=unique)
+            except ValueError as exc:
+                raise ValueError(message) from exc
+            if (
+                saved.get("schema_version") != payload["schema_version"]
+                or saved.keys() != payload.keys()
+            ):
+                raise ValueError(message)
         with tempfile.TemporaryDirectory(
             dir=target.parent, prefix=".bvr-asr-"
         ) as folder:

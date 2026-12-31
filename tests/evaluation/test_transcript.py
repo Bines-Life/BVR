@@ -246,3 +246,25 @@ def test_asr_report_protects_input_aliases_and_project(tmp_path):
     for _ in range(2):
         assert main([*args, "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["errors"] == 1
+
+
+def test_report_protects_symlinked_project_and_tracks(tmp_path):
+    root = tmp_path / "project"
+    (root / "tracks").mkdir(parents=True)
+    ref = tmp_path / "ref.json"
+    ref.write_text('{"a":"hi"}', encoding="utf-8")
+    hyp = root / "timeline.asr.json"
+    hyp.write_text('{"schema_version":"bvr.timeline.v1","tracks":[]}', encoding="utf-8")
+    master = root / "timeline.json"
+    master.write_text('{"tracks": []}', encoding="utf-8")
+    alias = tmp_path / "soft"
+    link = root / "tracks" / "a.wav"
+    try:
+        alias.symlink_to(hyp)
+        link.symlink_to(tmp_path / "missing")
+    except OSError:
+        pytest.skip("no symlink permission")
+    args = ["evaluate", "asr", "--reference", str(ref), "--hypothesis", str(alias)]
+    for target in (master, link):
+        assert main([*args, "--out", str(target)]) == 1
+    assert link.is_symlink() and master.read_text(encoding="utf-8") == '{"tracks": []}'

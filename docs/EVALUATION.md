@@ -93,7 +93,7 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 
 ## 5. 分轨转写的字错率与词错率
 
-`bvr evaluate asr` 直接比较已有字幕与同一段录音的逐人参考文本。评测时无需加载模型。参考文件 `refs.json` 是每位说话人的 ID 到该人按时间顺序说出的全部文字的映射。
+`bvr evaluate asr` 直接比较已有字幕与同一段录音的逐人参考文本。评测时无需加载模型。`--out` 可以新建文件或更新同版本的 BVR 转写评测报告，遇到符号链接、输入文件或其他文件会拒绝覆盖。参考文件 `refs.json` 是每位说话人的 ID 到该人按时间顺序说出的全部文字的映射。
 
 ```json
 {"alice": "早上好，今天几点出发？", "bob": "Let's go at nine."}

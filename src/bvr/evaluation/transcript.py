@@ -39,7 +39,7 @@ class TranscriptMetrics:
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result["matches"] = list(result["matches"])
-        return result
+        return {"schema_version": "bvr.asr-metrics.v1", **result}
 
 
 def _track_id(value: object) -> str:
