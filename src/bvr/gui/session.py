@@ -228,7 +228,9 @@ def load_session(path: Path, monitor_rate: int) -> Session:
     lanes: list[Lane] = []
     native_rate = channels = frames = 0
     for label, kind, file, raw_utterances in files:
-        audio = load_master_audio(file, clip=not membership.get(file, False))
+        audio = load_master_audio(
+            file, clip=kind != TrackKind.BACKGROUND and not membership.get(file, False)
+        )
         if not audio.frame_count:
             raise ValueError(f"空音轨：{file.name}")
         if not lanes:

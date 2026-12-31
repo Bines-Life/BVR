@@ -52,10 +52,7 @@ from ..timeline import (
 from ..vad import SileroSegmenter
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .anchor_residual import ANCHOR_CHECK
-from .audio_ops import (
-    _normalized_with_gain,
-    _resample_to_master,
-)
+from .audio_ops import _normalized_with_gain
 from .background_rendering import BackgroundRenderingMixin
 from .candidates import CandidateMixin
 from .conditioned_turns import split_mixed_turn
@@ -66,6 +63,7 @@ from .echo_recovery import recover_echo
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .gating import GatingMixin
 from .identity_review import review_tracks
+from .master_mix import master_tracks
 from .mix_stems import remix_tracks
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
@@ -632,7 +630,6 @@ class Decomposer(
         background_at = time.monotonic()
         self._progress_finish("background", "背景分析已完成")
 
-        # Legacy stems are PCM24. Independent stems keep float headroom for summation.
         self._progress_start("write", "正在写出工程文件")
         master_path = output / "master.wav"
         sf.write(master_path, master.samples, master.sample_rate, subtype="PCM_24")
@@ -659,29 +656,20 @@ class Decomposer(
             notes=("unedited decoded source; all derived tracks align to t=0",),
         )
         tracks: list[Track] = [master_track]
-        track_total = max(1, len(rendered_tracks))
-        # Complete the remainder on the original-rate mono grid, *after* resampling the
-        # foreground: this preserves DC and high-band energy without reintroducing music twice.
-        master_remainder = (
-            master.samples.mean(axis=1, dtype=np.float64) if remix else None
+        track_total = len(rendered_tracks) + int(
+            self.config.single != "vocal"
+            and not any(t.kind == TrackKind.BACKGROUND for t in rendered_tracks)
         )
-        for track_index, item in enumerate(rendered_tracks, 1):
-            if master_remainder is not None and item.kind == TrackKind.BACKGROUND:
-                output_audio = master_remainder.astype(np.float32)
-            else:
-                output_audio = _resample_to_master(item.audio, self.sample_rate, master)
-                if master_remainder is not None:
-                    master_remainder -= output_audio
-                else:
-                    output_audio = np.clip(output_audio, -1.0, 1.0).astype(
-                        np.float32, copy=False
-                    )
+        exported = master_tracks(
+            rendered_tracks, master, self.sample_rate, self.config.single
+        )
+        for track_index, (item, output_audio, subtype) in enumerate(exported, 1):
             relative = f"tracks/{item.track_id}.wav"
             sf.write(
                 output / relative,
                 output_audio,
                 master.sample_rate,
-                subtype="FLOAT" if remix else "PCM_24",
+                subtype=subtype,
             )
             track_rms, track_peak = levels_dbfs(output_audio)
             tracks.append(
@@ -710,6 +698,9 @@ class Decomposer(
                 0.12 + 0.78 * track_index / track_total,
                 f"正在写入轨道 {track_index}/{track_total}",
             )
+        # 背景虽最后写盘，工程中仍沿用原来的显示顺序。
+        order = {item.track_id: i for i, item in enumerate(rendered_tracks)}
+        tracks[1:] = sorted(tracks[1:], key=lambda t: order.get(t.track_id, len(order)))
         # dict.fromkeys 保序去重：告警和模型列表都只在原顺序里保留第一次出现。
         used_models = tuple(
             dict.fromkeys(model for track in tracks for model in track.models)
