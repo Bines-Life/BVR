@@ -177,13 +177,15 @@ bvr decompose mix.wav --out project/ --gallery fused.sqlite3 --gallery-guided
 
 ```python
 from bvr import BVRPipeline
+from bvr.asr import ordered_utterances
 
 pipeline = BVRPipeline()  # 不传配置时禁止联网下载
 timeline = pipeline.process("meeting.wav", "meeting.bvr")
-for track in timeline["tracks"]:
-    for row in track.get("utterances", []):
-        print(row["track_id"], row["start_ms"], row["text"])
+for row in ordered_utterances(timeline):
+    print(row.start_ms, row.end_ms, row.speaker_id or row.track_id, row.text)
 ```
+
+[`ordered_utterances`](docs/INTEGRATION.md#按时间读取多轨字幕) 按开始时间排列对白，保留同时发言、重复句子和 token 时间。
 
 `process` 也支持编码后的音频字节和 `(PCM 数组, 采样率)`，返回值与 `timeline.asr.json` 一致。**传入 `DecompositionConfig` 时两阶段都沿用其 `auto_download`，该配置项默认开启。** 离线部署请显式设为 `False`。详见[进程内接入](docs/INTEGRATION.md#2-方式一python-系统进程内接入)。
 

@@ -223,6 +223,24 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 
 `bvr transcribe --progress` 对工程和单文件都在标准输出刷新成功后才报告 100%。如果标准输出失败，工程字幕文件可能已经写好。
 
+#### 按时间读取多轨字幕
+
+`bvr.asr.ordered_utterances` 在内存中整理定稿字幕，返回 `tuple[Utterance, ...]`。可以传入 `pipeline.process` 或 `asr.transcribe_project` 的返回值、从 `timeline.asr.json` 或单文件 `bvr transcribe --json` 解析出的字典，也可以直接传入 `asr.transcribe` 返回的元组。
+
+```python
+from bvr.asr import ordered_utterances
+
+for line in ordered_utterances(timeline):
+    who = line.speaker_id or line.track_id
+    print(line.start_ms, line.end_ms, who, line.text)
+```
+
+多路实时输入先收齐每路 `accept` 和 `flush` 返回的定稿句子，再调用 `ordered_utterances([*mic_a, *mic_b])`。各路需使用同一时间零点，开流时设置的 `offset_ms` 已经计入句子和 token 时间。
+
+- 按 `start_ms` 升序排列。开始时间相同时按输入顺序排列，工程先按轨道顺序，再按轨内原顺序。重叠发言、重复文本和逐个 token 的时间都保留。
+- 工程只取 `kind="speech"` 的轨道。句子省略轨道或说话人标识时沿用所属轨道的值，显式 `speaker_id=null` 保持匿名。
+- 已转写的静音录音返回空元组。工程的每条语音轨都要有 `utterances` 列表，无语音轨时用 `metadata.asr.model` 确认已经转写过。缺少转写结果、文本无法编码为 UTF-8、身份冲突、句子越界或 token 时间倒退时会抛出 `BvrError`。函数不读取文件、不调用模型，也不修改原始结果。
+
 #### 并发说明
 
 - `Transcriber` 对共享的 SenseVoice 解码加锁，多线程调用安全但解码串行。吞吐不够时用多个 worker 进程。

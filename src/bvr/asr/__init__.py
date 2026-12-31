@@ -7,6 +7,7 @@ from .activity import (
     SemanticCutKind,
     SemanticCutPolicy,
 )
+from .ordered import ordered_utterances
 from .service import Transcriber
 from .stream import SpeechActivity, SpeechSpan, TranscriptionStream
 
@@ -21,4 +22,5 @@ __all__ = [
     "Transcriber",
     "TranscriptionStream",
     "Utterance",
+    "ordered_utterances",
 ]
