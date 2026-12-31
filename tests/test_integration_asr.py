@@ -82,6 +82,13 @@ def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
     # 去除句末标点后，固定样本中的时间短语不能因硬切重复或丢字。
     assert "早上9点至下午5点" in first.text.rstrip("。，,.") + second.text
 
+    # 1.71 秒上限会使模型在 5056–5144 ms 的短尾巴上只返回一个句点。
+    short = engine.open_stream(max_speech_seconds=1.71)
+    captions = short.accept(x) + short.flush()
+    assert captions and all(any(c.isalnum() for c in u.text) for u in captions)
+    assert "下午5点" in "".join(r.text for r in captions)
+    assert short.activity.speech_ms > 0 and short.flush() == ()
+
     # 该样本到 1040 ms 时恰在残留半帧确认语音。
     partial = engine.open_stream(offset_ms=1000)
     assert partial.accept(x[: 1040 * 16]) == ()
