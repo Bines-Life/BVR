@@ -16,6 +16,7 @@ from ..timeline import (
 from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
+from .continuous_music import ORIGIN as CONTINUOUS_MUSIC_ORIGIN
 from .crowded_dialogue import ORIGIN as AUDITION_ORIGIN
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .four_dialogue import ORIGIN as FOUR_ORIGIN
@@ -213,6 +214,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "speech image corroborated across shifted separator inputs"
                 )
+            elif CONTINUOUS_MUSIC_ORIGIN in candidate.origins:
+                notes.append(
+                    "simultaneous speech and accompaniment verified across the full recording"
+                )
             elif MUSIC_PAIR_ORIGIN in candidate.origins:
                 notes.append(
                     "speech images recovered inside verified music-backed overlap intervals; other turns retained"
@@ -316,6 +321,18 @@ class SpeechRenderingMixin(_DecomposerContext):
             elif any(item.startswith("diarization:") for item in model_origins):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)
+                )
+            if CONTINUOUS_MUSIC_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "silero-vad",
+                        "audio-tagger",
+                        "pyannote-segmentation-3.0",
+                        "spleeter",
+                        "convtasnet-libri3mix-16k",
+                        "eres2net_base",
+                        "wespeaker_en_r34_lm",
+                    )
                 )
             if SPOKEN_TURN_ORIGIN in candidate.origins:
                 models.extend(

@@ -11,6 +11,7 @@ from .._soundscape_taxonomy import family_scores
 from ..audio import normalize_level, rms_dbfs
 from ..errors import BvrError
 from ..soundscape import SoundscapeFrame
+from .activity_support import shared_activity
 from .constants import _MUSIC_FIRST_ISOLATED_GUARD_SECONDS
 from .context import _DecomposerContext
 from .identity_review import model_vectors
@@ -27,8 +28,13 @@ def _scores(engine: _DecomposerContext, x: np.ndarray) -> dict[str, float]:
     if not np.isfinite(x).all() or np.linalg.norm(x) < 1e-5:
         raise ValueError("无可复核的人声或伴奏")
     raw = engine._semantic.probabilities(normalize_level(x), engine.sample_rate)
-    if not {"Speech", "Music", "Singing"} <= raw.keys() or not all(
-        0 <= score <= 1 for score in raw.values()
+    if (
+        not isinstance(raw, dict)
+        or not {"Speech", "Music", "Singing"} <= raw.keys()
+        or not all(
+            isinstance(score, (int, float, np.integer, np.floating)) and 0 <= score <= 1
+            for score in raw.values()
+        )
     ):
         raise ValueError("音频标签证据不完整")
     return family_scores(raw)
@@ -59,10 +65,10 @@ def _speech_score(
 
 def _confirmed_activity(engine: _DecomposerContext, y: np.ndarray) -> bool:
     """两个不同位置的单人帧和 VAD 要在同一批采样上覆盖发言主体。"""
-    diarizer = engine._diarizer
-    if diarizer is None:
-        return False
     rate = engine.sample_rate
+    supported = shared_activity(engine, [y], (1,), fixed_slots=(0,))
+    if supported is None:
+        return False
     common = np.zeros(len(y), dtype=bool)
     last = 0
     for segment in engine._segmenter.segments(normalize_level(y), rate):
@@ -70,35 +76,7 @@ def _confirmed_activity(engine: _DecomposerContext, y: np.ndarray) -> bool:
             return False
         common[segment.start_sample : segment.end_sample] = True
         last = segment.end_sample
-    for offset in (0, rate):
-        reading = diarizer.local_activity([y], offset)
-        if reading is None:
-            return False
-        labels, centers, hop = reading
-        if (
-            centers.ndim != 1
-            or not centers.size
-            or centers.dtype.kind not in "iu"
-            or labels.ndim != 3
-            or labels.shape[:2] != (1, len(centers))
-            or not np.all((labels == 0) | (labels == 1))
-            or np.count_nonzero(labels[0].any(axis=0)) != 1
-            or not 0 < hop <= 0.04
-        ):
-            return False
-        step = round(hop * rate)
-        if (
-            step < 1
-            or np.any(centers < 0)
-            or np.any(centers >= len(y))
-            or not np.all(np.diff(centers) == step)
-        ):
-            return False
-        mask = np.zeros(len(y), dtype=bool)
-        for center in centers[labels[0].any(axis=1)]:
-            start = int(center) - step // 2
-            mask[max(0, start) : min(len(y), start + step)] = True
-        common &= mask
+    common &= supported
     return bool(
         common.mean() >= 0.70
         and all(part.mean() >= 0.50 for part in np.array_split(common, 2))
