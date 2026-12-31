@@ -16,6 +16,7 @@ from bvr import (
     VoiceprintEngine,
 )
 from bvr.asr import Transcriber
+from bvr.asr.project import write_project_transcript
 from bvr.models import ensure_asr_models, ensure_models
 from bvr.models.sync import wideband_checkpoint
 from bvr.separation.wideband import WidebandSeparator
@@ -90,6 +91,8 @@ def test_transcriber_boolean_options_precede_callbacks_and_native_models(
         engine.transcribe(b"invalid", quiet_vad=bad)
     with pytest.raises(TypeError, match="write"):
         engine.transcribe_project(tmp_path, write=bad)
+    with pytest.raises(TypeError, match="write"):
+        write_project_transcript(engine, tmp_path, write=bad)
 
 
 @pytest.mark.parametrize(
@@ -151,7 +154,9 @@ def test_persistent_gallery_requires_real_permission_to_replace_and_apply(tmp_pa
         is False
     )
     assert reopened.get_profile("one")["gallery_threshold"] is None
-    assert reopened.search_snapshot(include_enrollments=np.bool_(False)).enrollments == ()
+    assert (
+        reopened.search_snapshot(include_enrollments=np.bool_(False)).enrollments == ()
+    )
     assert reopened.upsert_profile("one", z, replace=np.bool_(True)) is True
     assert (
         reopened.calibrate_threshold(minimum=0.7, apply=np.bool_(True))["applied"]
@@ -184,3 +189,22 @@ def test_falsey_config_subclasses_keep_explicit_offline_policy(monkeypatch, tmp_
         with pytest.raises(_Probed):
             engine(_DecompositionPolicy(auto_download=False), models_dir=tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_direct_project_writer_checks_permission_before_publishing(tmp_path):
+    manifest = tmp_path / "timeline.json"
+    manifest.write_text(
+        '{"schema_version": "bvr.timeline.v1", "tracks": []}', encoding="utf-8"
+    )
+    output = tmp_path / "timeline.asr.json"
+    engine = object.__new__(Transcriber)
+    engine.language = "zh"
+    engine.use_itn = True
+    engine._tracker = None
+    with pytest.raises(TypeError, match="write"):
+        write_project_transcript(engine, tmp_path, write=Mock(spec=bool))
+    assert not output.exists()
+    assert write_project_transcript(engine, tmp_path, write=np.bool_(False))
+    assert not output.exists()
+    assert write_project_transcript(engine, tmp_path, write=np.bool_(True))
+    assert output.is_file()

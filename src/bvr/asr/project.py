@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import soundfile as sf
 
+from .._options import boolean
 from .._paths import check_parent_steps
 from ..errors import AudioLoadError, BvrError
 from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_REVISION
@@ -172,8 +173,7 @@ def write_project_transcript(
     transcriber: Transcriber, path: Path | str, *, write: bool = True
 ) -> dict[str, Any]:
     """转写工程对白轨；纯读模式只返回时间线，不访问既有字幕输出。"""
-    if not isinstance(write, bool):
-        raise TypeError("write 必须是布尔值")
+    write = boolean(write, "write")
     requested = _requested_manifest(path)
     root, root_state = _project_root(requested.parent)
     manifest = root / requested.name
