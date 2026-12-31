@@ -15,8 +15,23 @@ def _reflection_peak(samples: np.ndarray, rate: int) -> tuple[int, float]:
     floor = max(1e-24, float(power.max()) * 1e-9)
     cepstrum = irfft(np.log(np.maximum(power, floor)), n)
     lo, hi = round(0.03 * rate), round(0.5 * rate)
-    peak = lo + int(np.argmax(np.abs(cepstrum[lo:hi])))
+    peak = lo + int(np.argmax(np.abs(cepstrum[lo : hi + 1])))
     return peak, abs(float(cepstrum[peak]))
+
+
+def _replayed_blocks(wet: np.ndarray, lag: int, rate: int) -> bool:
+    """逐包重播也有稳定倒谱峰，但原音频中的成对小段几乎是彼此的拷贝。"""
+    width = rate // 200
+    stop = (len(wet) - lag) // width * width
+    before = wet[:stop].reshape(-1, width)
+    after = wet[lag : lag + stop].reshape(-1, width)
+    energy = np.sum(before * before, axis=1)
+    later = np.sum(after * after, axis=1)
+    cross = np.sum(before * after, axis=1)
+    # 对准 5 ms 片段。至少一半的直达能量被纯拷贝解释时放弃反滤，
+    # 避免相邻块在较大的观察窗中看起来像同时发声。
+    copied = cross**2 > 0.90 * energy * later
+    return bool(energy[copied].sum() >= 0.5 * energy.sum())
 
 
 def _supported(dry: np.ndarray, path: EchoPath, rate: int) -> bool:
@@ -69,6 +84,8 @@ def reduce_window_echo(samples: np.ndarray, rate: int) -> np.ndarray:
         if prominence < threshold:
             break
         if any(abs(previous - lag) <= 4 for previous in taps):
+            return samples
+        if _replayed_blocks(samples, lag, rate):
             return samples
         if white is None:
             white = _whiten(samples, rate)

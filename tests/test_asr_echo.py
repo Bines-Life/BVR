@@ -155,3 +155,25 @@ def test_cli_only_allows_echo_reduction_on_recordings(
     assert json.loads(capsys.readouterr().out) == {"utterances": []}
     options = engine.transcribe.call_args.kwargs
     assert options["reduce_echo"] is True and options["quiet_vad"] is quiet
+
+
+@pytest.mark.parametrize("lag", [480, 481, 7999, 8000])
+def test_reflection_delay_boundaries_are_inclusive(lag):
+    dry = _dry()
+    wet = _wet(dry, (lag, 0.47))
+    result = reduce_window_echo(wet, RATE)
+    assert np.linalg.norm(result - dry) < 0.15 * np.linalg.norm(wet - dry)
+
+
+@pytest.mark.parametrize("lag", [479, 8001])
+def test_reflections_just_outside_the_interval_are_ignored(lag):
+    wet = _wet(_dry(), (lag, 0.47))
+    assert reduce_window_echo(wet, RATE) is wet
+
+
+@pytest.mark.parametrize("width", [693, 1728, 3119, 3937, 6440])
+def test_immediate_replay_of_every_packet_is_not_a_room_echo(width):
+    raw = _dry()
+    blocks = raw[: len(raw) // width * width].reshape(-1, width)
+    audio = np.column_stack([blocks, 0.66 * blocks]).reshape(-1)
+    assert reduce_window_echo(audio, RATE) is audio
