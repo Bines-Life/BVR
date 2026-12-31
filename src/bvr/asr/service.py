@@ -36,6 +36,7 @@ from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
 from .activity import SemanticActivityGate, SemanticCutPolicy
 from .clip_audio import clip_windows, padded_regions, split_long_region
+from .echo import reduce_window_echo
 from .project import write_project_transcript
 from .stream import TranscriptionStream
 
@@ -248,6 +249,7 @@ class Transcriber:
         offset_ms: SupportsIndex = 0,
         clips: Iterable[TimelineClip] | None = None,
         quiet_vad: bool = False,
+        reduce_echo: bool = False,
         progress: Callable[[float | None, str], None] | None = None,
     ) -> tuple[Utterance, ...]:
         """转写单条音轨，返回 `Utterance` 元组；clips 是轨内局部时间，offset_ms 是它在主时间轴上的起点。
@@ -256,8 +258,13 @@ class Transcriber:
         显式指定 clips 时仅识别选区并集，选区外的留白与合窗间隙按原时长补静音。
         没给 clips 时由 Silero 检测语音区间。若已确认整段低电平录音含有人声，
         可用 quiet_vad=True 仅提高本次检测的输入电平。变速机械声仍可能误触发。
+        录音含固定延时回声时可用 reduce_echo=True，仅处理送入识别器的窗口。
+        两个选项都不支持选区，默认关闭。
         """
         quiet_vad = boolean(quiet_vad, "quiet_vad")
+        reduce_echo = boolean(reduce_echo, "reduce_echo")
+        if reduce_echo and clips is not None:
+            raise ValueError("reduce_echo 只适用于单录音，不能同时指定 clips")
         if quiet_vad and clips is not None:
             raise ValueError("指定 clips 后不运行语音检测，不能同时启用 quiet_vad")
         offset_ms = offset_millis(offset_ms)
@@ -294,7 +301,7 @@ class Transcriber:
             progress(0.0, f"共 {len(blocks)} 段语音")
         for index, (start, samples) in enumerate(blocks, 1):
             caption = self._decode(
-                samples,
+                reduce_window_echo(samples, RATE) if reduce_echo else samples,
                 start,
                 offset_ms,
                 track_id,

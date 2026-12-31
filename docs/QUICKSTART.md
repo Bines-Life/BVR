@@ -152,11 +152,14 @@ bvr transcribe interview.wav                      # 终端逐行输出 [起–�
 bvr transcribe interview.wav --json               # JSON，含 token 时间点
 bvr transcribe interview.wav --language zh --threads 4
 bvr transcribe interview.wav --no-itn             # 关闭 ITN，保留模型原始文本
+bvr transcribe echo.wav --reduce-echo           # 尝试减弱单人录音的固定延时回声
 bvr transcribe quiet.wav --quiet-vad             # 尝试检出整体音量偏低的对白
 
 bvr transcribe project/ --offline                 # 生成 project/timeline.asr.json
 bvr transcribe project/ --json                    # 把完整时间线打印到标准输出
 ```
+
+已确认是单人录音、且听到固定延时的重复声音时，可以试用 `--reduce-echo`。它只调整交给识别器的语音，保留原文件和语音检测边界。快速复读、变动回声与多人录音可能误判。默认关闭，不能用于工程。
 
 只有在确认录音含有对白、整体音量很低且常规转写漏句时，才建议尝试 `--quiet-vad`。它只提升语音检测的输入电平，识别器仍读取原始采样。变速机械噪声可能被误识别为人声。该开关默认关闭，只接受单个音频文件。
 

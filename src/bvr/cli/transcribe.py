@@ -18,6 +18,8 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
     if not source.exists():
         raise ValueError(f"输入不存在：{source}")
     is_project = source.is_dir() or source.suffix.lower() == ".json"
+    if args.reduce_echo and is_project:
+        raise ValueError("--reduce-echo 只适用于单个音频文件，不能用于工程转写")
     if args.quiet_vad and is_project:
         raise ValueError("--quiet-vad 只适用于单个音频文件，不能用于工程转写")
     # 终端里默认显示单行进度；管道或重定向时保持安静，除非显式加了 --progress喵。
@@ -61,10 +63,11 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
                     value = None if local is None else 0.98 * local
                     tracker.update("decode", value, detail=detail)
 
-            if args.quiet_vad:
+            if args.quiet_vad or args.reduce_echo:
                 utterances = transcriber.transcribe(
                     source,
-                    quiet_vad=True,
+                    quiet_vad=args.quiet_vad,
+                    reduce_echo=args.reduce_echo,
                     progress=report if tracker is not None else None,
                 )
             elif tracker is not None:

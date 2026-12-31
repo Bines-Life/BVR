@@ -27,6 +27,7 @@ _FIELDS = {
         "speaker_id",
         "offset_ms",
         "quiet_vad",
+        "reduce_echo",
     },
     "process": {"audio", "encoding", "output_dir", "source_name", "overwrite"},
     "transcribe_project": {"project", "write"},
@@ -131,6 +132,9 @@ class _Worker:
                 speaker = _text(speaker, "speaker_id")
             offset = request.get("offset_ms", 0)
             if method == "transcribe":
+                for option in ("quiet_vad", "reduce_echo"):
+                    if type(request.get(option, False)) is not bool:
+                        raise _RequestError(f"{option} 须为布尔值")
                 source = _audio(request)
                 rows = self.asr.transcribe(
                     source,
@@ -138,6 +142,7 @@ class _Worker:
                     speaker_id=speaker,
                     offset_ms=offset,
                     quiet_vad=request.get("quiet_vad", False),
+                    reduce_echo=request.get("reduce_echo", False),
                 )
                 return {"result": [item.to_dict() for item in rows]}
             key = _identifier(request.get("stream_id"), "stream_id")

@@ -226,3 +226,25 @@ raise SystemExit(stdio.main())
     )
     assert b"native-log" in result.stderr and b"python-log" in result.stderr
     assert json.loads(result.stdout) == {"id": "测试", "ok": True, "result": []}
+
+
+def test_echo_flag_is_local_to_transcribe_and_checked_before_model_loading(monkeypatch):
+    worker = _worker()
+    engine = Mock()
+    monkeypatch.setattr(stdio, "Transcriber", engine)
+    bad = [
+        {"method": "transcribe", "audio": "x", "reduce_echo": "false"},
+        {"method": "transcribe", "audio": "x", "quiet_vad": 0},
+        {"method": "transcribe_project", "project": "x", "reduce_echo": True},
+        {"method": "stream_open", "stream_id": 12, "reduce_echo": True},
+        {"method": "process", "audio": "x", "output_dir": "d", "reduce_echo": False},
+    ]
+    assert all(not row["ok"] for row in _exchange(worker, *bad))
+    engine.assert_not_called()
+    assert not worker.streams
+    engine.return_value.transcribe.return_value = ()
+    request = {"method": "transcribe", "audio": "x"}
+    rows = _exchange(worker, {**request, "reduce_echo": True}, request)
+    assert all(row["ok"] for row in rows)
+    calls = engine.return_value.transcribe.call_args_list
+    assert [c.kwargs["reduce_echo"] for c in calls] == [True, False]
