@@ -265,3 +265,18 @@ def test_nearby_other_speaker_or_song_stays_outside_tracks(scene, freq, at_end):
 def test_invalid_segmenter_response_keeps_original(scene, invalid):
     scene.e._segmenter.segments = lambda *_: invalid
     assert scene.run() is None
+
+
+@pytest.mark.parametrize("seconds", [0.08, 0.12, 0.15])
+def test_unrelated_local_waveform_cannot_be_shared_as_speech(scene, seconds):
+    # 两套估计在这里都有与旧轨相近的功率，却都没估计出旧轨的短音。
+    start = round(2.25 * R)
+    n = round(seconds * R)
+    sl = slice(start, start + n)
+    scene.old[sl] = 0.11 * np.sin(2 * np.pi * 420 * np.arange(n) / R)
+    scene.mix[sl] = scene.old[sl] + scene.images[2, sl]
+    scene.e._music_first_state.vocals_scaled[sl] = scene.old[sl]
+    assert not pm._explains_old(
+        scene.old[R : 7 * R // 2], scene.images[:2, R : 7 * R // 2], R, -40
+    )
+    assert scene.run() is None

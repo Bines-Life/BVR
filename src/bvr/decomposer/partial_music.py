@@ -121,10 +121,13 @@ def _explains_old(
                 continue
             if np.sum(z * z) < (y @ y) / 8:
                 return False
-            if seconds == 0.50 and (
-                correlation(z.sum(0), y) < 0.6
-                or max(correlation(x, y) for x in z) < 0.5
-            ):
+            # 短窗内每套估计至少有一路同相解释旧信号的 1% 功率，
+            # 否则把无关的旧词分摊到两路也能伪造很高的校正后相关。
+            total = correlation(z.sum(0), y)
+            best = max(correlation(x, y) for x in z)
+            if total <= 0 or best < 0.1:
+                return False
+            if seconds == 0.50 and (total < 0.6 or best < 0.5):
                 return False
     return True
 

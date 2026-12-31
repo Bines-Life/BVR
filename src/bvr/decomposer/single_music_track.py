@@ -82,6 +82,12 @@ def single_music_track(
     if any(
         y.shape != mix.shape or not np.isfinite(y).all()
         for y in (old, bed, state.vocals_scaled)
-    ) or not _valid_frames(state, len(mix), rate):
+    ):
+        return None
+    try:
+        if not _valid_frames(state, len(mix), rate):
+            return None
+    except (TypeError, ValueError, OverflowError):
+        # 不完整的标签对或非数值分数不提供复核依据。
         return None
     return state, spans[0]
