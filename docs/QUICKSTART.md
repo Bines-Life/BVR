@@ -162,7 +162,7 @@ bvr transcribe project/ --json                    # 把完整时间线打印到�
 
 工程转写的规则：
 
-- 只处理 `kind == "speech"` 的轨道，沿用轨道里的 `clips` 作为识别区间。
+- 只处理 `kind == "speech"` 的轨道。指定 `clips` 时只识别选区内的声音，选区外的留白与间隙用等长静音填充。请把完整发言放在选区内。
 - 原 `timeline.json` 保持不变，结果写入同目录的 `timeline.asr.json`。
 - 每条语音轨新增 `utterances`，顶层 `metadata.asr` 记录模型、修订版本、运行时、语种和 ITN 开关。
 - 每条字幕包含 `track_id`、`speaker_id`、`start_ms`、`end_ms`、`text`、`language` 和 `tokens[{text, time_ms}]`。

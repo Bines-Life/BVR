@@ -30,7 +30,7 @@ from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
 from .activity import SemanticActivityGate, SemanticCutPolicy
-from .clip_audio import padded_regions, sparse_windows, split_long_region
+from .clip_audio import clip_windows, padded_regions, split_long_region
 from .project import write_project_transcript
 from .stream import TranscriptionStream
 
@@ -234,6 +234,7 @@ class Transcriber:
         """转写单条音轨，返回 `Utterance` 元组；clips 是轨内局部时间，offset_ms 是它在主时间轴上的起点。
 
         输入可以是文件、编码后的字节或 `(PCM, rate)`。浮点 PCM 归一到 [-1, 1]，有符号/无符号整数按满量程处理。
+        显式指定 clips 时仅识别选区并集，选区外的留白与合窗间隙按原时长补静音。
         没给 clips 时由 Silero 检测语音区间。若已确认整段低电平录音含有人声，
         可用 quiet_vad=True 仅提高本次检测的输入电平。变速机械声仍可能误触发。
         """
@@ -243,30 +244,22 @@ class Transcriber:
             raise ValueError("指定 clips 后不运行语音检测，不能同时启用 quiet_vad")
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
-        regions = (
-            None if clips is None else [(c.start_ms * 16, c.end_ms * 16) for c in clips]
-        )
-        sparse = (
-            sparse_windows(Path(source).expanduser(), regions)
-            if isinstance(source, (str, Path)) and regions is not None
-            else None
-        )
-        if sparse is not None:
-            blocks, duration = sparse
+        if clips is not None:
+            regions = [(c.start_ms * 16, c.end_ms * 16) for c in clips]
+            blocks, duration = clip_windows(source, regions)
         else:
             audio = load_audio(source, target_rate=RATE)
-            if regions is None:
-                if progress is not None:
-                    progress(None, "正在检测语音区间")
-                levels = _quiet_vad_levels(audio.samples) if quiet_vad else None
-                if levels is None:
-                    detected = self._vad.segments(audio.samples)
-                else:
-                    mean, gain = levels
-                    detected = self._vad.segments(
-                        audio.samples, input_mean=mean, input_gain=gain
-                    )
-                regions = [(s.start_sample, s.end_sample) for s in detected]
+            if progress is not None:
+                progress(None, "正在检测语音区间")
+            levels = _quiet_vad_levels(audio.samples) if quiet_vad else None
+            if levels is None:
+                detected = self._vad.segments(audio.samples)
+            else:
+                mean, gain = levels
+                detected = self._vad.segments(
+                    audio.samples, input_mean=mean, input_gain=gain
+                )
+            regions = [(s.start_sample, s.end_sample) for s in detected]
             blocks = [
                 (start, audio.samples[start:end])
                 for start, end in _windows(audio.samples, regions)

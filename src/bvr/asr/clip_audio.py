@@ -1,31 +1,109 @@
-"""Phase-aligned partial reads of sparse, seekable timeline WAVs for offline ASR."""
+"""在原时钟上按选区准备 ASR 窗口，稀疏 WAV 和完整读取使用相同的采样边界。"""
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from math import gcd
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from ..audio import _analyze_pcm, _inverted_stereo, _polarity_dtype, _sample_rate
+from ..audio import (
+    AudioData,
+    AudioInput,
+    _analyze_pcm,
+    _decode_channels,
+    _inverted_stereo,
+    _polarity_dtype,
+    _sample_rate,
+    load_audio,
+)
 
 RATE = 16000
+
+
+def _merged_regions(
+    regions: Iterable[tuple[int, int]], *, gap: int = 0
+) -> list[tuple[int, int]]:
+    """默认只并入重叠、相邻的选区。构造推理窗口时才容许短暂停顿。"""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(regions):
+        if end <= start:
+            continue
+        if merged and start - merged[-1][1] <= gap:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _silence_outside(
+    samples: np.ndarray,
+    selected: list[tuple[int, int]],
+    rate: int,
+    offset: int = 0,
+) -> None:
+    """只改写自有缓冲。选区是 16 kHz 绝对坐标，offset 是当前采样率下的起点。"""
+    # 稀疏读只扫本块涉及的选区。前一个选区可能延续到块内。
+    first = max(0, bisect_left(selected, (offset * RATE // rate, 0)) - 1)
+    cursor = 0
+    for index in range(first, len(selected)):
+        start, end = selected[index]
+        # 半开区间 [start, end) 的两个端点都向上取整，排除起点之前的采样。
+        left = (start * rate + RATE - 1) // RATE - offset
+        right = (end * rate + RATE - 1) // RATE - offset
+        if right <= 0:
+            continue
+        if left >= len(samples):
+            break
+        if left > cursor:
+            samples[cursor:left] = 0
+        cursor = right
+        if cursor >= len(samples):
+            return
+    samples[cursor:] = 0
+
+
+def clip_windows(
+    source: AudioInput, regions: list[tuple[int, int]]
+) -> tuple[list[tuple[int, np.ndarray]], float]:
+    """为显式选区保留原始时钟，补边和间隙不带入相邻发言。"""
+    if isinstance(source, (str, Path)):
+        sparse = sparse_windows(Path(source).expanduser(), regions, isolate=True)
+        if sparse is not None:
+            return sparse
+
+    data, rate, inverted = _decode_channels(source)
+    borrowed = isinstance(source, AudioData) and rate == RATE
+    if isinstance(source, AudioData):
+        # 同采样率时只复制需要改写的推理窗口，避免复制宿主的整条长录音。
+        audio = replace(source, samples=data[:, 0] if borrowed else data[:, 0].copy())
+    else:
+        # 按整条录音的声道关系下混，先保留原采样率。
+        audio = _analyze_pcm(data, rate, rate, inverted=inverted)
+    selected = _merged_regions(regions)
+    if rate != RATE:
+        # 先在源采样率清零，避免多相滤波把选区外声音带进来。
+        _silence_outside(audio.samples, selected, rate)
+        audio = load_audio(audio, target_rate=RATE)
+    result: list[tuple[int, np.ndarray]] = []
+    for start, end in padded_regions(len(audio.samples), selected):
+        chunk = audio.samples[start:end]
+        result.extend(
+            _split_block(chunk.copy() if borrowed else chunk, start, selected)
+        )
+    duration = audio.source_duration_seconds
+    return result, audio.duration_seconds if duration is None else duration
 
 
 def padded_regions(
     length: int, regions: Iterable[tuple[int, int]]
 ) -> list[tuple[int, int]]:
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(regions):
-        start, end = max(0, start), min(length, end)
-        if end <= start:
-            continue
-        if merged and start - merged[-1][1] <= RATE * 300 // 1000:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
+    bounded = ((max(0, start), min(length, end)) for start, end in regions)
+    merged = _merged_regions(bounded, gap=RATE * 300 // 1000)
     return [(max(0, a - RATE // 10), min(length, b + RATE // 10)) for a, b in merged]
 
 
@@ -51,6 +129,16 @@ def split_long_region(
     yield start, end
 
 
+def _split_block(
+    samples: np.ndarray, offset: int, selected: list[tuple[int, int]] | None
+) -> Iterator[tuple[int, np.ndarray]]:
+    if selected is not None:
+        # 在 16 kHz 时钟上清除留白和越过边界的滤波振铃，再决定长句切点。
+        _silence_outside(samples, selected, RATE, offset)
+    for start, end in split_long_region(samples, 0, len(samples)):
+        yield offset + start, samples[start:end]
+
+
 def _stereo_blocks(f: sf.SoundFile, probe: int) -> Iterator[np.ndarray]:
     """先在待识别区域快速排除普通立体声，再分块核验整个录音。"""
     dtype = _polarity_dtype(f)
@@ -61,8 +149,9 @@ def _stereo_blocks(f: sf.SoundFile, probe: int) -> Iterator[np.ndarray]:
 
 
 def sparse_windows(
-    path: Path, regions: list[tuple[int, int]]
+    path: Path, regions: list[tuple[int, int]], *, isolate: bool = False
 ) -> tuple[list[tuple[int, np.ndarray]], float] | None:
+    """按整轨时钟读带上下文的窗口。显式选区转写时只保留上下文的时长。"""
     if path.suffix.lower() != ".wav":
         return None
     try:
@@ -85,7 +174,8 @@ def sparse_windows(
             start, end = spans[0]
             probe = min(f.frames - 1, (start + end) * down // (2 * up))
             inverted = _inverted_stereo(_stereo_blocks(f, probe))
-        result = []
+        selected = _merged_regions(regions) if isolate else None
+        result: list[tuple[int, np.ndarray]] = []
         # scipy resample_poly's default filter extends 10*max(up,down) on each side,
         # measured on the upsampled grid. Align lo to a polyphase period so sample 0
         # of our subrange lands exactly on the same output grid as a full-file read.
@@ -95,11 +185,12 @@ def sparse_windows(
             hi = min(f.frames, (end * down + up - 1) // up + guard)
             f.seek(lo)
             raw = f.read(hi - lo, dtype="float32", always_2d=True)
+            if selected is not None and sr != RATE:
+                _silence_outside(raw, selected, sr, lo)
             data = _analyze_pcm(raw, sr, RATE, inverted=inverted).samples
             offset = lo * up // down
             cropped = data[start - offset : end - offset].copy()
             if len(cropped) != end - start:
                 return None
-            for a, b in split_long_region(cropped, 0, len(cropped)):
-                result.append((start + a, cropped[a:b]))
+            result.extend(_split_block(cropped, start, selected))
         return result, f.frames / sr
