@@ -16,6 +16,7 @@ from ..diarization_types import (
 )
 from ..errors import ModelError
 from ..speaker_clustering import SPEAKER_COUNT_MODES
+from .pair_activity import PairActivity
 
 
 class SherpaDiarizer:
@@ -77,6 +78,11 @@ class SherpaDiarizer:
         self.batch_size = int(batch_size)
         self._adaptive: AdaptivePyannoteDiarizer | None = None
         self._diarizer = None
+        self._pair_activity = (
+            PairActivity(segmentation_model, num_threads, provider)
+            if self.num_speakers == 2 and speaker_count_mode == "adaptive"
+            else None
+        )
         # 只有 adaptive 模式且没指定人数时才用自研后端；否则退回 sherpa 原生实现。
         if speaker_count_mode == "adaptive" and self.num_speakers == -1:
             self.sample_rate = 16000
@@ -126,6 +132,14 @@ class SherpaDiarizer:
             raise ModelError("说话人日志配置无效")
         self._diarizer = sherpa_onnx.OfflineSpeakerDiarization(config)
         self.sample_rate = int(self._diarizer.sample_rate)
+
+    def pair_activity(
+        self, signals: list[np.ndarray], offset: int
+    ) -> tuple[np.ndarray, np.ndarray, float] | None:
+        """仅供明确两人的独立证据复核，保留原生固定人数日志的处理方式。"""
+        if self._pair_activity is None:
+            return None
+        return self._pair_activity.read(signals, offset)
 
     def local_activity(
         self, signals: list[np.ndarray], offset: int
