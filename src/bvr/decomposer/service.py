@@ -85,7 +85,7 @@ from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
-from .publication import _check_directory, _unchanged, publish_project, track_file
+from .publication import StagedProject, _unchanged, publish_project, track_file
 from .reflected_dialogue import reflected_dialogue
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
@@ -564,9 +564,7 @@ class Decomposer(
                 raise AudioLoadError(f"需要普通音频文件：{source}")
         callback = self._progress_callback if progress is None else progress
 
-        def render(stage: Path) -> TimelineProject:
-            stage_id = stage.lstat()
-            tracks_id = (stage / "tracks").lstat()
+        def render(stage: StagedProject) -> TimelineProject:
             if callback is not None and (
                 callback is not self._progress_callback
                 or self._progress_tracker is None
@@ -580,8 +578,7 @@ class Decomposer(
                 and not _unchanged(actual, identity)
             ):
                 raise BvrError(f"准备期间输入音频已更改：{actual}")
-            _check_directory(stage, stage_id)
-            _check_directory(stage / "tracks", tracks_id)
+            stage.verify()
             gallery = getattr(self, "_gallery", None)
             if gallery is None:
                 return self._render_project(actual, stage, source_name)
@@ -618,11 +615,8 @@ class Decomposer(
         return project
 
     def _render_project(
-        self, source: AudioInput, output: Path, source_name: str | None
+        self, source: AudioInput, stage: StagedProject, source_name: str | None
     ) -> TimelineProject:
-        output_id = output.lstat()
-        tracks_dir = output / "tracks"
-        tracks_id = tracks_dir.lstat()
         started = time.monotonic()
         source_master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
         master = source_master.processing_reference
@@ -815,10 +809,7 @@ class Decomposer(
         self._progress_finish("background", "背景分析已完成")
 
         self._progress_start("write", "正在写出工程文件")
-        _check_directory(output, output_id)
-        master_path = output / "master.wav"
-        if master_path.exists() or master_path.is_symlink():
-            raise BvrError(f"暂存母带已被占用：{master_path}")
+        master_path = stage.reserve("master.wav")
         # 24 位整数量化可能使原本互为相反数的两个浮点采样相差一个最低位。
         # 仅在反相路径保留原始 float32，确保再次读取母带时仍得到相同的下混。
         sf.write(
@@ -857,11 +848,8 @@ class Decomposer(
         )
         for track_index, (item, output_audio, subtype) in enumerate(exported, 1):
             relative = track_file(item.track_id, item.kind)
-            _check_directory(tracks_dir, tracks_id)
-            if (output / relative).exists() or (output / relative).is_symlink():
-                raise BvrError(f"导出轨道文件重名：{relative}")
             sf.write(
-                output / relative,
+                stage.reserve(relative),
                 output_audio,
                 master.sample_rate,
                 subtype=subtype,
@@ -937,12 +925,7 @@ class Decomposer(
                 },
             },
         )
-        _check_directory(output, output_id)
-        _check_directory(tracks_dir, tracks_id)
-        manifest = output / "timeline.json"
-        if manifest.exists() or manifest.is_symlink():
-            raise BvrError(f"暂存清单已被占用：{manifest}")
-        manifest.write_text(
+        stage.reserve("timeline.json").write_text(
             json.dumps(project.to_dict(), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )

@@ -608,3 +608,52 @@ def test_callback_replacing_staging_root_never_writes_or_deletes_its_replacement
     assert moved.is_dir() and protected[0].read_bytes() == b"private"
     assert list(protected[0].parent.iterdir()) == protected
     assert "跳过清理" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["master.wav", "tracks/background.wav", "timeline.json", "notes", "tracks/private"],
+)
+@pytest.mark.parametrize("abort", [False, True])
+def test_cleanup_leaves_unregistered_stage_files_alone(
+    engine, project, tmp_path, filename, abort, caplog
+):
+    original = snapshot(project)
+    protected = []
+
+    def occupy(event):
+        if event.stage == "write" and not protected:
+            path = next(project.glob(".bvr-stage-*/project")) / filename
+            path.write_bytes(b"private")
+            protected.append(path)
+            if abort:
+                raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError if abort else BvrError):
+        engine.decompose(AUDIO, project, progress=occupy)
+    assert protected[0].read_bytes() == b"private"
+    assert "跳过清理" in caplog.text
+    for relative, data in original.items():
+        if data is not None:
+            assert (project / relative).read_bytes() == data
+    assert not list(tmp_path.glob(".bvr-*"))
+
+
+def test_replaced_master_in_staging_cannot_be_published_or_cleaned(
+    engine, tmp_path, caplog
+):
+    out = tmp_path / "out"
+    protected = []
+
+    def substitute(event):
+        if event.stage == "write" and not protected:
+            path = next(tmp_path.glob(".bvr-stage-*/project")) / "master.wav"
+            if path.exists():
+                path.rename(tmp_path / "master-original")
+                path.write_bytes(b"private")
+                protected.append(path)
+
+    with pytest.raises(BvrError, match="已更改"):
+        engine.decompose(AUDIO, out, progress=substitute)
+    assert protected[0].read_bytes() == b"private"
+    assert not out.exists() and "跳过清理" in caplog.text

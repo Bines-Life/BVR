@@ -171,7 +171,7 @@ def test_failure_cleans_staging_and_allows_retry(engines, tmp_path, monkeypatch,
 
             def fail(source, path, *, source_name):
                 def render(stage):
-                    (stage / "partial.wav").touch()
+                    stage.reserve("partial.wav")
                     raise error
 
                 return publish_project(path, source, overwrite=False, render=render)
@@ -531,7 +531,7 @@ def test_ownership_checked_before_and_during_decomposition(
             protected.append(note)
 
         def render(staged):
-            (staged / "timeline.json").write_bytes(b"{}")
+            staged.reserve("timeline.json").write_bytes(b"{}")
             if stage in ("render", "unknown"):
                 replace()
             return TimelineProject()
@@ -862,3 +862,45 @@ def test_linked_audio_cannot_be_fixed_by_creating_output_parent(engines, tmp_pat
     engines[0].return_value.decompose.assert_not_called()
     assert original.read_bytes() == b"keep"
     assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize("abort", [False, True])
+@pytest.mark.parametrize("change", ["swap_tracks", "extra_file", "swap_manifest"])
+def test_only_handed_off_files_are_cleaned_after_asr_changes(
+    reporting, tmp_path, caplog, change, abort
+):
+    render = reporting[0].decompose.side_effect
+
+    def decompose(source, path, **kwargs):
+        project = render(source, path, **kwargs)
+        (path / "tracks").mkdir()
+        return project
+
+    reporting[0].decompose.side_effect = decompose
+    protected = []
+
+    def replace(event):
+        if event.stage != "decode" or protected:
+            return
+        stage = next(tmp_path.glob(".bvr-*/project"))
+        tracks = stage / "tracks"
+        note = tracks / "private"
+        if change == "swap_tracks":
+            tracks.rename(tmp_path / "moved")
+            tracks.mkdir()
+        elif change == "swap_manifest":
+            note = stage / "timeline.json"
+            note.rename(tmp_path / "original")
+        note.write_bytes(b"private")
+        protected.append(note)
+        if abort:
+            raise RuntimeError("cancel")
+
+    output = tmp_path / "out"
+    handler = BVRPipeline()
+    with pytest.raises(RuntimeError if abort else BvrError):
+        handler.process("source.wav", output, progress=replace)
+    assert "跳过清理" in caplog.text and not output.exists()
+    assert protected[0].read_bytes() == b"private"
+    handler.process("retry.wav", output)
+    assert (output / "timeline.asr.json").exists()
