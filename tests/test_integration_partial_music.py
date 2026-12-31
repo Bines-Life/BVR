@@ -49,8 +49,11 @@ def test_recover_main_speakers_over_music(tmp_path, monkeypatch):
     waves = [sf.read(after / t.file)[0] for t in speech]
     a = round(old.clips[0].start_ms * old.sample_rate / 1000)
     b = round(old.clips[-1].end_ms * old.sample_rate / 1000)
-    assert min(t.clips[0].start_ms for t in speech) < old.clips[0].start_ms
-    np.testing.assert_allclose(sum(waves)[a:b], y[a:b], atol=1e-6, rtol=0)
+    for track, wave in zip(speech, waves, strict=True):
+        assert track.clips[0].start_ms == old.clips[0].start_ms
+        assert track.clips[-1].end_ms == old.clips[-1].end_ms
+        assert not wave[:a].any() and not wave[b:].any()
+    np.testing.assert_allclose(sum(waves), y, atol=1e-6, rtol=0)
     (background,) = [t for t in project.tracks if t.kind == TrackKind.BACKGROUND]
     total = sum(waves) + sf.read(after / background.file)[0]
     np.testing.assert_allclose(

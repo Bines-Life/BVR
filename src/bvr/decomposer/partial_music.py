@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -11,8 +10,9 @@ from scipy.ndimage import uniform_filter1d
 from ..audio import normalize_level, rms_dbfs
 from ..errors import BvrError
 from ..models.sync import wideband_checkpoint
+from ..vad import SpeechSegment
 from .activity_support import shared_activity
-from .audio_ops import _fade_regions, _frame_activity_intervals
+from .audio_ops import _fade_regions
 from .context import _DecomposerContext
 from .overlap_complement import _moving_copy
 from .pair_identity import verified_owner
@@ -89,61 +89,21 @@ def _estimates(
 def _vad(engine: _DecomposerContext, y: np.ndarray) -> np.ndarray | None:
     mask = np.zeros(len(y), dtype=bool)
     last = 0
-    for seg in engine._segmenter.segments(normalize_level(y), engine.sample_rate):
-        if not last <= seg.start_sample < seg.end_sample <= len(y):
+    segments = engine._segmenter.segments(normalize_level(y), engine.sample_rate)
+    if not isinstance(segments, (list, tuple)):
+        return None
+    for seg in segments:
+        if not isinstance(seg, SpeechSegment) or any(
+            not isinstance(v, (int, np.integer)) or isinstance(v, bool)
+            for v in (seg.start_sample, seg.end_sample)
+        ):
             return None
-        mask[seg.start_sample : seg.end_sample] = True
-        last = seg.end_sample
+        a, b = int(seg.start_sample), int(seg.end_sample)
+        if not last <= a < b <= len(y):
+            return None
+        mask[a:b] = True
+        last = b
     return mask
-
-
-def _bounds(
-    engine: _DecomposerContext,
-    core: tuple[int, int],
-    x: np.ndarray,
-    z: np.ndarray,
-    owner: Callable[[np.ndarray], int | None],
-    index: int,
-) -> tuple[int, int] | None:
-    """允许补回与旧对白相邻的漏词。独立两套估计须在相同位置有语音，且各自声纹吻合。"""
-    rate = engine.sample_rate
-    a, b = core
-    first, second = _vad(engine, x), _vad(engine, z)
-    if first is None or second is None:
-        return None
-    both = first & second
-    if both[a:b].mean() < 0.50:
-        return None
-    spans = _frame_activity_intervals(
-        x,
-        rate,
-        frame_ms=40,
-        hop_ms=20,
-        relative_floor_db=40,
-        absolute_floor_dbfs=-60,
-        min_duration_seconds=0.06,
-    )
-    for s, e in spans:
-        left, right = round(s * rate), round(e * rate)
-        if right <= a or left >= b:
-            continue
-        for lo, hi in ((left, a), (b, right)):
-            if lo >= hi or both[lo:hi].sum() < 0.35 * rate:
-                continue
-            # 无法确认的首尾仍保留在原背景，不能借核心重叠的证据延伸。
-            if hi - lo > 2 * rate or correlation(x[lo:hi], z[lo:hi]) < 0.85:
-                continue
-            for y in (x[lo:hi], z[lo:hi]):
-                scores = _scores(engine, y)
-                if (
-                    scores["speech"] < 0.85
-                    or max(scores["singing"], scores["music"]) > 0.1
-                    or owner(y) != index
-                ):
-                    break
-            else:
-                a, b = min(a, lo), max(b, hi)
-    return a, b
 
 
 def _explains_old(
@@ -206,14 +166,17 @@ def _split(
     owner = verified_owner(engine, voices)
     if owner is None:
         return None
-    limits = []
     for i, (x, z) in enumerate(zip(voices, witness, strict=True)):
-        if owner(z) != i or correlation(x[a:b], old[a:b]) < 0.40:
+        if (
+            owner(z) != i
+            or owner(z[a:b]) != i
+            or owner(x[a:b]) != i
+            or correlation(x[a:b], old[a:b]) < 0.40
+        ):
             return None
-        bounds = _bounds(engine, (a, b), x, z, owner, i)
-        if bounds is None:
+        first, second = _vad(engine, x), _vad(engine, z)
+        if first is None or second is None or (first[a:b] & second[a:b]).mean() < 0.50:
             return None
-        limits.append(bounds)
 
     # 核心区间逐采样保留旧轨总和，用局部功率分摊估计和原轨之间的误差。
     # 淡入淡出只作用于估计，旧轨不做第二次淡入淡出。
@@ -229,21 +192,18 @@ def _split(
         return None
     candidates = []
     vad = np.ones(len(mix), dtype=bool)
-    for i, (lo, hi) in enumerate(limits):
-        extra = [(u / rate, v / rate) for u, v in ((lo, a), (b, hi)) if v > u]
-        if extra:
-            out[i] += _fade_regions(voices[i], rate, extra, fade_ms=cfg.fade_ms)
-        y = out[i]
+    # 区间之外即使有另一条声音，也不能借这里的身份和重叠证据扩边。
+    for i, y in enumerate(out):
         c = engine._analyze_candidate(y, ORIGIN)
-        level = rms_dbfs(y[lo:hi])
+        level = rms_dbfs(y[a:b])
         if (
             c is None
             or not 0.8 <= c.confidence <= 1.0
             or level is None
             or level < cfg.min_track_rms_dbfs
-            or owner(y[lo:hi]) != i
+            or owner(y[a:b]) != i
             or any(owner(part) != i for part in np.array_split(y[a:b], 2))
-            or not contextual_speech(engine, y[lo:hi], score=_scores)
+            or not contextual_speech(engine, y[a:b], score=_scores)
         ):
             return None
         activity = np.zeros_like(vad)
@@ -251,9 +211,7 @@ def _split(
             activity[round(start * rate) : round(end * rate)] = True
         vad &= activity
         candidates.append(
-            replace(
-                c, audio=y, clips=((lo / rate, hi / rate, c.confidence),), cluster_id=i
-            )
+            replace(c, audio=y, clips=((*span, c.confidence),), cluster_id=i)
         )
     common = shared_activity(
         engine,
@@ -268,7 +226,7 @@ def _split(
         part.mean() < 0.25 for part in np.array_split(joint, 2)
     ):
         return None
-    return sorted(candidates, key=lambda c: c.start)
+    return candidates
 
 
 def partial_music_dialogue(

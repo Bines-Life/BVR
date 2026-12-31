@@ -130,15 +130,15 @@ def scene(monkeypatch):
     )
 
 
-def test_recover_first_phrase_and_preserve_sum(scene):
+def test_separate_only_original_interval_and_preserve_sum(scene):
     old = scene.old.copy()
     state = scene.e._music_first_state
     bed = state.accompaniment_scaled.copy()
     a, b = scene.run()
     assert all(t.origins == (pm.ORIGIN,) for t in (a, b))
-    assert 0.2 <= a.start < 0.3 and b.start == 1.0
+    assert a.start == b.start == 1.0
     np.testing.assert_allclose(a.audio[R:] + b.audio[R:], old[R:], rtol=0, atol=1.0e-6)
-    assert pm.correlation(a.audio[:R], scene.images[0, :R]) > 0.95
+    assert not a.audio[:R].any() and not b.audio[:R].any()
     assert pm.correlation(a.audio, b.audio) < 0.15
     np.testing.assert_array_equal(scene.old, old)
     np.testing.assert_array_equal(state.accompaniment_scaled, bed)
@@ -238,23 +238,30 @@ def test_cancelling_signals_cannot_fake_local_support(scene):
     )
 
 
-def test_no_false_prefix_when_wide_model_only_confirms_old_region(scene):
-    other = scene.images.copy()
-    other[0, :R] = 0
-    scene.e._wideband.separate = lambda _: other
-    result = scene.run()
-    if result is not None:
-        assert all(not t.audio[:R].any() and t.start >= 1.0 for t in result)
+@pytest.mark.parametrize("freq", [315, 420, 720])
+@pytest.mark.parametrize("at_end", [False, True])
+def test_nearby_other_speaker_or_song_stays_outside_tracks(scene, freq, at_end):
+    start = 7 * R // 2 if at_end else R // 4
+    length = int(0.35 * R)
+    section = slice(start, start + length)
+    scene.images[0, section] = 0.09 * np.sin(2 * np.pi * freq * np.arange(length) / R)
+    scene.views[0][:] = scene.images
+    scene.views[1][:] = scene.images[[2, 1, 0]]
+    scene.views[2][:] = scene.images[[1, 2, 0]]
+    scene.mix[:] = scene.images.sum(0)
+    scene.e._music_first_state = replace(
+        scene.e._music_first_state, vocals_scaled=scene.images[:2].sum(0)
+    )
+    frame = round(start / R * 50)
+    scene.labels[3, frame : frame + 17] = [0, 1, 0]
+    for t in scene.run() or scene.tracks:
+        assert not t.audio[:R].any() and not t.audio[7 * R // 2 :].any()
+        assert t.start == 1 and t.clips[-1][1] == 3.5
 
 
-def test_singing_in_only_the_added_phrase_is_not_moved(scene):
-    original = scene.e._semantic.probabilities
-
-    def tag(x, rate):
-        if len(x) < R:
-            return {"Speech": 0.95, "Music": 0.01, "Singing": 0.8}
-        return original(x, rate)
-
-    scene.e._semantic.probabilities = tag
-    result = scene.run()
-    assert result and all(t.start >= 1.0 and not t.audio[:R].any() for t in result)
+@pytest.mark.parametrize(
+    "invalid", [None, [None], [SpeechSegment(1.0, 6432)], [SpeechSegment(True, 6432)]]
+)
+def test_invalid_segmenter_response_keeps_original(scene, invalid):
+    scene.e._segmenter.segments = lambda *_: invalid
+    assert scene.run() is None

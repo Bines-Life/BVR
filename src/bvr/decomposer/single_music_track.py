@@ -16,6 +16,8 @@ def _valid_frames(state: _MusicFirstState, n: int, rate: int) -> bool:
     """要有完整、逐格连续的混音标签。空模型输出不能证明没有歌唱。"""
     last = 0
     for frame in state.mixture_frames:
+        if not isinstance(frame.events, tuple) or not isinstance(frame.scores, tuple):
+            return False
         scores = dict(frame.scores)
         values = (
             frame.speech_probability,

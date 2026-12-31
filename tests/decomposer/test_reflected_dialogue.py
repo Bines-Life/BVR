@@ -160,6 +160,8 @@ def test_existing_decisions_have_priority(scene, name):
         {"speech_probability": 0.4},
         {"speech_probability": np.nan},
         {"events": (("Music", np.nan),)},
+        {"events": None},
+        {"scores": None},
         {"start": 1.1},
         {"end": float("inf")},
         {"scores": (("music", 0.03),)},
