@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum
+from math import log10
+
+import numpy as np
+
+from ._audio_clock import finite_real, integer, seconds
+from ._options import boolean
 
 
 class DenoiseMode(str, Enum):
@@ -29,6 +35,19 @@ SPEAKER_MODEL_MATCH_THRESHOLDS = {
 SPEAKER_MODELS = tuple(SPEAKER_MODEL_MATCH_THRESHOLDS)
 # 哨兵值：-1 表示「还没指定阈值，按模型查表」，别当成正常阈值用。
 _AUTO_MATCH_THRESHOLD = -1.0
+_MAX_SPEECH_SECONDS = 60
+_INT32_MAX = np.iinfo(np.int32).max
+
+
+def _check_levels(target: float, ceiling: float) -> None:
+    """避免归一化把有效人声变成全零，或给 float32 乘法传入无限增益。"""
+    # normalization_parameters 只对 RMS > 1e-9 的片段求增益。最弱的
+    # 非静音片段也要容得下 target / RMS，不能只看 dB 数字是否有限。
+    pcm = np.finfo(np.float32)
+    if not 20 * log10(float(pcm.tiny)) <= target <= 20 * log10(float(pcm.max) * 1e-9):
+        raise ValueError("target_rms_dbfs 超出 float32 归一化范围")
+    if not 20 * log10(float(pcm.tiny)) <= ceiling <= 20 * log10(float(pcm.max)):
+        raise ValueError("peak_ceiling_dbfs 超出 float32 电平范围")
 
 
 @dataclass(frozen=True)
@@ -98,13 +117,54 @@ class EngineConfig:
     legacy_raw_context: bool = False
     min_enrollment_sample_similarity: float | None = None
 
+    def _normalize_options(self) -> None:
+        """先检查类型和有限性，再应用模型预设与跨字段约束。"""
+        for option in fields(EngineConfig):
+            name = option.name
+            value = getattr(self, name)
+            kind = type(option.default)
+            if kind is bool:
+                value = boolean(value, name)
+            elif kind is int:
+                value = integer(value, name)
+            elif kind is float or option.default is None:
+                # 三项可空的上下文及注册阈值均为 float | None。
+                if option.default is None and value is None:
+                    continue
+                convert = seconds if name.endswith("_seconds") else finite_real
+                value = convert(value, name)
+            elif kind in (str, DenoiseMode):
+                if not isinstance(value, str):
+                    raise ValueError(f"{name} 必须是字符串")
+                value = str.__str__(value)
+                if kind is DenoiseMode:
+                    value = DenoiseMode(value)
+            object.__setattr__(self, name, value)
+
+    def _check_vad(self) -> None:
+        # Silero 在 float32 下判断阈值。紧贴 1 的双精度数也可能被舍入到 1。
+        if (
+            not 0.01 < self.vad_threshold < 1
+            or not 0.01 < float(np.float32(self.vad_threshold)) < 1
+        ):
+            raise ValueError("vad_threshold 按 float32 换算后须大于 0.01 且小于 1")
+        for name in ("min_silence_ms", "min_speech_ms"):
+            ms = getattr(self, name)
+            # 原生检测器先转 float32 秒数，再换成 int32 采样点。
+            if (
+                not 0 < ms <= _INT32_MAX // (self.sample_rate // 1000)
+                or float(np.float32(ms / 1000) * np.float32(self.sample_rate))
+                > _INT32_MAX
+            ):
+                raise ValueError(f"{name} 必须是正整数，采样数须在 int32 范围内")
+
     def __post_init__(self) -> None:
         """冻结后再做一次集中校验，并把占位值替换成真实配置喵。"""
+        self._normalize_options()
         # 模型只吃 16 kHz，其他采样率直接拒绝，别想着偷偷跑。
         if self.sample_rate != 16000:
             raise ValueError("BVR models require sample_rate=16000")
-        if isinstance(self.denoise_mode, str):
-            object.__setattr__(self, "denoise_mode", DenoiseMode(self.denoise_mode))
+        self._check_vad()
         if self.embedding_model not in SPEAKER_MODEL_MATCH_THRESHOLDS:
             allowed = "、".join(SPEAKER_MODEL_MATCH_THRESHOLDS)
             raise ValueError(f"embedding_model 必须是 {allowed}")
@@ -121,13 +181,13 @@ class EngineConfig:
             raise ValueError("min_enrollment_sample_similarity must be between 0 and 1")
         if (
             self.full_context_max_rejected_ratio is not None
-            and not 0.0 <= float(self.full_context_max_rejected_ratio) <= 1.0
+            and not 0.0 <= self.full_context_max_rejected_ratio <= 1.0
         ):
             raise ValueError("full_context_max_rejected_ratio must be between 0 and 1")
         if (
             self.full_context_max_rejected_region_seconds is not None
             and not 0.0
-            <= float(self.full_context_max_rejected_region_seconds)
+            <= self.full_context_max_rejected_region_seconds
             <= self.max_speech_seconds
         ):
             raise ValueError(
@@ -135,7 +195,6 @@ class EngineConfig:
             )
         # 所有「概率/比例」类参数统一限制在 [0, 1]，漏掉一个都会出怪事喵。
         unit_values = {
-            "vad_threshold": self.vad_threshold,
             "speech_probability_threshold": self.speech_probability_threshold,
             "min_raw_speech_evidence": self.min_raw_speech_evidence,
             "high_interference_threshold": self.high_interference_threshold,
@@ -149,12 +208,10 @@ class EngineConfig:
             "max_clipping_ratio": self.max_clipping_ratio,
         }
         for name, value in unit_values.items():
-            if not 0.0 <= float(value) <= 1.0:
+            if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} must be between 0 and 1")
         # 以下是一组跨字段约束：时长、阈值、窗口的上下界都要互相自洽。
-        if self.min_speech_ms <= 0 or self.min_silence_ms < 0:
-            raise ValueError("VAD durations must be positive")
-        if not 0.5 <= self.max_speech_seconds <= 60.0:
+        if not 0.5 <= self.max_speech_seconds <= _MAX_SPEECH_SECONDS:
             raise ValueError("max_speech_seconds must be between 0.5 and 60")
         if self.min_audio_seconds <= 0 or self.min_speech_seconds <= 0:
             raise ValueError("Minimum audio durations must be positive")
@@ -168,10 +225,15 @@ class EngineConfig:
             )
         if self.embedding_window_seconds < 1.0:
             raise ValueError("embedding_window_seconds must be at least 1 second")
+        if round(self.embedding_window_seconds * self.sample_rate) > _INT32_MAX:
+            raise ValueError("embedding_window_seconds 超出 int32 采样点范围")
         if not 0 < self.embedding_hop_seconds <= self.embedding_window_seconds:
             raise ValueError(
                 "embedding_hop_seconds must be positive and no larger than the window"
             )
+        if round(self.embedding_hop_seconds * self.sample_rate) < 1:
+            raise ValueError("embedding_hop_seconds 换算后至少需要一个采样点")
+        _check_levels(self.target_rms_dbfs, self.peak_ceiling_dbfs)
         if self.min_peak_dbfs >= self.target_rms_dbfs:
             raise ValueError("min_peak_dbfs must be below target_rms_dbfs")
         if self.target_rms_dbfs >= self.peak_ceiling_dbfs:
@@ -182,8 +244,8 @@ class EngineConfig:
             )
         if self.top_k < 1:
             raise ValueError("top_k must be positive")
-        if self.num_threads < 1:
-            raise ValueError("num_threads must be positive")
+        if not 1 <= self.num_threads <= _INT32_MAX:
+            raise ValueError("num_threads 必须是 int32 范围内的正整数")
         if not self.provider.strip():
             raise ValueError("provider must not be empty")
 

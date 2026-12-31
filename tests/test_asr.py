@@ -386,6 +386,7 @@ def test_stream_rejects_invalid_limits_before_reading_models(backend, monkeypatc
     verify = Mock(side_effect=AssertionError("invalid configuration read a model"))
     monkeypatch.setattr("bvr.asr.service.verify_stream_vad", verify)
     common = (False, True, np.bool_(True), np.nan, np.inf, -np.inf, 10**400, "1", 1j)
+    common += (np.timedelta64(3, "ns"), np.timedelta64(3, "ps"))
     for field, more in (
         ("min_silence_ms", (0, -1, 1.25, 134217727)),
         ("vad_threshold", (0, 0.01, 1, np.nextafter(1.0, 0.0))),

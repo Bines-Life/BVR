@@ -28,7 +28,10 @@ def offset_millis(value: SupportsIndex) -> int:
 
 
 def finite_real(value: object, name: str) -> float:
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+    # np.timedelta64(3, "ns") 也实现 Real，float(...) 会丢掉单位变成 3 秒。
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+        value, Real
+    ):
         raise ValueError(f"{name} 必须是有限实数")  # noqa: TRY004
     try:
         result = float(value)

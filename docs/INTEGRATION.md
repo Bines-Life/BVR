@@ -189,6 +189,10 @@ asr = Transcriber(
 
 `engine.enroll` 将 `(PCM, sample_rate)` 视为一条录音。采样率接受 1000 至 768000 Hz 的 Python 或 NumPy 整数，不接受布尔值或浮点数。注册多条录音时可以传列表或元组，例如 `engine.enroll("alice", ((first, 16000), (second, 48000)))`，每条 PCM 都要附采样率。
 
+`EngineConfig` 在加载模型前检查参数。开关只接受 Python 或 NumPy 布尔标量，传入字符串 `"False"` 或数字 `0` 会抛出 `TypeError`。线程数、`top_k`、内部采样率和毫秒数使用整数，时长与阈值必须是有限实数。无效数值会抛出 `ValueError`。`match_threshold=-1` 仍使用所选模型的默认值。Silero 的 `min_speech_ms` 和 `min_silence_ms` 必须为正，换算后的采样数须在 int32 范围内。
+
+声纹窗口与步长按 16 kHz 换算，`embedding_hop_seconds` 取整后至少为一个采样。归一化目标与峰值上限须能安全换算成 float32 增益。长录音可以使用长窗，但如果单条短片段需要补超过 60 秒的静音，提取会在分配内存前报错。请缩短声纹窗口并确认与已有声纹库使用的参数一致。
+
 Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict` 并把 `Enum` 字段转成 `.value`，CLI 的 `--json` 已做同样转换。
 
 若已确认某条录音含有对白、整体电平偏低且转写漏句，可在同一实例上用 `asr.transcribe(source, quiet_vad=True)` 重试。此选项只影响本次离线语音区间检测。识别器使用原始采样，变速机械声仍可能引起误识别。默认关闭，不能与 `clips`（含空列表）同时使用。工程和流式接口不接受该参数。
