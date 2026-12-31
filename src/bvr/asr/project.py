@@ -97,12 +97,13 @@ def _audio_path(root: Path, file: str) -> Path:
         source = root / file
         if source.name == SIDECAR and source.parent.resolve() == root:
             raise BvrError("语音轨文件与字幕路径冲突")
-        audio, state = _existing_path(os.path.join(root, file))
-    except FileNotFoundError as exc:
-        # 即使文件不存在也要保留越出工程的诊断，不能按推测的路径读音频。
-        if not source.resolve().is_relative_to(root):
-            raise BvrError(f"语音轨文件位于工程目录之外：{file}") from exc
-        raise AudioLoadError(f"找不到语音轨文件：{file}") from exc
+        try:
+            audio, state = _existing_path(os.path.join(root, file))
+        except FileNotFoundError as exc:
+            # 二次解析只为保留越界诊断，仍需防止异常链接导致解析失败。
+            if not source.resolve().is_relative_to(root):
+                raise BvrError(f"语音轨文件位于工程目录之外：{file}") from exc
+            raise AudioLoadError(f"找不到语音轨文件：{file}") from exc
     except (OSError, RuntimeError, ValueError) as exc:
         raise BvrError(f"无效的语音轨路径：{file}") from exc
     if not audio.is_relative_to(root):

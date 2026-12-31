@@ -457,6 +457,19 @@ def test_empty_project_name_never_selects_cwd(engine, project, monkeypatch):
     assert engine.transcribe_project(".", write=False)["future"] == {"value": 1}
 
 
+def test_invalid_parent_before_symlink_loop_is_still_a_project_error(engine, project):
+    _link(project / "loop", "loop")
+    _link(project / "bad", "missing/../loop")
+    update(project, lambda d: d["tracks"][0].update(file="bad"))
+    previous = project / "timeline.asr.json"
+    previous.write_bytes(b"{}")
+    for write in (False, True):
+        with pytest.raises(BvrError):
+            engine.transcribe_project(project, write=write)
+    engine.transcribe.assert_not_called()
+    assert previous.read_bytes() == b"{}"
+
+
 def test_project_and_audio_aliases_keep_real_parent_across_chdir(
     engine, project, monkeypatch
 ):
