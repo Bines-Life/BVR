@@ -1,12 +1,14 @@
-"""CLI 输出文件只创建一次，在写入完成后才对读者可见。"""
+"""CLI 同目录暂存和发布。默认不覆盖已有文件，仅版本已验证的报告允许更新。"""
 
 from __future__ import annotations
 
 import logging
 import os
 import tempfile
+from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
+from typing import IO
 
 from .._paths import resolve_directory
 
@@ -77,28 +79,58 @@ class NewOutput:
         self._check_parent()
         parent = self._target.parent
         parent.mkdir(parents=True, exist_ok=True)
-        with ExitStack() as cleanup:
-            with tempfile.NamedTemporaryFile(
-                mode="w", dir=parent, prefix=".bvr-", encoding="utf-8", delete=False
-            ) as temp:
-                stage = Path(temp.name)
-                identity = os.fstat(temp.fileno())
-                cleanup.callback(_remove_temp, stage, identity)
-                temp.write(text)
-            self._check_parent()
-            if not os.path.samestat(stage.lstat(), identity):
-                raise ValueError("临时输出文件已更改，停止发布")
-            try:
-                os.link(stage, self._target)
-            except (OSError, NotImplementedError) as exc:
-                # 文件系统可能在链接已生效后才报错。只认可本次写入的普通文件，
-                # 不能把指向它的另一个软链接当作成功发布。
-                with suppress(OSError):
-                    if os.path.samestat(self._target.lstat(), identity):
-                        return
-                reason = (
-                    f"输出路径已存在：{self._target}"
-                    if isinstance(exc, FileExistsError)
-                    else f"无法安全创建输出文件，请检查目录权限和硬链接支持：{exc}"
-                )
-                raise ValueError(reason) from exc
+        publish_text(self._target, lambda f: f.write(text), self._check_parent)
+
+
+def publish_text(
+    target: Path,
+    write: Callable[[IO[str]], object],
+    check_parent: Callable[[], None],
+    *,
+    previous: os.stat_result | None = None,
+) -> None:
+    """发布一个独占暂存文件。更新必须是单写者，并提供已核实的旧版本。"""
+    with ExitStack() as cleanup:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=target.parent, prefix=".bvr-", encoding="utf-8", delete=False
+        ) as temp:
+            stage = Path(temp.name)
+            identity = os.fstat(temp.fileno())
+            cleanup.callback(_remove_temp, stage, identity)
+            write(temp.file)
+            temp.flush()
+            written = temp.tell()
+        check_parent()
+        final_stage = stage.lstat()
+        if (
+            not os.path.samestat(final_stage, identity)
+            or final_stage.st_size != written
+        ):
+            raise ValueError("临时输出文件已更改，停止发布")
+        if previous is not None:
+            final = target.lstat()
+            if (
+                not os.path.samestat(previous, final)
+                or previous.st_size != final.st_size
+                or previous.st_mtime_ns != final.st_mtime_ns
+                or previous.st_ctime_ns != final.st_ctime_ns
+            ):
+                raise ValueError("报告在评测期间被其他程序修改，停止覆盖")
+        try:
+            if previous is None:
+                os.link(stage, target)
+            else:
+                stage.replace(target)
+        except (OSError, NotImplementedError) as exc:
+            # 网络文件系统可能在操作已生效后才报错。仅认可本次独占创建的实体。
+            with suppress(OSError):
+                if os.path.samestat(target.lstat(), identity):
+                    return
+            if previous is not None:
+                raise ValueError(f"无法更新评测报告：{exc}") from exc
+            reason = (
+                f"输出路径已存在：{target}"
+                if isinstance(exc, FileExistsError)
+                else f"无法安全创建输出文件，请检查目录权限和硬链接支持：{exc}"
+            )
+            raise ValueError(reason) from exc

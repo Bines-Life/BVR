@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any, cast
@@ -35,7 +36,7 @@ from ..evaluation.stems import evaluate_project_stems
 from ..evaluation.wsj0mix import export_wsj0mix
 from ..timeline import TrackKind
 from ..types import AnalysisStatus
-from ._output import NewOutput, output_paths
+from ._output import NewOutput, output_paths, publish_text
 from .common import _emit, _write_json
 
 
@@ -403,34 +404,23 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
                 or saved.keys() != payload.keys()
             ):
                 raise ValueError(message)
-        with tempfile.TemporaryDirectory(
-            dir=target.parent, prefix=".bvr-asr-"
-        ) as folder:
-            staged = Path(folder) / "report.json"
-            _write_json(str(staged), payload)
-            if output_paths(requested)[1] != target:
+
+        parent = target.parent.stat()
+
+        def check_parent() -> None:
+            if output_paths(requested)[1] != target or not target.parent.samefile(
+                requested.parent
+            ):
                 raise ValueError("输出目录已更改，停止发布")
-            if existing is None:
-                # 同一挂载点建立硬链接，目标已被其他写者创建时原子失败。
-                target.hardlink_to(staged)
-            else:
-                # 更新约定为单写者；在发布前再排除暂存期间的替换或修改。
-                final = target.lstat()
-                if (
-                    existing.st_dev,
-                    existing.st_ino,
-                    existing.st_size,
-                    existing.st_mtime_ns,
-                    existing.st_ctime_ns,
-                ) != (
-                    final.st_dev,
-                    final.st_ino,
-                    final.st_size,
-                    final.st_mtime_ns,
-                    final.st_ctime_ns,
-                ):
-                    raise ValueError("报告在评测期间被其他程序修改，停止覆盖")
-                staged.replace(target)
+            if not os.path.samestat(target.parent.lstat(), parent):
+                raise ValueError("输出目录已更改，停止发布")
+
+        publish_text(
+            target,
+            lambda stream: _write_json(stream, payload),
+            check_parent,
+            previous=existing,
+        )
     if args.json:
         _emit(payload, json_mode=True)
     else:

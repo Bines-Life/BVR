@@ -218,3 +218,77 @@ def test_asr_same_version_updates_require_a_valid_output_path(tmp_path, capsys):
         assert not capsys.readouterr().out
     assert main([*args, str(out), "--unit", "char"]) == 0
     assert json.loads(out.read_bytes())["unit"] == "char"
+
+
+def _asr_job(tmp_path):
+    ref, hyp, out = (tmp_path / name for name in ("r.json", "h.json", "result.json"))
+    ref.write_text('{"a":"one two"}', encoding="utf-8")
+    hyp.write_text('{"utterances":[]}', encoding="utf-8")
+    return [
+        "evaluate",
+        "asr",
+        "--reference",
+        str(ref),
+        "--hypothesis",
+        str(hyp),
+        "--json",
+        "--out",
+        str(out),
+    ], out
+
+
+@pytest.mark.parametrize("update", [True, False])
+def test_asr_only_success_after_the_filesystem_commit(
+    tmp_path, monkeypatch, capsys, update
+):
+    args, out = _asr_job(tmp_path)
+    if update:
+        assert main(args) == 0
+        capsys.readouterr()
+    obj, key = (Path, "replace") if update else (os, "link")
+    original = getattr(obj, key)
+
+    def late(*a, **kw):
+        original(*a, **kw)
+        raise OSError("after publication")
+
+    monkeypatch.setattr(obj, key, late)
+    assert main([*args, "--unit", "char"]) == 0
+    saved = json.loads(out.read_bytes())
+    assert saved == json.loads(capsys.readouterr().out) and saved["unit"] == "char"
+
+
+@pytest.mark.parametrize("update", [True, False])
+def test_asr_never_publishes_or_deletes_a_substituted_stage(
+    tmp_path, monkeypatch, capsys, update
+):
+    args, out = _asr_job(tmp_path)
+    if update:
+        assert main(args) == 0
+        original = out.read_bytes()
+        capsys.readouterr()
+    write = evaluate._write_json
+    replacements = []
+
+    def swap(destination, payload):
+        write(destination, payload)
+        stage = (
+            Path(destination)
+            if isinstance(destination, (Path, str))
+            else Path(destination.name)
+        )
+        try:
+            stage.rename(tmp_path / "moved")
+        except PermissionError:
+            pytest.skip("OS prevents replacing an open handle")
+        stage.write_bytes(b"private data")
+        replacements.append(stage)
+
+    monkeypatch.setattr(evaluate, "_write_json", swap)
+    assert main([*args, "--unit", "char"]) == 1
+    assert not capsys.readouterr().out
+    assert replacements and replacements[0].read_bytes() == b"private data"
+    if update:
+        assert out.read_bytes() == original
+    else:
+        assert not out.exists()
