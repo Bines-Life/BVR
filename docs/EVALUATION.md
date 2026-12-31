@@ -91,6 +91,34 @@ bvr evaluate speaker trials.txt --root /data/MiniVoxCeleb1 \
 
 完整链路遇到门控拒绝时默认报错；`--allow-rejections` 会跳过不可用语音及涉及它们的 trial，并在 JSON 的 `coverage` 中记录逐文件覆盖率、被拒原因和保留 trial 数。
 
+## 5. 分轨转写的字错率与词错率
+
+`bvr evaluate asr` 直接比较已有字幕与同一段录音的逐人参考文本。评测时无需加载模型。参考文件 `refs.json` 是每位说话人的 ID 到该人按时间顺序说出的全部文字的映射。
+
+```json
+{"alice": "早上好，今天几点出发？", "bob": "Let's go at nine."}
+```
+
+```bash
+bvr transcribe meeting/ --offline --no-itn
+bvr evaluate asr --reference refs.json --hypothesis meeting/ --out errors.json --json
+```
+
+`--hypothesis` 也可指向 `timeline.asr.json` 或单音频 `bvr transcribe input.wav --json` 的输出文件。单人录音的参考文件只需一项。Python 宿主可以直接传入结果字典。
+
+```python
+from bvr.evaluation import transcript_metrics, transcript_tracks
+
+scores = transcript_metrics({"A": "你好"}, transcript_tracks(result), unit="char")
+print(scores.errors, scores.reference_units, scores.error_rate)
+```
+
+- 工程只取 `kind=speech` 的轨。每轨按 `start_ms` 稳定排序，用空格连接字幕。缺少 `utterances` 的语音轨会报错，已转写但为空的轨正常计分。
+- 默认 `--unit mixed` 沿用 BVR-Dialogue-46 的切分规则，中日韩文字按字，连续的其他字母和数字按词，保留字母数字间的撇号。选 `char` 按单个字母或数字计分（cpCER），选 `word` 按连续字母数字计分（cpWER，适用于有词界的文本）。各模式都使用 Unicode NFKC 与大小写折叠，忽略其他标点。数字写法不互换，建议参考文本和识别输出使用相同的 ITN 设置。
+- 全段只做一次最小总代价的一一匹配。多余轨的文字全部算插入，漏轨的文字全部算删除。每对的最短编辑路径有并列时选替换较少的路径。报告给出配对、替换数 S、删除数 D、插入数 I 和参考总长度 N，不输出原文。
+- `error_rate` 为 (S + D + I) / N，可超过 100%。参考无计分单位时 JSON 返回 `null`，保留插入数。汇总多段录音时用总错误数除以参考总长度。
+- 此指标对整条轨道换号不敏感。整段说话人标签互换也可能得到零错误，字幕时间偏移需另行核查。建议同时检查轨道人数和 DER。长文本的编辑距离计算量随两侧单位数的乘积增长。
+
 ## 代表性结果
 
 以下均为小规模或特定配置的参考结果，复测时应以当前版本和实际环境为准。

@@ -29,6 +29,12 @@ from .separation import (
     si_sdr,
 )
 from .speaker import evaluate_speaker_trials, load_trial_list, min_dcf
+from .transcript import (
+    TranscriptMatch,
+    TranscriptMetrics,
+    transcript_metrics,
+    transcript_tracks,
+)
 
 __all__ = [
     "DiarizationMetrics",
@@ -39,6 +45,8 @@ __all__ = [
     "SpeakerEvaluationReport",
     "SpeakerTrial",
     "SpeakerTrialScore",
+    "TranscriptMatch",
+    "TranscriptMetrics",
     "apply_room_response",
     "diarization_metrics",
     "discover_room_responses",
@@ -55,4 +63,6 @@ __all__ = [
     "projection_cross_talk_db",
     "si_sdr",
     "timeline_to_turns",
+    "transcript_metrics",
+    "transcript_tracks",
 ]

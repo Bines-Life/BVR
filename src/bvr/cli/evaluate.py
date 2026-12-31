@@ -28,6 +28,8 @@ from ..evaluation import (
     load_trial_list,
     parse_rttm,
     timeline_to_turns,
+    transcript_metrics,
+    transcript_tracks,
 )
 from ..evaluation.stems import evaluate_project_stems
 from ..evaluation.wsj0mix import export_wsj0mix
@@ -342,5 +344,43 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
             f"exact={str(metrics.speaker_count_exact).lower()} "
             f"purity={metrics.track_purity:.2%} "
             f"completeness={metrics.track_completeness:.2%}"
+        )
+    return 0
+
+
+def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
+    """直接评测已导出的字幕，避免重新推理影响对照实验。"""
+    reference = Path(args.reference).expanduser()
+    hypothesis = Path(args.hypothesis).expanduser()
+    if hypothesis.is_dir():
+        hypothesis /= "timeline.asr.json"
+    if args.out:
+        target = Path(args.out).expanduser()
+        if target.exists() and any(target.samefile(p) for p in (reference, hypothesis)):
+            raise ValueError("评测报告不能覆盖输入文件")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("评测输入 JSON 含有重复键")
+        return result
+
+    refs = json.loads(
+        reference.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
+    )
+    transcript = json.loads(
+        hypothesis.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
+    )
+    metrics = transcript_metrics(refs, transcript_tracks(transcript), unit=args.unit)
+    payload = metrics.to_dict()
+    _write_json(args.out, payload)
+    if args.json:
+        _emit(payload, json_mode=True)
+    else:
+        rate = "N/A" if metrics.error_rate is None else f"{metrics.error_rate:.2%}"
+        print(
+            f"unit={metrics.unit} error_rate={rate} errors={metrics.errors} "
+            f"S={metrics.substitutions} D={metrics.deletions} "
+            f"I={metrics.insertions} N={metrics.reference_units}"
         )
     return 0
