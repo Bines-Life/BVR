@@ -6,7 +6,7 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 | --- | --- | --- |
 | Python 系统 | 安装后进程内 import | 用 `BVRPipeline` 联合分轨与转写，或单独调用各模块 |
 | 任意语言，批量/离线 | 子进程调用 `bvr ... --json` | 任务式调用，进程隔离，接入成本最低 |
-| 任意语言，常驻/实时 | 常驻 Python worker，宿主通过 JSON 行或本地 HTTP/gRPC 通信 | 模型只加载一次，频繁请求或麦克风分块转写 |
+| 任意语言，常驻/实时 | `python -m bvr.examples.stdio`，宿主通过 JSON 行通信 | 按需加载和复用模型，适合频繁请求或麦克风分块转写 |
 
 返回 [文档索引](README.md)。
 
@@ -319,89 +319,50 @@ if completed.returncode == 2:
 
 ## 4. 方式三：常驻 worker（跨语言、实时）
 
-非 Python 宿主或实时场景建议启动一个常驻 Python 进程。模型只加载一次，宿主通过 stdin/stdout 每行一个 JSON 请求通信。也可以把同样的处理函数包成本地 HTTP 或 gRPC 服务，BVR 本身不内置 HTTP 服务。
+wheel 内附一个**仅供可信本地宿主调用**的单线程示例。安装 BVR 后，在能访问模型和录音的环境中运行以下命令。
 
-下面是一个可直接运行的最小 worker，支持整段转写和麦克风分块转写：
-
-```python
-# bvr_worker.py：宿主作为子进程启动，stdin/stdout 每行一个 JSON
-import base64
-import json
-import sys
-
-import numpy as np
-
-from bvr.asr import Transcriber
-
-
-def emit(payload):
-    print(json.dumps(payload, ensure_ascii=False), flush=True)
-
-
-asr = Transcriber(auto_download=False)
-streams = {}
-
-for line in sys.stdin:
-    request = json.loads(line)
-    request_id = request.get("id")
-    try:
-        method = request["method"]
-        if method == "transcribe":
-            source = request["audio"]
-            if request.get("encoding") == "base64":
-                source = base64.b64decode(source)
-            utterances = asr.transcribe(
-                source,
-                track_id=request.get("track_id", "speech"),
-                speaker_id=request.get("speaker_id"),
-            )
-            result = [item.to_dict() for item in utterances]
-        elif method == "stream_open":
-            streams[request["stream_id"]] = asr.open_stream(
-                track_id=request.get("track_id", "mic"),
-                speaker_id=request.get("speaker_id"),
-                offset_ms=request.get("offset_ms", 0),
-            )
-            result = []
-        elif method == "stream_accept":
-            pcm = np.frombuffer(base64.b64decode(request["pcm"]), dtype=np.int16)
-            stream = streams[request["stream_id"]]
-            result = [item.to_dict() for item in stream.accept(pcm)]
-        elif method == "stream_flush":
-            stream = streams.pop(request["stream_id"])
-            result = [item.to_dict() for item in stream.flush()]
-        elif method == "shutdown":
-            emit({"id": request_id, "ok": True})
-            break
-        else:
-            raise ValueError(f"unknown method: {method}")
-        emit({"id": request_id, "ok": True, "result": result})
-    except Exception as exc:
-        emit({"id": request_id, "ok": False, "error": str(exc)})
+```bash
+python -m bvr.examples.stdio --models-dir /opt/bvr/models --language auto
 ```
 
-宿主侧协议：
+进程始终离线。启动前用 `bvr models download --asr-only` 备齐转写模型，若要生成分轨工程，再用 `bvr models download` 准备分轨模型。请将两套模型放到同一目录，也可用 `BVR_MODELS_DIR` 指定。常规转写与流式输入共用一个 `Transcriber`。第一次 `process` 会另建并复用 `BVRPipeline`，两种用法同时启用时会在内存中保留两套 ASR 实例。
 
-```text
--> {"id": 1, "method": "transcribe", "audio": "/data/in/call.wav"}
-<- {"id": 1, "ok": true, "result": [{"track_id": "speech", "text": "...", ...}]}
+`--language` 可选 `auto`、`zh`、`en`、`yue`、`ja`、`ko`，在启动时统一设置。`auto` 无法保证一句话内每次语言切换都能正确识别。已知各路使用不同语言时，可以分进程指定语言。
 
--> {"id": 2, "method": "stream_open", "stream_id": "mic-1", "speaker_id": "alice"}
-<- {"id": 2, "ok": true, "result": []}
--> {"id": 3, "method": "stream_accept", "stream_id": "mic-1", "pcm": "<base64 int16>"}
-<- {"id": 3, "ok": true, "result": [{"text": "...", "start_ms": 120, "end_ms": 1840, ...}]}
--> {"id": 4, "method": "stream_flush", "stream_id": "mic-1"}
-<- {"id": 4, "ok": true, "result": [...]}
+### 发送请求
+
+向 stdin 写入 UTF-8 JSON，每行一个对象，行末使用 LF 并刷新。这里的 `pcm` 示例只含两个静音采样，接入时按采集顺序连续发送实际音频块。
+
+```jsonl
+{"id":1,"method":"transcribe","audio":"/data/in/call.wav"}
+{"id":2,"method":"stream_open","stream_id":"mic-1","offset_ms":120}
+{"id":3,"method":"stream_accept","stream_id":"mic-1","pcm":"AAAAAA=="}
+{"id":4,"method":"stream_flush","stream_id":"mic-1"}
+{"id":5,"method":"process","audio":"/data/in/call.wav","output_dir":"/data/out/new-call"}
+{"id":6,"method":"transcribe_project","project":"/data/out/new-call"}
+{"id":7,"method":"shutdown"}
 ```
 
-约定：
+stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也可以是整数或非空字符串。响应回传该值，缺失或解析失败时为 `null`。成功时 `ok` 为 `true`，除 `shutdown` 外都有 `result`。失败示例为 `{"id":3,"ok":false,"error":"无效的 Base64 数据"}`。推理或文件系统错误只返回异常类型，避免将音频和路径带入响应。宿主需持续读取或另行重定向 stderr，避免原生库日志填满管道，切勿把它与 stdout 合并。
 
-- `audio` 可以是宿主与 worker 共享文件系统上的路径，也可以把编码后的音频字节做 base64 放进 `audio` 并设 `"encoding": "base64"`。
-- 流式 PCM 需要 16 kHz 单声道。示例按 `int16` 处理，`float32` 可把 `dtype` 改成 `np.float32`。块长任意，宿主按采集顺序发送即可。
-- `stream_accept` 和 `stream_flush` 的响应可以附带 `dataclasses.asdict(stream.activity)`，宿主据此在字幕定稿前拿到逐帧语音活动。
-- 每个 `stream_id` 对应一条录音或麦克风，`stream_flush` 后该流结束，不能继续 `stream_accept`。
-- worker 的 stdout 只写协议 JSON，日志写 stderr。示例单线程顺序处理请求，需要并行时启动多个 worker 进程。
-- 模型目录用环境变量 `BVR_MODELS_DIR` 指定，并设 `auto_download=False` 保持离线。
+| 方法 | 输入和返回 |
+| --- | --- |
+| `transcribe` | `audio` 为共享文件路径，或用 `"encoding":"base64"` 传带容器的音频字节。返回定稿字幕数组。可选 `quiet_vad`。 |
+| `process` | `audio` 同上，`output_dir` 必须尚不存在。可选 `source_name`。成功时发布新工程，返回与 `timeline.asr.json` 一致的对象。 |
+| `transcribe_project` | `project` 指向工程目录或清单。按 `write=False` 只读重转，返回带字幕的清单，既有字幕文件保持原样。 |
+| `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds`。成功返回空数组。 |
+| `stream_accept` | 传 `stream_id` 和 `pcm`。后者是 16 kHz 单声道、有符号 16 位小端 PCM 的标准 Base64，块长任意，须为完整采样。返回本块新定稿的字幕数组。 |
+| `stream_flush` | 传 `stream_id`，取完剩余字幕并关闭流。 |
+| `stream_cancel` | 传 `stream_id`，丢弃待处理内容并关闭流。返回空数组。 |
+| `shutdown` | 返回成功响应后退出。退出和 stdin 到达 EOF 都会丢弃未结束的流，需要尾句时先逐条 `stream_flush`。 |
+
+`transcribe` 和 `stream_open` 都接受 `track_id`、`speaker_id` 和整数 `offset_ms`。默认轨道名分别为 `speech` 和 `mic`。`stream_id` 需要非空字符串或整数，多条流可以交错发送。重复打开已存在的流会报错并保留原流。Base64 或采样格式错误可修正后重发，进入推理后失败则关闭受影响的流，避免重放已处理的采样。
+
+### 短句、实时活动与失败处理
+
+- `process` 默认需要累计约 0.6 秒的语音才能生成说话人轨，短指令可能落到背景。可以启动时指定 `--min-speaker-track-seconds 0.30`，对应 `DecompositionConfig(min_speaker_track_seconds=0.30)`。这会增加瞬态噪声被误拆的机会。是否能识别短句还取决于实际加载的分离模型和输入质量。该设置只影响分轨。
+- `stream_accept` 和 `stream_flush` 还会返回与 `result` 并列的 `activity`，含 `stream.activity` 的各字段及计算属性 `contains_speech`。它在语音仍持续或本次有语音段结束时为真。VAD 与字幕定稿时机不同，尾部不足一帧的采样可能要等下一块或 `flush` 才会计入。毫秒取整后，亚毫秒的活动可能出现 `speech_ms == 0` 或起止时间相等。请直接读取 `contains_speech`。
+- 进程顺序处理请求。`stream_cancel` 无法中断在途的 `process`。若生成工程后输出管道断开，宿主可能收不到已完成的响应，重试前应先检查目标目录。此示例可以读取本机路径和写入新目录，请勿直接暴露给网络或不受信任的输入。
 
 ## 5. 部署与依赖隔离
 
@@ -419,7 +380,7 @@ for line in sys.stdin:
 - `--threads` 控制 ONNX Runtime 线程数。多路并发优先用多个 worker 进程，避免在单进程里叠加过多线程。
 - 生产运行统一加 `--offline` 或 `auto_download=False`，避免运行期访问模型源。
 
-以 Bines 为例：如果仍保留 FunASR 做其他任务，优先把 `bvr_worker.py` 作为独立进程运行，Bines 的 ASR 模块按 `stream_open`、`stream_accept`、`stream_flush` 发送 16 kHz 单声道 PCM 并接收定稿字幕；如果 Bines 与 BVR 的 Python 依赖能共存，也可以在 ASR 模块中直接持有一个 `Transcriber`，调用 `transcribe` 或 `open_stream`。
+Bines 若保留 FunASR 做其他任务，可以把 `python -m bvr.examples.stdio` 作为独立进程运行。Bines 的 ASR 模块按 `stream_open`、`stream_accept`、`stream_flush` 发送 16 kHz 单声道 PCM 并接收定稿字幕。如果 Bines 与 BVR 的 Python 依赖能共存，也可以直接持有一个 `Transcriber`，调用 `transcribe` 或 `open_stream`。
 
 ---
 

@@ -1,0 +1,195 @@
+"""跨语言宿主示例的协议、模型生命周期和逐流隔离。"""
+
+import argparse
+import base64
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from bvr.asr import SpeechActivity, SpeechSpan
+from bvr.examples import stdio
+
+
+def _worker():
+    return stdio._Worker(
+        argparse.Namespace(
+            models_dir="cache", language="en", min_speaker_track_seconds=0.30
+        )
+    )
+
+
+def _exchange(worker, *requests):
+    data = b"".join(
+        (q if isinstance(q, bytes) else json.dumps(q, ensure_ascii=False).encode())
+        + b"\n"
+        for q in requests
+    )
+    reply = io.BytesIO()
+    stdio._serve(worker, io.BytesIO(data), reply)
+    return [json.loads(line) for line in reply.getvalue().splitlines()]
+
+
+def test_malformed_lines_and_shutdown_do_not_load_models(monkeypatch):
+    monkeypatch.setattr(stdio, "Transcriber", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(stdio, "BVRPipeline", Mock(side_effect=AssertionError))
+    errors = [
+        b"\xff",
+        b"",
+        b"{",
+        b"[]",
+        b'{"method":"shutdown","method":"shutdown"}',
+        b'{"id":NaN}',
+        b'{"id":Infinity}',
+        b'{"id":1e400}',
+        b'{"id":' + b"9" * 6000 + b"}",
+        rb'{"id":"\ud800","method":"shutdown"}',
+        {"id": True, "method": "shutdown"},
+        {"method": "stream_open", "stream_id": False},
+        {"method": "stream_open", "stream_id": " "},
+        {"method": "transcribe", "audio": 1},
+        {"method": "transcribe", "audio": "raw", "encoding": "pcm"},
+        {"method": "process", "audio": "x", "output_dir": "old", "overwrite": True},
+        {"method": "transcribe_project", "project": "x", "write": True},
+    ]
+    replies = _exchange(_worker(), *errors, {"id": "结束", "method": "shutdown"}, {})
+    assert len(replies) == len(errors) + 1
+    assert all(not row["ok"] and len(row["error"]) < 100 for row in replies[:-1])
+    assert replies[-1] == {"id": "结束", "ok": True}
+    stdio.Transcriber.assert_not_called()
+    stdio.BVRPipeline.assert_not_called()
+
+
+def test_lazy_offline_engines_and_no_sensitive_error_echo(monkeypatch):
+    secret = "audio payload" * 5000
+    asr, pipeline = Mock(), Mock()
+    asr.return_value.transcribe.side_effect = [RuntimeError(secret), ()]
+    asr.return_value.transcribe_project.return_value = {"tracks": []}
+    pipeline.return_value.process.return_value = {"tracks": []}
+    monkeypatch.setattr(stdio, "Transcriber", asr)
+    monkeypatch.setattr(stdio, "BVRPipeline", pipeline)
+    worker = _worker()
+    audio = {"audio": base64.b64encode(b"file").decode(), "encoding": "base64"}
+    failed, valid, project = _exchange(
+        worker,
+        {"id": 3, "method": "transcribe", **audio},
+        {"method": "transcribe", "audio": "voice.wav"},
+        {"method": "transcribe_project", "project": "folder"},
+    )
+    assert failed == {"id": 3, "ok": False, "error": "RuntimeError"}
+    assert valid == {"id": None, "ok": True, "result": []} and project["ok"]
+    asr.assert_called_once_with(models_dir="cache", language="en", auto_download=False)
+    assert asr.return_value.transcribe.call_args_list[0].args == (b"file",)
+    asr.return_value.transcribe_project.assert_called_once_with("folder", write=False)
+    pipeline.assert_not_called()
+    for target in ("one", "two"):
+        (result,) = _exchange(
+            worker,
+            {"method": "process", **audio, "output_dir": target, "source_name": "原音"},
+        )
+        assert result["ok"]
+        pipeline.return_value.process.assert_called_with(
+            b"file", target, source_name="原音"
+        )
+    pipeline.assert_called_once()
+    cfg = pipeline.call_args.args[0]
+    assert not cfg.auto_download and cfg.min_speaker_track_seconds == 0.30
+    assert pipeline.call_args.kwargs == {"language": "en", "models_dir": "cache"}
+
+
+def test_interleaved_streams_reject_duplicates_and_preserve_valid_state():
+    first, second = Mock(), Mock()
+    first.activity = SpeechActivity(spans=(SpeechSpan(59, 59),))
+    first.accept.return_value = first.flush.return_value = ()
+    worker = _worker()
+    worker.asr = Mock()
+    worker.asr.open_stream.side_effect = [first, second]
+    start = {"method": "stream_open", "stream_id": 7, "offset_ms": 59}
+    accept = {"method": "stream_accept", "stream_id": 7}
+    replies = _exchange(
+        worker,
+        start,
+        {**start, "stream_id": "7"},
+        start,
+        {**accept, "pcm": "@@@"},
+        {**accept, "pcm": "eA=="},
+        {**accept, "pcm": "AIAAAg=="},
+        {"method": "stream_cancel", "stream_id": "7"},
+        {"method": "stream_flush", "stream_id": "7"},
+        {"method": "stream_flush", "stream_id": 7},
+        {**accept, "pcm": "AAA="},
+    )
+    assert [r["ok"] for r in replies] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert first.accept.call_count == 1
+    assert first.accept.call_args.args[0].tolist() == [-32768, 512]
+    second.flush.assert_not_called()
+    assert not worker.streams
+    for index in (5, 8):
+        activity = replies[index]["activity"]
+        assert activity["contains_speech"] and activity["speech_ms"] == 0
+        assert activity["spans"] == [{"start_ms": 59, "end_ms": 59}]
+
+
+@pytest.mark.parametrize("method", ["stream_accept", "stream_flush"])
+def test_model_failure_ends_only_the_affected_stream(method):
+    failed, other = Mock(), Mock()
+    failed.accept.side_effect = failed.flush.side_effect = RuntimeError("private")
+    worker = _worker()
+    worker.streams = {"a": failed, "b": other}
+    (reply,) = _exchange(worker, {"method": method, "stream_id": "a", "pcm": "AAA="})
+    assert not reply["ok"] and "private" not in reply["error"]
+    assert worker.streams == {"b": other}
+
+
+def test_transport_failure_does_not_attempt_a_second_response():
+    sink = Mock()
+    sink.flush.side_effect = BrokenPipeError()
+    with pytest.raises(BrokenPipeError):
+        stdio._serve(_worker(), io.BytesIO(b"{}\n{}\n"), sink)
+    assert sink.write.call_count == sink.flush.call_count == 1
+
+
+def test_native_and_python_output_cannot_pollute_protocol(tmp_path):
+    code = """
+import os
+from bvr.examples import stdio
+class Noisy:
+    def __init__(self, **kwargs):
+        os.write(1, b'native-log\\n')
+        print("python-log")
+    def transcribe(self, *args, **kwargs):
+        return []
+stdio.Transcriber = Noisy
+raise SystemExit(stdio.main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-u", "-c", code],
+        env={
+            **os.environ,
+            "PYTHONIOENCODING": "ascii",
+            "PYTHONPATH": str(Path(stdio.__file__).resolve().parents[2]),
+        },
+        cwd=tmp_path,
+        input='{"id":"测试","method":"transcribe","audio":"音频"}\n'.encode(),
+        capture_output=True,
+        timeout=45,
+        check=True,
+    )
+    assert b"native-log" in result.stderr and b"python-log" in result.stderr
+    assert json.loads(result.stdout) == {"id": "测试", "ok": True, "result": []}
