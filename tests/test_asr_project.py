@@ -140,6 +140,20 @@ def test_duration_rounding_clamps_token_and_caption(engine, project):
     assert row["end_ms"] == row["tokens"][0]["time_ms"] == 999
 
 
+@pytest.mark.parametrize("name", ["voice.wave", "voice", "voice.audio"])
+def test_checks_wav_duration_without_standard_suffix(engine, project, name):
+    (project / name).write_bytes((project / "音频.wav").read_bytes())
+    update(
+        project,
+        lambda d: d["tracks"][1].update(
+            file=name, clips=[{"start_ms": 2000, "end_ms": 2700}]
+        ),
+    )
+    with pytest.raises(BvrError, match="片段区间"):
+        engine.transcribe_project(project, write=False)
+    engine.transcribe.assert_not_called()
+
+
 def test_duplicate_keys_are_invalid(engine, project):
     (project / "timeline.json").write_text(
         '{"schema_version":"bvr.timeline.v1","tracks":[],"tracks":[]}', encoding="utf-8"
@@ -292,6 +306,85 @@ def test_audio_changed_by_progress_callback_does_not_emit_stale_captions(
         engine.transcribe_project(project)
     engine.transcribe.assert_not_called()
     assert not (project / "timeline.asr.json").exists()
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("stage", ["start", "update"])
+@pytest.mark.parametrize(
+    "change", ["internal", "external", "sidecar", "delete", "parent"]
+)
+def test_rechecks_each_audio_alias(engine, project, write, stage, change):
+    source = project / "音频.wav"
+    target = project / "timeline.asr.json"
+    target.write_bytes(b"{}")
+    other = project / "other"
+    other.mkdir()
+    (other / source.name).write_bytes(source.read_bytes())
+    external = project.parent / source.name
+    external.write_bytes(source.read_bytes())
+    directory = change == "parent"
+    alias = project / "alias"
+    try:
+        alias.symlink_to(
+            project if directory else source, target_is_directory=directory
+        )
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    # 第二条轨仍直接使用原文件。只检查唯一的解码路径会漏掉第一条轨的变更。
+    file = alias / source.name if directory else alias
+    update(
+        project, lambda d: d["tracks"][0].update(file=str(file.relative_to(project)))
+    )
+
+    def redirect(*args, **kwargs):
+        alias.unlink()
+        if change != "delete":
+            destination = {
+                "internal": other / source.name,
+                "external": external,
+                "sidecar": target,
+                "parent": other,
+            }[change]
+            alias.symlink_to(destination, target_is_directory=directory)
+
+    engine._tracker = Mock()
+    getattr(engine._tracker, stage).side_effect = redirect
+    with pytest.raises(BvrError):
+        engine.transcribe_project(project, write=write)
+    if stage == "start":
+        engine.transcribe.assert_not_called()
+    assert target.read_bytes() == b"{}"
+    assert not list(project.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("source", ["master", "other", "speech"])
+def test_alias_cannot_switch_to_output_during_serialization(
+    engine, project, source, monkeypatch
+):
+    target = project / "timeline.asr.json"
+    target.write_bytes(b"{}")
+    alias = project / "linked.wav"
+    try:
+        alias.symlink_to(project / "音频.wav")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    if source == "master":
+        update(project, lambda d: d.update(master_file=alias.name))
+    else:
+        index = 0 if source == "speech" else 2
+        update(project, lambda d: d["tracks"][index].update(file=alias.name))
+    dump = json.dump
+
+    def switch(*args, **kwargs):
+        dump(*args, **kwargs)
+        alias.unlink()
+        alias.symlink_to(target)
+
+    monkeypatch.setattr(json, "dump", switch)
+    with pytest.raises(BvrError, match="冲突"):
+        engine.transcribe_project(project)
+    assert target.read_bytes() == b"{}"
+    assert not list(project.glob("*.tmp"))
 
 
 def test_competing_creator_keeps_new_file(engine, project, monkeypatch):

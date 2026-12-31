@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -49,9 +50,7 @@ def version(path: Path, *, output: bool = False) -> Version | None:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def check_output(
-    manifest: Path, output: Path, timeline: dict[str, Any]
-) -> Version | None:
+def _output_state(output: Path, timeline: dict[str, Any]) -> Version | None:
     state = version(output, output=True)
     # 非 speech 轨无需解码，但仍不能让字幕覆盖它们或母带。
     sources = [
@@ -67,6 +66,13 @@ def check_output(
             raise BvrError(f"无效的轨道路径：{file}") from exc
         if audio == output or (state and audio.exists() and audio.samefile(output)):
             raise BvrError("字幕发布路径与工程音频冲突")
+    return state
+
+
+def check_output(
+    manifest: Path, output: Path, timeline: dict[str, Any]
+) -> Version | None:
+    state = _output_state(output, timeline)
     if state is None:
         return None
     if manifest.name != SIDECAR and manifest.samefile(output):
@@ -103,10 +109,9 @@ def check_output(
 
 def publish(
     timeline: dict[str, Any],
-    manifest: Path,
-    source_version: Version,
     output: Path,
     previous: Version | None,
+    check_inputs: Callable[[], None],
 ) -> None:
     """单写者发布。先在同目录完成 JSON，再复核清单和已有输出。"""
     temporary: Path | None = None
@@ -117,11 +122,9 @@ def publish(
             temporary = Path(temp.name)
             json.dump(timeline, temp, ensure_ascii=False, indent=2, allow_nan=False)
             temp.write("\n")
-        if (
-            version(manifest) != source_version
-            or version(output, output=True) != previous
-        ):
-            raise BvrError("转写期间工程清单或字幕已更改，停止写入")
+        check_inputs()
+        if _output_state(output, timeline) != previous:
+            raise BvrError("转写期间字幕已更改，停止写入")
         if previous is None:
             # 新建时禁止覆盖。有些可移动卷不支持硬链接，仍允许单写者改名发布。
             try:

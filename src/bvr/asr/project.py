@@ -49,7 +49,10 @@ def _read_clips(track: dict, limit: int | None = None) -> list[TimelineClip] | N
 
 def _audio_path(root: Path, file: str) -> Path:
     try:
-        audio = (root / file).resolve()
+        source = root / file
+        if source.name == SIDECAR and source.parent.resolve() == root:
+            raise BvrError("语音轨文件与字幕路径冲突")
+        audio = source.resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         raise BvrError(f"无效的语音轨路径：{file}") from exc
     if not audio.is_relative_to(root):
@@ -96,12 +99,14 @@ def _prepare(
         if duration is not None and track_ms is not None and track_ms > duration:
             raise BvrError(f"语音轨时长超过工程：{key}")
         limit = track_ms if track_ms is not None else duration
-        # BVR 导出的 WAV 按原始帧数核对。其他容器仍交给音频解码器处理。
-        if audio.suffix.lower() == ".wav":
-            try:
-                info = sf.info(audio)
-            except (sf.LibsndfileError, OSError, ValueError) as exc:
+        # 用文件头识别 WAV，手工清单不一定使用 .wav 后缀。
+        try:
+            info = sf.info(audio)
+        except (sf.LibsndfileError, OSError, ValueError) as exc:
+            if audio.suffix.lower() == ".wav":
                 raise AudioLoadError(f"无法读取语音轨：{file}") from exc
+            info = None  # 其他容器仍交给音频解码器处理。
+        if info is not None and info.format in ("WAV", "WAVEX", "RF64"):
             measured = round(info.frames / info.samplerate * 1000)
             if (limit is not None and measured > limit + 1) or (
                 track_ms is not None and abs(measured - track_ms) > 1
@@ -129,6 +134,21 @@ def write_project_transcript(
     output = root / SIDECAR
     previous = check_output(manifest, output, timeline) if write else None
     audio_versions = {audio: version(audio) for _, audio, _, _ in tracks}
+
+    def check_audio(track: dict, audio: Path) -> None:
+        # 既要检查实际解码的文件，也要防止清单中某个别名被改指另一份音频。
+        if (
+            _audio_path(root, track["file"]) != audio
+            or version(audio) != audio_versions[audio]
+        ):
+            raise BvrError(f"转写期间语音文件已更改：{audio}")
+
+    def check_inputs() -> None:
+        if version(manifest) != original:
+            raise BvrError("转写期间工程清单已更改，请重新转写")
+        for track, audio, _, _ in tracks:
+            check_audio(track, audio)
+
     tracker = getattr(transcriber, "progress_tracker", None)
     if tracker is not None:
         tracker.start("decode", detail=f"共 {len(tracks)} 条语音轨")
@@ -145,8 +165,7 @@ def write_project_transcript(
             )
             tracker.update("decode", value, detail=f"{prefix} · {detail}")
 
-        if version(audio) != audio_versions[audio]:
-            raise BvrError(f"转写期间语音文件已更改：{audio}")
+        check_audio(track, audio)
         utterances = transcriber.transcribe(
             audio,
             track_id=track["track_id"],
@@ -171,10 +190,10 @@ def write_project_transcript(
         "language": transcriber.language,
         "use_itn": transcriber.use_itn,
     }
-    if any(version(path) != initial for path, initial in audio_versions.items()):
-        raise BvrError("转写期间语音文件已更改，请重新转写")
     if write:
-        publish(timeline, manifest, original, output, previous)
+        publish(timeline, output, previous, check_inputs)
+    else:
+        check_inputs()
     if tracker is not None:
         tracker.finish("decode", detail="字幕已写入" if write else "工程转写完成")
     return timeline
