@@ -187,6 +187,8 @@ for track in timeline["tracks"]:
 
 `process` 也支持编码后的音频字节和 `(PCM 数组, 采样率)`，返回值与 `timeline.asr.json` 一致。**传入 `DecompositionConfig` 时两阶段都沿用其 `auto_download`，该配置项默认开启。** 离线部署请显式设为 `False`。详见[进程内接入](docs/INTEGRATION.md#2-方式一python-系统进程内接入)。
 
+使用其他语言的宿主可以启动 `python -m bvr.examples.stdio`，通过[逐行 JSON 协议](docs/INTEGRATION.md#4-方式三常驻-worker跨语言实时)生成工程、只读转写已有工程或发送实时 PCM。此离线示例仅适用于可信本地进程。
+
 也可以分别调用声纹和分轨接口。
 
 ```python
