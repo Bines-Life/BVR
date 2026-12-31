@@ -152,9 +152,42 @@ def test_model_failure_ends_only_the_affected_stream(method):
     failed.accept.side_effect = failed.flush.side_effect = RuntimeError("private")
     worker = _worker()
     worker.streams = {"a": failed, "b": other}
-    (reply,) = _exchange(worker, {"method": method, "stream_id": "a", "pcm": "AAA="})
+    request = {"method": method, "stream_id": "a"}
+    if method == "stream_accept":
+        request["pcm"] = "AAA="
+    (reply,) = _exchange(worker, request)
     assert not reply["ok"] and "private" not in reply["error"]
     assert worker.streams == {"b": other}
+
+
+def test_unsupported_fields_cannot_expand_audio_scope_or_change_stream_state():
+    worker = _worker()
+    worker.asr, worker.pipeline = Mock(), Mock()
+    stream = Mock()
+    stream.activity = SpeechActivity()
+    stream.accept.return_value = stream.flush.return_value = ()
+    worker.streams["s"] = stream
+    accept = {"method": "stream_accept", "stream_id": "s", "pcm": "AAA="}
+    rejected = [
+        {"method": "transcribe", "audio": "a.wav", "clips": []},
+        {"method": "process", "audio": "b.wav", "output_dir": "new", "quiet_vad": True},
+        {"method": "transcribe_project", "project": "folder", "clips": []},
+        {"method": "stream_open", "stream_id": "new", "quiet_vad": False},
+        {**accept, "channels": 2},
+        {**accept, "sample_rate": 8000},
+        {**accept, "format": "f32"},
+        {"method": "stream_cancel", "stream_id": "s", "private-key": "payload"},
+        {"method": "stream_flush", "stream_id": "s", "pcm": "AAA="},
+        {"method": "shutdown", "force": False},
+    ]
+    replies = _exchange(
+        worker, *rejected, accept, {"method": "stream_flush", "stream_id": "s"}
+    )
+    assert len(replies) == len(rejected) + 2
+    assert all(r["error"] == "请求含此方法不支持的字段" for r in replies[:-2])
+    assert all(r["ok"] for r in replies[-2:])
+    assert not worker.asr.mock_calls and not worker.pipeline.mock_calls
+    assert stream.accept.call_count == stream.flush.call_count == 1
 
 
 def test_transport_failure_does_not_attempt_a_second_response():

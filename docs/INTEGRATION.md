@@ -356,6 +356,8 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 | `stream_cancel` | 传 `stream_id`，丢弃待处理内容并关闭流。返回空数组。 |
 | `shutdown` | 返回成功响应后退出。退出和 stdin 到达 EOF 都会丢弃未结束的流，需要尾句时先逐条 `stream_flush`。 |
 
+每种方法只接受本节列出的字段。传入不支持的字段会直接报错，流状态不变。例如 `transcribe` 不接受 `clips`，需要限定选区时可准备带 `clips` 的工程清单并调用 `transcribe_project`。`stream_accept` 的音频格式固定，请在宿主端转换后发送。
+
 `transcribe` 和 `stream_open` 都接受 `track_id`、`speaker_id` 和整数 `offset_ms`。默认轨道名分别为 `speech` 和 `mic`。`stream_id` 需要非空字符串或整数，多条流可以交错发送。重复打开已存在的流会报错并保留原流。Base64 或采样格式错误可修正后重发，进入推理后失败则关闭受影响的流，避免重放已处理的采样。
 
 ### 短句、实时活动与失败处理

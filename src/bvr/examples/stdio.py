@@ -18,6 +18,33 @@ from .. import BVRPipeline, DecompositionConfig
 from ..asr import Transcriber, TranscriptionStream
 from ..asr.service import LANGUAGES
 
+# 跳过未知字段可能误转选区外的录音，或把多声道数据当成单声道接收。
+_FIELDS = {
+    "transcribe": {
+        "audio",
+        "encoding",
+        "track_id",
+        "speaker_id",
+        "offset_ms",
+        "quiet_vad",
+    },
+    "process": {"audio", "encoding", "output_dir", "source_name", "overwrite"},
+    "transcribe_project": {"project", "write"},
+    "stream_open": {
+        "stream_id",
+        "track_id",
+        "speaker_id",
+        "offset_ms",
+        "vad_threshold",
+        "min_silence_ms",
+        "max_speech_seconds",
+    },
+    "stream_accept": {"stream_id", "pcm"},
+    "stream_flush": {"stream_id"},
+    "stream_cancel": {"stream_id"},
+    "shutdown": set(),
+}
+
 
 class _RequestError(ValueError):
     """只包含可安全返回给宿主的固定提示，不插入请求内容。"""
@@ -192,7 +219,12 @@ def _reply(worker: _Worker, line: bytes) -> tuple[bytes, bool]:
             raise _RequestError("每行须为一个 JSON 对象")
         if request.get("id") is not None:
             request_id = _identifier(request["id"], "id")
-        done = request.get("method") == "shutdown"
+        method = _text(request.get("method"), "method")
+        if method not in _FIELDS:
+            raise _RequestError("未知方法")
+        if request.keys() - {"id", "method"} - _FIELDS[method]:
+            raise _RequestError("请求含此方法不支持的字段")
+        done = method == "shutdown"
         result = {} if done else worker.call(request)
         data = _encode({"id": request_id, "ok": True, **result})
     except Exception as exc:  # noqa: BLE001 - 隔离每条请求的解析与推理故障。
