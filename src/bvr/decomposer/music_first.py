@@ -44,6 +44,7 @@ from .music_first_turns import (
     _signal_residual_ratio,
     _split_music_first_speech_regions,
 )
+from .spoken_music import spoken_turn
 from .types import (
     _MusicFirstState,
     _SpeechCandidate,
@@ -263,6 +264,7 @@ class MusicFirstMixin(_DecomposerContext):
         # diarizer 是可选的，没有它就只能靠后面的 turn 分组，别硬来。
         diarizer = getattr(self, "_diarizer", None)
         overlap_detected = False
+        observed_speech = False
         # 有 diarizer 也有 speech 区间时才跑重叠检测，process 抛异常就当作没检测到喵。
         if diarizer is not None and speech_regions:
             self._progress_update("speech", None, "正在检测说话人重叠")
@@ -285,6 +287,7 @@ class MusicFirstMixin(_DecomposerContext):
                     raw_segments,
                     _MUSIC_FIRST_MIN_DIARIZATION_OVERLAP_SECONDS,
                 )
+                observed_speech = bool(raw_segments)
             except (BvrError, OSError, RuntimeError, ValueError):
                 overlap_detected = False
         self._progress_update("speech", 0.26, "重叠检测完成，正在整理说话人轨")
@@ -395,12 +398,47 @@ class MusicFirstMixin(_DecomposerContext):
                 if ambiguous:
                     warnings.append(f"ambiguous_speaker_identities:{ambiguous}")
                 conservative_embedding_fallbacks = 0
+        # 原有分组完成后再复核孤立的整条歌声轨，不干扰已分好的对白。
+        # 转移的是已淡化的同一条音频，回混时只扣减一次。
+        if (
+            route == "turn_grouping"
+            and observed_speech
+            and not overlap_detected
+            and not unresolved_overlap
+            and not conservative_embedding_fallbacks
+            and len(vocal_music_regions) == 1
+            and not unclassified_regions
+        ):
+            region, start, end = vocal_music_regions[0]
+            spoken = spoken_turn(
+                self,
+                region,
+                (start, end),
+                vocal_music_audio,
+                accompaniment_scaled,
+                mixture_frames,
+                candidates,
+            )
+            if spoken is not None:
+                candidates.append(spoken)
+                candidates.sort(key=lambda item: item.start)
+                speech_regions.append(
+                    (
+                        replace(region, kind="speech", confidence=spoken.confidence),
+                        start,
+                        end,
+                    )
+                )
+                speech_regions.sort(key=lambda item: item[1])
+                vocal_music_intervals = ()
+                vocal_music_confidence = 0.0
         self._progress_update("speech", 0.70, "音乐优先分轨完成")
         # 残差 = 原 mixture 减掉全部 speech candidate，再减掉 vocal_music 段喵。
         residual = mixture_scaled.copy()
         for candidate in candidates:
             residual -= candidate.audio
-        residual -= vocal_music_audio
+        if vocal_music_intervals:
+            residual -= vocal_music_audio
         residual = np.ascontiguousarray(residual, dtype=np.float32)
         # 把这一轮的结果打包成 state，留给后面的 overlap 重试和 stereo 路线用。
         self._music_first_state = _MusicFirstState(
