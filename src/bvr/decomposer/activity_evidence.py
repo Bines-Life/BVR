@@ -8,8 +8,13 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..errors import BvrError
+from ..separation.pair_activity import valid_pair_activity
 from .activity_edges import propose_edges
-from .activity_identity import holds_identity, retained_voice_with_interjection
+from .activity_identity import (
+    holds_identity,
+    retained_voice_with_interjection,
+    valid_embedding,
+)
 from .context import _DecomposerContext
 from .residual_witness import explains_mixture
 from .role_context import contextual_speech, speech_role
@@ -159,12 +164,32 @@ def checked_edges(
     return candidates
 
 
-def confirms_activity(engine, x, sources, candidates, guides=None) -> bool:
+def confirms_activity(
+    engine, x, sources, candidates, guides=None, *, strict=False
+) -> bool:
     """逐轨单独验证、再两两成对验证活度，并检查 context 偏移后的结果，返回布尔值喵。"""
     diarizer = engine._diarizer
     if diarizer is None:
         return False
     count = len(candidates)
+    if strict and (
+        count not in (2, 3)
+        or len(sources) != count
+        or any(
+            not isinstance(a, np.ndarray)
+            or np.ma.isMaskedArray(a)
+            or a.shape != x.shape
+            or a.dtype.kind != "f"
+            or not np.isfinite(a).all()
+            for a in (x, *sources)
+        )
+        or any(
+            not valid_embedding(c.embedding)
+            or c.embedding.shape != candidates[0].embedding.shape
+            for c in candidates
+        )
+    ):
+        return False
     signals = [x, *sources]
     if count > 2:
         signals.extend(a + b for a, b in combinations(sources, 2))
@@ -172,19 +197,22 @@ def confirms_activity(engine, x, sources, candidates, guides=None) -> bool:
     # 原点和偏移 0.8 秒各测一次，防止结果只在某个时间位置碰巧成立
     for offset in (0, round(0.8 * engine.sample_rate)):
         data = diarizer.local_activity(signals, offset)
-        if data is None:
+        if data is None or (
+            strict and not valid_pair_activity(data, len(signals), len(x), offset)
+        ):
             return False
         labels, centers, hop = data
         if not _supports_sources(labels, hop, count):
             return False
-        if (
-            offset == 0
-            and not holds_identity(
-                engine, candidates, labels[1 : 1 + count], centers, hop
-            )
-            and not retained_voice_with_interjection(
-                engine, x, guides, candidates, labels, centers, hop
-            )
+        if offset:
+            continue
+        # 替换完整分轨时，每位说话人都必须有独立的双向身份依据。
+        if holds_identity(
+            engine, candidates, labels[1 : 1 + count], centers, hop, strict=strict
+        ):
+            continue
+        if strict or not retained_voice_with_interjection(
+            engine, x, guides, candidates, labels, centers, hop
         ):
             return False
     return True

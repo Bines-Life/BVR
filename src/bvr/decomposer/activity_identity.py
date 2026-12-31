@@ -11,6 +11,18 @@ from .sung_evidence import correlation
 from .types import _SpeechCandidate
 
 
+def valid_embedding(vector: np.ndarray) -> bool:
+    """复核已有轨道时，只能使用完整、有限、非零的声纹。"""
+    return bool(
+        isinstance(vector, np.ndarray)
+        and not np.ma.isMaskedArray(vector)
+        and vector.ndim == 1
+        and vector.dtype.kind == "f"
+        and np.isfinite(vector).all()
+        and 0 < np.linalg.norm(vector) < np.inf
+    )
+
+
 def _positions(length: int, centers: np.ndarray, width: int) -> np.ndarray:
     """把帧中心展开成大、小为 `width` 的采样位置，并裁到 `[0, length)` 范围内喵。"""
     # 没有中心帧就返回空索引，省得后面越界
@@ -26,6 +38,8 @@ def holds_identity(
     rows: np.ndarray,
     centers: np.ndarray,
     hop: float,
+    *,
+    strict: bool = False,
 ) -> bool:
     """用两段交叉认证确认每个候选在预留语音上仍是同一把声音，返回布尔值喵。"""
     # 复用 BVR 的提取一致性测试，跑两遍：每份 enrollment 只包含独立检测器
@@ -41,19 +55,26 @@ def holds_identity(
         # 活跃片段不足 1.2 秒，样本太少没法做可靠比对
         if len(active) < 1.2 * engine.sample_rate:
             return False
-        halves.append(
-            [
-                _embed_engine_bounded(
-                    engine, normalize_level(a), engine.sample_rate
-                )
-                for a in np.array_split(active, 2)
-            ]
-        )
+        pair = [
+            _embed_engine_bounded(engine, normalize_level(a), engine.sample_rate)
+            for a in np.array_split(active, 2)
+        ]
+        if strict and any(
+            not valid_embedding(v) or v.shape != candidates[0].embedding.shape
+            for v in pair
+        ):
+            return False
+        halves.append(pair)
     for i, (early, late) in enumerate(halves):
         # 前后两半互为 enrollment/test，两个方向都要过一致性检查
         for own, other, epoch in ((early, late, 1), (late, early, 0)):
             rivals = [pair[epoch] for j, pair in enumerate(halves) if j != i]
-            score, _, margin = engine._target_match(own, other, rivals)
+            score, competitor, margin = engine._target_match(own, other, rivals)
+            if strict and not all(
+                isinstance(value, (float, np.floating)) and np.isfinite(value)
+                for value in (score, competitor, margin)
+            ):
+                return False
             if not engine._match_passes_consistency(score, margin):
                 return False
     return True
