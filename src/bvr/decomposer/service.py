@@ -39,6 +39,7 @@ from ..models import (
     ensure_models,
     speaker_model_components,
 )
+from ..models.storage import resolve_models_dir
 from ..progress import ProgressCallback, ProgressStage, ProgressTracker
 from ..semantic import SemanticAssessor
 from ..separation import (
@@ -162,6 +163,18 @@ class Decomposer(
         `config` 为空时用默认 `DecompositionConfig`；开启了声纹引导却未给 `gallery_path` 会抛 `ValueError`喵。
         """
         self.config = config or DecompositionConfig()
+        if self.config.gallery_guided and gallery_path is None:
+            raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
+        # 首次进度回调也可能切换工作目录。先绑定所有会在后续使用的路径。
+        self._models_dir = resolve_models_dir(models_dir or None)
+        gallery = None
+        if gallery_path is not None:
+            try:
+                requested = Path(gallery_path).expanduser()
+                if requested.is_file():
+                    gallery = requested.resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                pass  # 可选声纹库不可用时，在初始化结束前记录告警。
         self._progress_callback = progress
         self._progress_tracker = (
             ProgressTracker(progress, DECOMPOSE_STAGES)
@@ -171,10 +184,7 @@ class Decomposer(
         self._speech_progress_span = (0.08, 0.68)
         self._progress_start("prepare", "正在检查模型")
         self._progress_update("prepare", None, "正在检查或下载模型")
-        if self.config.gallery_guided and gallery_path is None:
-            raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         cfg = self.config
-        self._models_dir = Path(models_dir).expanduser() if models_dir else None
         # 只有装了 torch 和 speechbrain 才真正启用盲分离，否则悄悄降级喵。
         use_blind_separation = (
             cfg.enable_blind_speaker_separation
@@ -335,10 +345,9 @@ class Decomposer(
         self._gallery_warning = ""
         # 声纹库缺失或损坏时也只是记录告警，分轨照常跑，只是不映射姓名喵。
         if gallery_path is not None:
-            path = Path(gallery_path).expanduser()
-            if path.is_file():
+            if gallery is not None and gallery.is_file():
                 try:
-                    self._open_identity_gallery(path)
+                    self._open_identity_gallery(gallery)
                 except (
                     GalleryError,
                     ModelError,
@@ -348,7 +357,9 @@ class Decomposer(
                 ) as exc:
                     self._gallery_warning = f"声纹库不可用：{exc}"
             else:
-                self._gallery_warning = f"声纹库不存在，未给轨道映射姓名：{path}"
+                self._gallery_warning = (
+                    f"声纹库不可用，未给轨道映射姓名：{gallery_path}"
+                )
         self._progress_update("prepare", 0.9, "模型已就绪")
 
     def _review_speaker_tracks(

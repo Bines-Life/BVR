@@ -44,6 +44,25 @@ def pinned_asr(tmp_path_factory):
 
 
 @pytest.mark.integration
+def test_relative_models_survive_working_directory_change(
+    pinned_asr, tmp_path, monkeypatch
+):
+    root, wav = (path.resolve() for path in pinned_asr)
+    monkeypatch.chdir(root.parent)
+    engine = Transcriber(
+        models_dir=root.name,
+        auto_download=False,
+        progress=lambda _: monkeypatch.chdir(tmp_path),
+    )
+    stream = engine.open_stream()
+    assert stream._semantic_gate is not None
+    x, rate = sf.read(wav, dtype="int16")
+    assert rate == 16000
+    rows = stream.accept(x) + stream.flush()
+    assert "早上9点至下午5点" in "".join(r.text for r in rows)
+
+
+@pytest.mark.integration
 def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
     """验证真实 SenseVoice 模型的文件转写、流式分片输入和时间戳区间都正确。"""
     root, wav = pinned_asr

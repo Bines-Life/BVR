@@ -14,7 +14,7 @@ from .audio import AudioInput
 from .decomposer import Decomposer, DecompositionConfig
 from .decomposer.publication import _publish_new
 from .errors import BvrError
-from .models import default_models_dir
+from .models.storage import resolve_models_dir
 
 
 def _require_new_output(output: Path) -> None:
@@ -93,11 +93,7 @@ class BVRPipeline:
         if not isinstance(use_itn, bool):
             raise TypeError("use_itn 必须是布尔值")
 
-        root = (
-            default_models_dir()
-            if models_dir is None
-            else Path(models_dir).expanduser()
-        )
+        root = resolve_models_dir(models_dir)
         self._lock = Lock()
         self._decomposer = Decomposer(
             config, models_dir=root, gallery_path=gallery_path

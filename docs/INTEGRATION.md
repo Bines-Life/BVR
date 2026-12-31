@@ -85,6 +85,7 @@ bvr transcribe /data/project --models-dir /opt/bvr/models --offline
 ```
 
 - 模型目录保持相对结构整体复制，运行时用 `--models-dir` 或环境变量 `BVR_MODELS_DIR` 指向它。
+- `BVRPipeline`、`Decomposer` 和 `Transcriber` 在构造时绑定模型目录，分轨器同时绑定声纹库路径。宿主之后切换工作目录或修改环境变量不会改变这些路径。请保持实际目录及其文件可用，部分模型会在首次使用时加载。
 - `--offline`（CLI）或 `auto_download=False`（Python）禁止联网补下载。
 - 启动自检：`bvr models status --models-dir /opt/bvr/models --json`。每项含 `key`、`path`、`present`、`valid`、`size`、`sha256`，`valid=true` 表示大小和 SHA-256 均匹配。
 - 声纹库用 `--gallery /data/bvr/voices.sqlite3` 或 `BVR_DATA_DIR` 指定，只保存聚合向量、模型指纹和质量元数据。

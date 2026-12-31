@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
 
-from bvr.errors import ModelChecksumError, ModelUnavailableError
+from bvr import Decomposer, DecompositionConfig
+from bvr.asr import Transcriber
+from bvr.asr import service as asr
+from bvr.decomposer import service as decomposition
+from bvr.errors import ModelChecksumError, ModelError, ModelUnavailableError
 from bvr.models import (
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
@@ -83,10 +90,170 @@ def installed_models(tmp_path, monkeypatch):
 
     for name in ("CAMPPUS_MODEL", "SILERO_VAD_MODEL", "GTCRN_MODEL"):
         monkeypatch.setattr(sync, name, install(getattr(sync, name)))
+    monkeypatch.setattr(
+        sync, "ASR_CORE_ASSETS", tuple(map(install, sync.ASR_CORE_ASSETS))
+    )
     archive = sync.AUDIO_TAGGER_ARCHIVE
     members = tuple((name, install(asset)) for name, asset in archive.members)
     monkeypatch.setattr(sync, "AUDIO_TAGGER_ARCHIVE", replace(archive, members=members))
     return tmp_path
+
+
+@pytest.fixture
+def stream_cache(installed_models, monkeypatch):
+    """只替换原生推理，保留核心和可选文件的真实校验。"""
+    monkeypatch.setattr(asr, "SileroSegmenter", Mock())
+    monkeypatch.setattr(asr, "SemanticAssessor", Mock())
+    monkeypatch.setattr(asr.sherpa_onnx.OfflineRecognizer, "from_sense_voice", Mock())
+    monkeypatch.setattr(sync, "_DownloadLock", Mock(side_effect=AssertionError))
+    return installed_models
+
+
+@pytest.mark.parametrize("use_env", [False, True])
+def test_model_root_bound_before_asr_callbacks(stream_cache, monkeypatch, use_env):
+    nested = stream_cache / "host" / "job"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested.parent)
+    monkeypatch.setenv("BVR_MODELS_DIR", "..")
+
+    def move(_):
+        monkeypatch.chdir(nested)
+        monkeypatch.setenv("BVR_MODELS_DIR", "empty")
+
+    engine = Transcriber(
+        models_dir=None if use_env else "..", auto_download=False, progress=move
+    )
+    assert engine.open_stream()._semantic_gate is not None
+    assert engine._models_root == stream_cache.resolve()
+    assert (
+        asr.SemanticAssessor.call_args.args[0]
+        == engine._models_root / AUDIO_TAGGER_MODEL.filename
+    )
+
+
+def test_only_valid_model_paths_may_traverse_dotdot(stream_cache):
+    tmp_path = stream_cache
+    valid = tmp_path / "mounted"
+    valid.mkdir()
+    target = tmp_path / "new" / "cache"
+    assert (
+        storage.resolve_models_dir(valid / ".." / "new" / "cache") == target.resolve()
+    )
+    assert not target.parent.exists()
+    file = tmp_path / "file"
+    file.touch()
+    callback = Mock()
+    for path in (file, file / "..", tmp_path / "missing" / "..", "bad\0"):
+        with pytest.raises(ModelError):
+            Transcriber(models_dir=path, auto_download=False, progress=callback)
+    callback.assert_not_called()
+    asr.SileroSegmenter.assert_not_called()
+
+
+def test_decomposer_binds_gallery_and_model_alias_before_progress(
+    stream_cache, monkeypatch
+):
+    host = stream_cache / "host"
+    host.mkdir()
+    real = stream_cache / "real"
+    real.mkdir()
+    gallery = stream_cache / "gallery.db"
+    gallery.touch()
+    alias = host / "link"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory links unavailable")
+    monkeypatch.chdir(host)
+    open_gallery = Mock()
+    monkeypatch.setattr(Decomposer, "_open_identity_gallery", open_gallery)
+    monkeypatch.setattr(decomposition, "SileroSegmenter", Mock())
+    monkeypatch.setattr(
+        decomposition, "load_speaker_embedder", lambda *_: (Mock(), "id")
+    )
+
+    def move(_):
+        alias.unlink(missing_ok=True)
+        monkeypatch.chdir(real)
+
+    cfg = DecompositionConfig(
+        auto_download=False,
+        single="speech",
+        voiceprint_model="campplus",
+        enable_diarization=False,
+        enable_target_extraction=False,
+        enable_blind_speaker_separation=False,
+    )
+    split = Decomposer(
+        cfg, models_dir="link/..", gallery_path="link/../gallery.db", progress=move
+    )
+    open_gallery.assert_called_once_with(gallery.resolve())
+    assert split.models.campplus.parent == split._models_dir == stream_cache.resolve()
+    unavailable = Decomposer(cfg, models_dir=stream_cache, gallery_path="bad\0")
+    assert unavailable._gallery_warning and unavailable._gallery is None
+    open_gallery.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "problem", ["none", "absent", "partial", "labels", "weights", "runtime"]
+)
+def test_optional_semantic_checked_once_across_streams(
+    stream_cache, monkeypatch, caplog, problem
+):
+    engine = Transcriber(models_dir=stream_cache, auto_download=False)
+    model = stream_cache / AUDIO_TAGGER_MODEL.filename
+    labels = stream_cache / AUDIO_TAGGER_LABELS.filename
+    if problem in ("partial", "absent"):
+        labels.unlink()
+    if problem == "absent":
+        model.unlink()
+    if problem in ("labels", "weights"):
+        path = model if problem == "weights" else labels
+        path.write_bytes(b"x" * path.stat().st_size)
+    if problem == "runtime":
+        asr.SemanticAssessor.side_effect = RuntimeError("unavailable")
+    verify = Mock(wraps=asr.stream_semantic_files)
+    monkeypatch.setattr(asr, "stream_semantic_files", verify)
+    barrier = Barrier(4, timeout=10)
+
+    def start(_):
+        barrier.wait()
+        return engine.open_stream()._semantic_gate is not None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(start, range(4))) == [problem == "none"] * 4
+    verify.assert_called_once()
+    assert asr.SemanticAssessor.call_count == int(problem in ("none", "runtime"))
+    assert caplog.text.count("已退回 VAD") == int(problem not in ("none", "absent"))
+    assert not (stream_cache / ".models.lock").exists()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_stream_requires_valid_vad_even_when_semantic_disabled(
+    stream_cache, monkeypatch, missing
+):
+    monkeypatch.setattr(asr, "stream_semantic_files", Mock(side_effect=AssertionError))
+    engine = Transcriber(
+        models_dir=stream_cache, auto_download=False, stream_semantic=False
+    )
+    assert engine.open_stream()._semantic_gate is None
+    path = stream_cache / SILERO_VAD_MODEL.filename
+    if missing:
+        path.unlink()
+    else:
+        path.write_bytes(b"x" * path.stat().st_size)
+    with pytest.raises(ModelUnavailableError if missing else ModelChecksumError):
+        engine.open_stream()
+    engine._vad.new_detector.assert_called_once()
+
+
+def test_unreadable_required_vad_stops_before_native_load(stream_cache, monkeypatch):
+    engine = Transcriber(models_dir=stream_cache, auto_download=False)
+    monkeypatch.setattr(storage, "file_sha256", Mock(side_effect=PermissionError))
+    with pytest.raises(ModelError, match="Silero VAD"):
+        engine.open_stream()
+    engine._vad.new_detector.assert_not_called()
+    asr.SemanticAssessor.assert_not_called()
 
 
 def test_offline_missing_cache_is_not_created(tmp_path):
