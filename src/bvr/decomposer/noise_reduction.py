@@ -9,7 +9,10 @@ from scipy.signal import istft, stft
 from ..enhance import GtcrnDenoiser
 from ..errors import BvrError
 from ..models import ensure_models
+from .audio_ops import _fade_regions
 from .context import _DecomposerContext
+from .speech_projection import project_speech
+from .types import _SpeechCandidate
 
 ORIGIN = "gtcrn:background_reduction"
 _RATE = 16000
@@ -130,3 +133,36 @@ def reduce_background(
             output = mixture_scaled.copy()
         output[start:stop] += delta
     return output
+
+
+def refine_noisy_stems(
+    engine: _DecomposerContext, cleaned: np.ndarray, tracks: list[_SpeechCandidate]
+) -> bool:
+    """把降噪结果投影到已分开的短对白，只在有轨道支持的区域补偿频谱。"""
+    if (
+        not 2 <= len(tracks) <= 3
+        or len(cleaned) > _BLOCK
+        or any(c.speaker_id or c.identity_ambiguous for c in tracks)
+    ):
+        return False
+    guides = [c.audio for c in tracks]
+    total = np.linalg.norm(cleaned)
+    # 对不完整的分离不能强制回混，否则会把漏掉的人分摊给其他人。
+    if total < 1e-7 or np.linalg.norm(cleaned - sum(guides)) > 0.50 * total:
+        return False
+    images = project_speech(cleaned, guides, engine.sample_rate)
+    changes = []
+    for track, image in zip(tracks, images, strict=True):
+        delta = _fade_regions(
+            image - track.audio,
+            engine.sample_rate,
+            [(a, b) for a, b, _ in track.clips],
+            fade_ms=engine.config.fade_ms,
+        )
+        if np.linalg.norm(delta) > 0.5 * np.linalg.norm(track.audio):
+            return False
+        changes.append(delta)
+    # 留下部分独立分离估计，降低投影分摊串音的风险。所有轨通过才一起更新。
+    for track, delta in zip(tracks, changes, strict=True):
+        track.audio = track.audio + (2 / 3) * delta
+    return True

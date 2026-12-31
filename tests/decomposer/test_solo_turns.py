@@ -114,3 +114,30 @@ def test_second_offset_overlap_or_missing_evidence_vetoes_turn_slicing():
     assert separate_solo_turns(engine, _dialogue()) is None
     engine._diarizer.local_activity = lambda *_: None
     assert separate_solo_turns(engine, _dialogue()) is None
+
+
+def test_single_utterance_needs_positive_activity_and_agreement_across_halves():
+    engine, x = _engine(), _dialogue()
+    a, b = x[: 2 * RATE], x[2 * RATE + 2000 : 4 * RATE + 2000]
+    assert separate_solo_turns(engine, np.concatenate((a, b))) is None
+    a = np.pad(a, 2000)
+    result = separate_solo_turns(engine, a)
+    assert result is not None and len(result[0]) == 1
+    engine._diarizer.local_activity = lambda *_: (
+        np.zeros((1, 10, 1)),
+        np.arange(10),
+        0.02,
+    )
+    assert separate_solo_turns(engine, a) is None
+    assert separate_solo_turns(engine, x) is None
+
+
+def test_denoising_does_not_erase_identity_evidence_from_the_input():
+    engine, x = _engine(), _dialogue()
+    # 增强器将两人的音色拉得完全一致。相同边界的原音仍然可区分两人。
+    cleaned = np.tile(x[: 2 * RATE + 2000], 4)
+    result = separate_solo_turns(engine, cleaned, original=x)
+    assert result is not None
+    (a, b), bg = result
+    assert len(a.clips) == len(b.clips) == 2
+    np.testing.assert_allclose(a.audio + b.audio + bg, cleaned, atol=2e-7)

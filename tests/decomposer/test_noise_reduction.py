@@ -118,3 +118,29 @@ def test_block_edits_crossfade_and_fail_atomically(monkeypatch):
     before = samples.copy()
     assert noise.reduce_background(ctx, samples) is None
     np.testing.assert_array_equal(samples, before)
+
+
+def test_refinement_never_fills_silent_intervals_or_assigns_a_missing_voice():
+    ctx = engine()
+    t = np.arange(48000) / 16000
+    a = (0.10 * np.sin(2 * np.pi * 420 * t) * (t < 1)).astype("float32")
+    b = (0.12 * np.sin(2 * np.pi * 970 * t) * (t > 2)).astype("float32")
+    tracks = [
+        SimpleNamespace(
+            audio=z,
+            clips=((i, i + 1, 0.99),),
+            speaker_id=None,
+            identity_ambiguous=False,
+        )
+        for z, i in [(a, 0), (b, 2)]
+    ]
+    extra = ((t > 1) & (t < 2)) * np.sin(2 * np.pi * 280 * t)
+    assert not noise.refine_noisy_stems(ctx, a + b + extra, tracks)
+    assert tracks[0].audio is a and tracks[1].audio is b
+    cleaned = (1.15 * (a + b) + 0.01 * extra).astype("float32")
+    assert noise.refine_noisy_stems(ctx, cleaned, tracks)
+    assert not np.any(tracks[0].audio[16000:])
+    assert not np.any(tracks[1].audio[:32000])
+    assert np.linalg.norm(cleaned - tracks[0].audio - tracks[1].audio) < np.linalg.norm(
+        cleaned - a - b
+    )

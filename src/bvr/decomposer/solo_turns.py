@@ -83,6 +83,8 @@ def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
             lead = score - np.delete(strength[i], j).max()
             if lead < (0.04 if short else 0.07):
                 continue
+            if short and np.any(cosines[i, j] < (0.22, 0.10)):
+                continue
             if not short:
                 if np.any(cosines[i, j] < (0.37, 0.22)):
                     continue
@@ -102,24 +104,32 @@ def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
     return np.asarray([order[k] for k in labels])
 
 
-def _isolated(engine: _DecomposerContext, x: np.ndarray) -> bool:
+def _isolated(engine: _DecomposerContext, x: np.ndarray, *, single: bool) -> bool:
     """在聚类前检查原始多人活动，避免相似人的重叠在合并后消失。"""
     diarizer = engine._diarizer
     if diarizer is None:
         return False
     rate = engine.sample_rate
+    supported = False
     for start in range(0, len(x), 6 * rate):
         block = x[start : start + 8 * rate]
+        seen = True
         for offset in (0, rate):
             reading = diarizer.local_activity([block], offset)
             if reading is None:
                 return False
             labels, _, hop = reading
+            if not labels.size or not np.isfinite(labels).all():
+                return False
+            seen &= bool(labels.any())
             if (labels[0].sum(1) >= 2).sum() * hop >= 0.10:
                 return False
+            if single and np.count_nonzero(labels[0].sum(0) * hop >= 0.10) != 1:
+                return False
+        supported |= seen
         if start + len(block) == len(x):
             break
-    return True
+    return supported
 
 
 def _padded(
@@ -158,7 +168,10 @@ def _padded(
 
 
 def separate_solo_turns(
-    engine: _DecomposerContext, x: np.ndarray
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    *,
+    original: np.ndarray | None = None,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """证据不全、存在重叠、已指定身份或人数时，沿用常规分离。"""
     cfg, rate = engine.config, engine.sample_rate
@@ -178,11 +191,14 @@ def separate_solo_turns(
     ):
         return None
     turns = speech_turns(x, engine._segmenter.segments(x, rate), rate)
-    if not 2 <= len(turns) <= _MAX_TURNS or any(
+    if not 1 <= len(turns) <= _MAX_TURNS or any(
         not 0.30 * rate <= b - a <= 8 * rate for a, b in turns
     ):
         return None
-    if not _isolated(engine, x):
+    single = len(turns) == 1
+    if single and (len(x) > 8 * rate or turns[0][1] - turns[0][0] < 1.8 * rate):
+        return None
+    if not _isolated(engine, x, single=single):
         return None
     models, _ = engine._identity_models()
     if models is None:
@@ -190,10 +206,31 @@ def separate_solo_turns(
     nets = [m.embed for m in models]
     durations = np.asarray([(b - a) / rate for a, b in turns])
     try:
-        rows = np.stack(
-            [model_vectors(nets, normalize_level(x[a:b]), rate) for a, b in turns]
-        )
-        labels = group_turns(rows, durations)
+        labels: np.ndarray | None
+        if single:
+            # 连续发言缺少跨轮证据。只有前后半段都指向同一声纹，才保留原声。
+            a, b = turns[0]
+            mid = (a + b) // 2
+            front = model_vectors(nets, normalize_level(x[a:mid]), rate)
+            back = model_vectors(nets, normalize_level(x[mid:b]), rate)
+            if not np.all((front * back).sum(1) >= (0.50, 0.40)):
+                return None
+            labels = np.zeros(1, dtype=int)
+        else:
+            rows = np.stack(
+                [model_vectors(nets, normalize_level(x[a:b]), rate) for a, b in turns]
+            )
+            if original is not None:
+                # 降噪会把不同人的弱辅音一起抹去。按相同时间边界从原声提取
+                # 主声纹，增强声纹只用于减弱共同底噪的影响。
+                raw = np.stack(
+                    [
+                        model_vectors(nets, normalize_level(original[a:b]), rate)
+                        for a, b in turns
+                    ]
+                )
+                rows = 0.75 * raw + 0.25 * rows
+            labels = group_turns(rows, durations)
         if labels is None or labels.max() >= cfg.max_speakers:
             return None
         spans = _padded(turns, x, rate, cfg.diarization_boundary_padding_seconds)
@@ -226,7 +263,8 @@ def separate_solo_turns(
             )
             residual -= signal
         # 防止在漏掉轻声、持续配乐或噪声时把整段混音裁到人声轨。
-        if np.linalg.norm(residual) > 0.12 * np.linalg.norm(x):
+        limit = 0.04 if single and original is None else 0.12
+        if np.linalg.norm(residual) > limit * np.linalg.norm(x):
             return None
         return candidates, residual
     except (BvrError, ValueError, RuntimeError, OSError):

@@ -27,7 +27,7 @@ from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
 from .gallery_peers import confirm_remaining_identity
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
-from .noise_reduction import reduce_background
+from .noise_reduction import reduce_background, refine_noisy_stems
 from .solo_turns import separate_solo_turns
 from .types import _ConventionalState, _SpeechCandidate
 
@@ -59,20 +59,23 @@ class SpeechRoutingMixin(_DecomposerContext):
             and not cfg.gallery_guided
             else None
         )
-        speech = mixture_scaled if cleaned is None else cleaned
-        turns = separate_solo_turns(self, speech)
+        turns = (
+            separate_solo_turns(self, mixture_scaled)
+            if cleaned is None
+            else separate_solo_turns(self, cleaned, original=mixture_scaled)
+        )
         if turns is not None:
             previous, residual = turns
             warnings: list[str] = []
         else:
             self._progress_update("speech", 0.08, "正在执行常规语音分轨")
+            # 重叠语音的弱声与空间信息可能被增强模型破坏，先分离原始信号。
             previous, residual, warnings = self._extract_conventional_speech_tracks(
-                speech
+                mixture_scaled
             )
-        if cleaned is not None:
-            if not previous:
-                # 模型增强若导致全部候选丢失，仍给原声一次完整分离的机会。
-                return self._extract_conventional_speech_tracks(mixture_scaled)
+        if cleaned is not None and (
+            turns is not None or refine_noisy_stems(self, cleaned, previous)
+        ):
             residual = mixture_scaled.copy()
             for candidate in previous:
                 candidate.origins = (*candidate.origins, DENOISE_ORIGIN)
