@@ -477,6 +477,23 @@ class Decomposer(
 
         `overwrite` 关闭时非空输出目录会抛 `BvrError`；开启时只清理本工具生成的 tracks 目录和结果文件喵。
         """
+        try:
+            return self._decompose(
+                source, output_dir, source_name=source_name, progress=progress
+            )
+        finally:
+            # 常驻实例只复用模型。分轨结束或中途失败后，不再持有本次录音的整轨波形。
+            self._music_first_state = None
+            self._pending_speech_bus = None
+
+    def _decompose(
+        self,
+        source: AudioInput,
+        output_dir: Path | str,
+        *,
+        source_name: str | None,
+        progress: ProgressCallback | None,
+    ) -> TimelineProject:
         started = time.monotonic()
         if progress is not None and progress is not self._progress_callback:
             self._progress_callback = progress

@@ -17,12 +17,33 @@ from bvr import (
     AudioLoadError,
     BvrError,
     BVRPipeline,
+    Decomposer,
     DecompositionConfig,
     ModelError,
     TimelineProject,
 )
 from bvr.asr.project import write_project_transcript
 from bvr.models import file_sha256
+
+
+def test_decomposer_releases_recording_buffers_after_error_and_success(tmp_path):
+    engine = object.__new__(Decomposer)
+    engine._music = model = object()
+
+    def render(source, output_dir, *, source_name, progress):
+        engine._music_first_state = object()
+        engine._pending_speech_bus = np.ones(32000, np.float32)
+        if source == "bad.wav":
+            raise ModelError("failed during separation")
+        return TimelineProject()
+
+    engine._decompose = render
+    with pytest.raises(ModelError):
+        engine.decompose("bad.wav", tmp_path)
+    assert engine._music_first_state is engine._pending_speech_bus is None
+    assert engine.decompose("valid.wav", tmp_path) == TimelineProject()
+    assert engine._music_first_state is engine._pending_speech_bus is None
+    assert engine._music is model
 
 
 @pytest.fixture
