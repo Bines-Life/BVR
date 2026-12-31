@@ -150,13 +150,21 @@ asr = Transcriber(
 | --- | --- | --- |
 | `decomposer.decompose(audio, out)` | `TimelineProject` | 同时写出 `master.wav`、`tracks/`、`timeline.json`；`.to_dict()` 得到与 `timeline.json` 相同的结构 |
 | `asr.transcribe(source, ...)` | `tuple[Utterance, ...]` | `source` 可为路径、编码后的 `bytes`、`(PCM, sample_rate)` 或 `AudioData`；每项 `.to_dict()` |
-| `asr.transcribe_project(project)` | `dict` | 读取 `timeline.json`，写出 `timeline.asr.json` 并返回补全后的时间线 |
+| `asr.transcribe_project(project, write=True)` | `dict` | 读取 `timeline.json`，返回补全后的时间线。默认写出 `timeline.asr.json`，只读时传 `write=False` |
 | `asr.open_stream(...)` | `TranscriptionStream` | 每条录音一条流，`accept(chunk)` 返回定稿字幕，`stream.activity` 给出逐帧语音活动快照，可用纯背景/纯音乐安全窗提前收口，结束时 `flush()` |
 | `engine.identify(audio)` | `IdentificationResult` | `status`、`speaker_id`、`score`、`threshold`、`candidates`、`region_matches`、`analysis` |
 | `engine.verify(speaker, audio)` | `VerificationResult` | `status`、`verified`、`score`、`threshold`、`analysis` |
 | `engine.enroll(speaker, sources)` | `EnrollmentResult` | 注册或替换声纹，`replace=True` 替换已有档案 |
 
 Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict` 并把 `Enum` 字段转成 `.value`，CLI 的 `--json` 已做同样转换。
+
+#### 只读转写与字幕更新
+
+评测已有分轨或使用只读挂载时，可调用 `timeline = asr.transcribe_project("jobs/call-001.bvr", write=False)`。传入工程目录时只读 `timeline.json` 和对白音频，不会读取或写入同目录的旧字幕，也无需创建临时文件。返回值同样包含 `tracks[].utterances` 和 `metadata.asr`。若显式传入字幕文件作为输入，则会读取该文件。
+
+默认的 `write=True` 和 `bvr transcribe PROJECT` 会创建或刷新 `timeline.asr.json`。允许替换带有 BVR 识别模型信息的 v1 转写结果和历史空对象 `{}` 占位文件。**明确指定合法的 `timeline.asr.json` 作输入时，会原位更新该字幕。** 手工编辑过的 BVR 字幕若保留了这些字段，也会被更新。需要保留时请先另存或用 `write=False`。目标是链接、工程音频、未知文件或在处理期间发生变化时，写入会失败。一个工程只应有一个写者。
+
+两种模式都会在解码前检查语音轨路径、轨道标识和时间范围。不同轨道可以使用同一 WAV，允许重叠区间。缺少 `clips` 时会运行 VAD，`clips=[]` 表示此轨没有待转写片段。区间应为非负整数毫秒，结束时间大于开始时间，且不超出工程或语音轨时长。手写清单可省略 `duration_ms`，WAV 还会按原始采样率及帧数检查边界。
 
 并发说明：
 

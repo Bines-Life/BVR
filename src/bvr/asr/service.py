@@ -343,6 +343,8 @@ class Transcriber:
                 self._stream_semantic_loaded = True
         return self._stream_semantic
 
-    def transcribe_project(self, project: Path | str) -> dict[str, Any]:
-        """返回补全转写后的时间轴，并在工程源文件旁写出 `timeline.asr.json`。"""
-        return write_project_transcript(self, Path(project).expanduser())
+    def transcribe_project(
+        self, project: Path | str, *, write: bool = True
+    ) -> dict[str, Any]:
+        """返回带逐轨字幕的工程。默认写出 timeline.asr.json，write=False 时只读。"""
+        return write_project_transcript(self, Path(project).expanduser(), write=write)

@@ -1,23 +1,32 @@
-"""给 v1 工程补上转写结果，同时保留原有时间轴的全部字段喵。"""
+"""给 v1 工程补上转写结果，同时保留原有时间轴的其他字段。"""
 
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
-from ..errors import BvrError
+import soundfile as sf
+
+from ..errors import AudioLoadError, BvrError
 from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_REVISION
 from ..timeline import TimelineClip
+from .project_io import SIDECAR, check_output, publish, read_json, version
 
 if TYPE_CHECKING:
     from .service import Transcriber
 
 
-def _read_clips(track: dict) -> list[TimelineClip] | None:
-    """读取语音轨里的 clips 区间列表；没有该字段返回 `None`，结构非法时抛 `BvrError`。"""
+def _duration(data: dict) -> int | None:
+    if "duration_ms" not in data:
+        return None
+    duration = data["duration_ms"]
+    if type(duration) is not int or duration < 0:
+        raise BvrError("工程和轨道 duration_ms 必须是非负整数")
+    return duration
+
+
+def _read_clips(track: dict, limit: int | None = None) -> list[TimelineClip] | None:
+    """缺少 clips 时走 VAD；空列表表示此轨没有要转写的片段。"""
     if "clips" not in track:
         return None
     if not isinstance(track["clips"], list):
@@ -27,116 +36,145 @@ def _read_clips(track: dict) -> list[TimelineClip] | None:
         if not isinstance(clip, dict):
             raise BvrError("无效的语音片段")
         start, end = clip.get("start_ms"), clip.get("end_ms")
-        # 用 type 而不是 isinstance，bool 混进来当整数可不行喵。
-        if type(start) is not int or type(end) is not int or not 0 <= start <= end:
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not 0 <= start < end
+            or (limit is not None and end > limit)
+        ):
             raise BvrError(f"无效的语音片段区间：{start}, {end}")
         result.append(TimelineClip(start, end))
     return result
 
 
-def write_project_transcript(transcriber: Transcriber, path: Path) -> dict[str, Any]:
-    """对工程里所有语音轨跑转写，返回补全后的时间轴字典并原子写出 `timeline.asr.json`。"""
-    manifest = path / "timeline.json" if path.is_dir() else path
-    root = manifest.parent.resolve()
-    timeline = json.loads(manifest.read_text(encoding="utf-8"))
-    # 只认 bvr.timeline.v1，版本不对就别硬写坏文件。
-    if (
-        not isinstance(timeline, dict)
-        or timeline.get("schema_version") != "bvr.timeline.v1"
-    ):
+def _audio_path(root: Path, file: str) -> Path:
+    try:
+        audio = (root / file).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BvrError(f"无效的语音轨路径：{file}") from exc
+    if not audio.is_relative_to(root):
+        raise BvrError(f"语音轨文件位于工程目录之外：{file}")
+    if audio == root / SIDECAR:
+        raise BvrError("语音轨文件与字幕路径冲突")
+    if not audio.is_file():
+        raise AudioLoadError(f"找不到语音轨文件：{file}")
+    return audio
+
+
+def _prepare(
+    timeline: dict[str, Any], root: Path
+) -> list[tuple[dict, Path, list[TimelineClip] | None, int | None]]:
+    """先校验所有轨道，再开始推理；允许不同轨道引用同一份录音的不同区间。"""
+    if timeline.get("schema_version") != "bvr.timeline.v1":
         raise BvrError("请选择 bvr.timeline.v1 工程")
     if not isinstance(timeline.get("tracks"), list):
         raise BvrError("工程缺少 tracks 列表")
-    speech_tracks = sum(
-        1
-        for track in timeline["tracks"]
-        if isinstance(track, dict) and track.get("kind") == "speech"
-    )
-    tracker = getattr(transcriber, "progress_tracker", None)
-    if tracker is not None:
-        tracker.start("decode", detail=f"共 {speech_tracks} 条语音轨")
-    speech_index = 0
+    if not isinstance(timeline.setdefault("metadata", {}), dict):
+        raise BvrError("工程的 metadata 必须是对象")
+    duration = _duration(timeline)
+    seen: set[str] = set()
+    prepared = []
     for track in timeline["tracks"]:
-        if not isinstance(track, dict) or "kind" not in track:
+        if not isinstance(track, dict) or not isinstance(track.get("kind"), str):
             raise BvrError("工程轨道信息无效")
-        # 非语音轨（音乐、伴奏之类）原样保留，不碰。
+        key = track.get("track_id")
+        if "track_id" in track or track["kind"] == "speech":
+            if not isinstance(key, str) or not key.strip() or key in seen:
+                raise BvrError(f"无效或重复的 track_id：{key}")
+            seen.add(key)
         if track["kind"] != "speech":
             continue
-        speech_index += 1
-        track_id, file = track.get("track_id"), track.get("file")
-        if (
-            not isinstance(track_id, str)
-            or not track_id
-            or not isinstance(file, str)
-            or not file
+        file, speaker = track.get("file"), track.get("speaker_id")
+        if not isinstance(file, str) or not file.strip():
+            raise BvrError("语音轨缺少 file")
+        if speaker is not None and (
+            not isinstance(speaker, str) or not speaker.strip()
         ):
-            raise BvrError("语音轨缺少 track_id 或 file")
-        audio = (root / file).resolve()
-        # 防止 track 的 file 写成 ../ 之类的路径把工程外的文件读进来。
-        if not audio.is_relative_to(root):
-            raise BvrError(f"语音轨文件位于工程目录之外：{file}")
+            raise BvrError(f"无效的 speaker_id：{key}")
+        audio = _audio_path(root, file)
+        track_ms = _duration(track)
+        if duration is not None and track_ms is not None and track_ms > duration:
+            raise BvrError(f"语音轨时长超过工程：{key}")
+        limit = track_ms if track_ms is not None else duration
+        # BVR 导出的 WAV 按原始帧数核对。其他容器仍交给音频解码器处理。
+        if audio.suffix.lower() == ".wav":
+            try:
+                info = sf.info(audio)
+            except (sf.LibsndfileError, OSError, ValueError) as exc:
+                raise AudioLoadError(f"无法读取语音轨：{file}") from exc
+            measured = round(info.frames / info.samplerate * 1000)
+            if (limit is not None and measured > limit + 1) or (
+                track_ms is not None and abs(measured - track_ms) > 1
+            ):
+                raise BvrError(f"语音文件时长与声明值不符：{key}")
+            limit = measured if limit is None else min(limit, measured)
+        prepared.append((track, audio, _read_clips(track, limit), limit))
+    return prepared
 
-        def report(
-            local: float | None,
-            detail: str,
-            index: int = speech_index,
-            total: int = max(1, speech_tracks),
-        ) -> None:
-            """把单条语音轨的局部进度合并进整份工程进度喵。"""
+
+def write_project_transcript(
+    transcriber: Transcriber, path: Path, *, write: bool = True
+) -> dict[str, Any]:
+    """转写工程对白轨；纯读模式只返回时间线，不访问既有字幕输出。"""
+    if not isinstance(write, bool):
+        raise TypeError("write 必须是布尔值")
+    manifest = path / "timeline.json" if path.is_dir() else path
+    root = manifest.parent.resolve()
+    manifest = root / manifest.name
+    original = version(manifest)
+    if original is None:
+        raise BvrError(f"找不到工程清单：{manifest}")
+    timeline = read_json(manifest)
+    tracks = _prepare(timeline, root)
+    output = root / SIDECAR
+    previous = check_output(manifest, output, timeline) if write else None
+    audio_versions = {audio: version(audio) for _, audio, _, _ in tracks}
+    tracker = getattr(transcriber, "progress_tracker", None)
+    if tracker is not None:
+        tracker.start("decode", detail=f"共 {len(tracks)} 条语音轨")
+    for index, (track, audio, clips, limit) in enumerate(tracks, 1):
+
+        def report(local: float | None, detail: str, index: int = index) -> None:
             if tracker is None:
                 return
-            prefix = f"第 {index}/{total} 条语音轨"
-            if local is None:
-                tracker.update("decode", None, detail=f"{prefix} · {detail}")
-            else:
-                bounded = min(1.0, max(0.0, float(local)))
-                tracker.update(
-                    "decode",
-                    (index - 1 + bounded) / total,
-                    detail=f"{prefix} · {detail}",
-                )
+            prefix = f"第 {index}/{len(tracks)} 条语音轨"
+            value = (
+                None
+                if local is None
+                else (index - 1 + min(1.0, max(0.0, float(local)))) / len(tracks)
+            )
+            tracker.update("decode", value, detail=f"{prefix} · {detail}")
 
-        if tracker is not None:
-            utterances = transcriber.transcribe(
-                audio,
-                track_id=track_id,
-                speaker_id=track.get("speaker_id"),
-                clips=_read_clips(track),
-                progress=report,
-            )
-        else:
-            utterances = transcriber.transcribe(
-                audio,
-                track_id=track_id,
-                speaker_id=track.get("speaker_id"),
-                clips=_read_clips(track),
-            )
-        track["utterances"] = [u.to_dict() for u in utterances]
-    metadata = timeline.setdefault("metadata", {})
-    if not isinstance(metadata, dict):
-        raise BvrError("工程的 metadata 必须是对象")
-    metadata["asr"] = {
+        if version(audio) != audio_versions[audio]:
+            raise BvrError(f"转写期间语音文件已更改：{audio}")
+        utterances = transcriber.transcribe(
+            audio,
+            track_id=track["track_id"],
+            speaker_id=track.get("speaker_id"),
+            clips=clips,
+            progress=report if tracker is not None else None,
+        )
+        rows = [u.to_dict() for u in utterances]
+        if limit is not None:
+            for row in rows:
+                if row["end_ms"] > limit:
+                    if row["end_ms"] > limit + 1 or row["start_ms"] >= limit:
+                        raise BvrError(f"字幕超出轨道时长：{track['track_id']}")
+                    row["end_ms"] = limit
+                    for token in row["tokens"]:
+                        token["time_ms"] = min(token["time_ms"], limit)
+        track["utterances"] = rows
+    timeline["metadata"]["asr"] = {
         "model": SENSE_VOICE_MODEL.key,
         "revision": SENSE_VOICE_REVISION,
         "runtime": "sherpa-onnx",
         "language": transcriber.language,
         "use_itn": transcriber.use_itn,
     }
-    output = root / "timeline.asr.json"
-    temporary: Path | None = None
-    try:
-        # 先写同目录临时文件再 os.replace，写一半崩了也不会留下残破的 json。
-        with NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=root, suffix=".tmp", delete=False
-        ) as temp:
-            temporary = Path(temp.name)
-            json.dump(timeline, temp, ensure_ascii=False, indent=2)
-            temp.write("\n")
-        os.replace(temporary, output)
-    finally:
-        # 成功替换后临时文件已不存在，missing_ok 让清理不报错。
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    if any(version(path) != initial for path, initial in audio_versions.items()):
+        raise BvrError("转写期间语音文件已更改，请重新转写")
+    if write:
+        publish(timeline, manifest, original, output, previous)
     if tracker is not None:
-        tracker.finish("decode", detail="字幕已写入")
+        tracker.finish("decode", detail="字幕已写入" if write else "工程转写完成")
     return timeline
