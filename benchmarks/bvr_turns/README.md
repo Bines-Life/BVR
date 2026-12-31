@@ -54,3 +54,17 @@ python benchmarks/bvr_turns/report.py "$OUT"
 ~~~
 
 输入与参考已另行重建，108 个 WAV 文件逐字节相同。换版本复测时，将包里的 `cases/` 和 `manifest.json` 复制进新输出目录，可从分轨步骤开始。`projects/` 保存完整 BVR 工程，`scores.json` 可查看全段匹配及逐轮归属。
+
+## 无需转写的音频评测
+
+完成 `separate.py` 后，在仓库根目录执行以下命令。BVR-Dialogue-46 的输出目录也可使用。
+
+~~~sh
+python -m benchmarks.bvr_turns.score_audio "$OUT"
+~~~
+
+`scores-audio.json` 记录每段的路由、耗时、人数、逐人 SI-SDR 和重建峰值误差。两套数据均按人数、语言和路由汇总，BVR-Turns 另按普通与相似分组并沿用上面的逐轮计分，BVR-Dialogue-46 另按发言方式和背景分组。可加 `--partial` 检查进行中的分轨，结果另存为 `scores-audio-partial.json`，其中 `missing` 列出未生成的工程。已经生成但波形缺失、长度不符或包含非有限采样的工程会报错。
+
+- 逐人 SI-SDR 中位数只统计一对一匹配到的参考轨。漏人或多出人声轨都不能通过“人数正确且全员 ≥8 dB”。
+- 语音总和 SI-SDR 比较全部语音轨之和与全部参考语音之和。背景 SI-SDR 只在参考背景有声时计入平均。残差电平是背景功率相对输入功率的分贝值，下限为 −120 dB。
+- 重建误差取输入减去语音、歌声和背景之和的最大绝对值。缺省的背景按静音处理。默认伴奏和事件切片不参与加和，独立混音模式将伴奏计入背景。
