@@ -197,6 +197,37 @@ def test_encoding_error_disposes_only_our_staging_file(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("failure", ["unlink", "late_link", "both"])
+def test_published_output_is_success_even_when_cleanup_fails(
+    source, tmp_path, fake, monkeypatch, capsys, caplog, failure
+):
+    target = tmp_path / "result.rttm"
+    link, unlink = os.link, Path.unlink
+
+    def late_error(stage, output):
+        link(stage, output)
+        raise OSError("late link error")
+
+    def denied(stage, *args, **kwargs):
+        if stage.name.startswith(".bvr-"):
+            raise PermissionError("cannot remove")
+        return unlink(stage, *args, **kwargs)
+
+    if failure != "unlink":
+        monkeypatch.setattr(os, "link", late_error)
+    if failure != "late_link":
+        monkeypatch.setattr(Path, "unlink", denied)
+    assert _diarize(source, target) == 0
+    assert json.loads(capsys.readouterr().out)["speakers"] == 1
+    assert parse_rttm(target)[0].speaker == "speaker_02"
+    if failure == "late_link":
+        assert not list(tmp_path.glob(".bvr-*"))
+    else:
+        (temp,) = tmp_path.glob(".bvr-*")
+        assert temp.samefile(target)
+        assert temp.name in caplog.text
+
+
 def test_staging_file_replaced_while_writing_is_left_alone(tmp_path, monkeypatch):
     output = NewOutput(tmp_path / "report")
     original = output._check_parent

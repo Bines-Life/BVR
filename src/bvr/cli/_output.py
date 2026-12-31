@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from contextlib import ExitStack, suppress
@@ -18,9 +19,14 @@ def _directory(path: Path) -> Path:
 
 
 def _remove_temp(stage: Path, identity: os.stat_result) -> None:
-    with suppress(FileNotFoundError):
+    try:
         if os.path.samestat(stage.lstat(), identity):
             stage.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        # 发布结果由目标文件决定。清理异常不能吞掉原始错误或把成功变成失败。
+        logging.getLogger(__name__).warning("无法清理输出暂存文件 %s：%s", stage, exc)
 
 
 class NewOutput:
@@ -79,9 +85,15 @@ class NewOutput:
                 raise ValueError("临时输出文件已更改，停止发布")
             try:
                 os.link(stage, self._target)
-            except FileExistsError as exc:
-                raise ValueError(f"输出路径已存在：{self._target}") from exc
             except (OSError, NotImplementedError) as exc:
-                raise ValueError(
-                    f"无法安全创建输出文件，请检查目录权限和硬链接支持：{exc}"
-                ) from exc
+                # 文件系统可能在链接已生效后才报错。只认可本次写入的普通文件，
+                # 不能把指向它的另一个软链接当作成功发布。
+                with suppress(OSError):
+                    if os.path.samestat(self._target.lstat(), identity):
+                        return
+                reason = (
+                    f"输出路径已存在：{self._target}"
+                    if isinstance(exc, FileExistsError)
+                    else f"无法安全创建输出文件，请检查目录权限和硬链接支持：{exc}"
+                )
+                raise ValueError(reason) from exc
