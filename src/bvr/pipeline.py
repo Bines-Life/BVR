@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import logging
-import os
-import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from tempfile import mkdtemp
 from threading import Event, RLock, local
 from typing import Any
 
 from ._options import boolean
+from ._paths import audio_path
 from .audio import AudioInput
 from .decomposer import Decomposer, DecompositionConfig
-from .decomposer.publication import _publish_new
+from .decomposer.publication import (
+    _check_parent,
+    _publish_new,
+    prepare_output,
+    requested_output,
+    stage_project,
+)
 from .errors import BvrError, PipelineCancelledError
 from .models.storage import resolve_models_dir
 from .progress import ProgressCallback, ProgressEvent
@@ -29,43 +33,6 @@ def _require_new_output(output: Path) -> None:
     except FileNotFoundError:
         return
     raise BvrError(f"输出路径已存在，请指定新的工程目录：{output}")
-
-
-def _unchanged(
-    path: Path,
-    original: os.stat_result,
-    *,
-    follow: bool = False,
-) -> bool:
-    try:
-        return os.path.samestat(original, path.stat(follow_symlinks=follow))
-    except OSError:
-        return False
-
-
-def _cleanup(
-    temporary: Path,
-    temp_id: os.stat_result,
-    project_id: os.stat_result | None,
-    rendered: bool,
-) -> None:
-    # 已有目录模式的分轨器自行回滚。交接完成前只尝试删空目录，
-    # 不能将未登记的文件或移动后同名的替代目录误认成本次产物。
-    staged = temporary / "project"
-    if _unchanged(temporary, temp_id):
-        try:
-            if project_id is not None and _unchanged(staged, project_id):
-                if rendered:
-                    shutil.rmtree(staged)
-                else:
-                    staged.rmdir()
-            temporary.rmdir()
-            return
-        except OSError:
-            pass
-    logging.getLogger(__name__).warning(
-        "暂存目录已更改或不可删除，跳过清理，请检查 %s", temporary
-    )
 
 
 class _StopJob(Exception):
@@ -204,69 +171,51 @@ class BVRPipeline:
         """
         job = _Job(progress, cancel)
         observed = progress is not None or cancel is not None
-        requested = Path(output_dir).expanduser().absolute()
+        job.check()
+        requested = requested_output(output_dir)
         if not requested.name or requested.name == "..":
             raise BvrError(f"请指定新的工程目录：{requested}")
         if isinstance(source, (str, Path)):
-            source = Path(source).expanduser().absolute()
+            source = audio_path(source)
         # Decomposer 保存跨阶段的中间状态，不能让两个请求交错执行。
         with self._serialized(job):
-            _require_new_output(requested)
-            requested.parent.mkdir(parents=True, exist_ok=True)
-            # 必须按文件系统语义解析链接和 ..，否则 tempfile 返回的词法路径
-            # 可能指向另一个目录。最后一级保留原名，以便识别断链和已占用路径。
-            parent = requested.parent.resolve(strict=True)
-            parent_id = parent.lstat()
-            output = parent / requested.name
+            output, parent_id = prepare_output(requested)
+            parent = output.parent
             _require_new_output(output)
-            temporary = Path(mkdtemp(dir=parent, prefix=".bvr-"))
-            temp_id = temporary.lstat()
-            staged = temporary / "project"
-            project_id = None
-            rendered = False
             try:
-                staged.mkdir()
-                project_id = staged.lstat()
-                job.check()
-                if observed:
-                    self._decomposer.decompose(
-                        source, staged, source_name=source_name, progress=job.report
+                with stage_project(parent, ".bvr-") as stage:
+                    job.check()
+                    project = (
+                        self._decomposer.decompose(
+                            source, stage.path, source_name=source_name, progress=job.report
+                        )
+                        if observed
+                        else self._decomposer.decompose(
+                            source, stage.path, source_name=source_name
+                        )
                     )
-                else:
-                    self._decomposer.decompose(source, staged, source_name=source_name)
-                if not (
-                    _unchanged(temporary, temp_id) and _unchanged(staged, project_id)
-                ):
-                    raise BvrError(f"暂存目录已更改：{temporary}")
-                rendered = True
-                job.check()
-                timeline = (
-                    self._transcriber.transcribe_project(staged, progress=job.report)
-                    if observed
-                    else self._transcriber.transcribe_project(staged)
-                )
-                job.check()
-                if not (
-                    _unchanged(requested.parent, parent_id, follow=True)
-                    and _unchanged(parent, parent_id)
-                    and _unchanged(temporary, temp_id)
-                    and _unchanged(staged, project_id)
-                ):
-                    raise BvrError(f"输出父目录或暂存工程已更改：{requested}")
-                _require_new_output(output)
-                job.check()
-                try:
-                    _publish_new(staged, output)
-                except OSError:
-                    # 两个进程同时发布到同一路径时，把后到者的冲突统一为 BvrError。
+                    stage.accept(project)
+                    job.check()
+                    timeline = (
+                        self._transcriber.transcribe_project(stage.path, progress=job.report)
+                        if observed
+                        else self._transcriber.transcribe_project(stage.path)
+                    )
+                    stage.accept()
+                    job.check()
+                    _check_parent(requested, output, parent_id)
                     _require_new_output(output)
-                    raise
-                job.published()
-                return timeline
+                    job.check()
+                    try:
+                        _publish_new(stage.path, output)
+                    except OSError:
+                        # 两个进程同时发布到同一路径时，把后到者的冲突统一为 BvrError。
+                        _require_new_output(output)
+                        raise
+                    job.published()
+                    return timeline
             except Exception as exc:
                 # 即使子模块捕获信号后又报错，宿主也应收到最先发生的异常。
                 if job.error is not None and job.error is not exc:
                     raise job.error from None
                 raise
-            finally:
-                _cleanup(temporary, temp_id, project_id, rendered)

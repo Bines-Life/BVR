@@ -171,7 +171,7 @@ def test_failure_cleans_staging_and_allows_retry(engines, tmp_path, monkeypatch,
 
             def fail(source, path, *, source_name):
                 def render(stage):
-                    (stage / "partial.wav").touch()
+                    stage.reserve("partial.wav")
                     raise error
 
                 return publish_project(path, source, overwrite=False, render=render)
@@ -531,7 +531,7 @@ def test_ownership_checked_before_and_during_decomposition(
             protected.append(note)
 
         def render(staged):
-            (staged / "timeline.json").write_bytes(b"{}")
+            staged.reserve("timeline.json").write_bytes(b"{}")
             if stage in ("render", "unknown"):
                 replace()
             return TimelineProject()
@@ -796,3 +796,111 @@ def test_interrupt_just_after_claiming_pipeline_releases_owner(
     with ThreadPoolExecutor(1) as pool:
         assert pool.submit(probe).result(timeout=2)
     pipeline.process("sample.wav", tmp_path / "job")
+
+
+@pytest.mark.parametrize("bad", ["ordinary/..", "missing/..", "hidden", "loop"])
+def test_automatic_parent_creation_cannot_validate_an_inaccessible_path(
+    engines, tmp_path, bad
+):
+    (tmp_path / "ordinary").write_text("file")
+    prefix = tmp_path / bad
+    if bad in {"hidden", "loop"}:
+        try:
+            prefix.symlink_to(
+                "missing/.." if bad == "hidden" else "loop", target_is_directory=True
+            )
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    handler = BVRPipeline()
+    with pytest.raises(BvrError):
+        handler.process("source.wav", prefix / "new" / "job")
+    with pytest.raises(AudioLoadError):
+        handler.process(prefix / "source.wav", tmp_path / "missing" / "job")
+    engines[0].return_value.decompose.assert_not_called()
+    assert not (tmp_path / "missing").exists()
+    assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize("raw", ["", "bad\0name", "~/job"])
+def test_invalid_paths_preserve_cancel_and_original_workdir(
+    engines, tmp_path, monkeypatch, raw
+):
+    monkeypatch.chdir(tmp_path)
+    handler = BVRPipeline()
+    if raw.startswith("~"):
+        expanduser = Path.expanduser
+
+        def no_home(path):
+            if str(path).startswith("~"):
+                raise RuntimeError("home unavailable")
+            return expanduser(path)
+
+        monkeypatch.setattr(Path, "expanduser", no_home)
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(PipelineCancelledError):
+        handler.process(raw, raw, cancel=cancel)
+    with pytest.raises(BvrError):
+        handler.process("source.wav", raw)
+    for path in [raw, "source.wav/", "source.wav/."]:
+        with pytest.raises(AudioLoadError):
+            handler.process(path, "nested/new")
+    assert not list(tmp_path.iterdir())
+    engines[0].return_value.decompose.assert_not_called()
+
+
+def test_linked_audio_cannot_be_fixed_by_creating_output_parent(engines, tmp_path):
+    original = tmp_path / "source.wav"
+    original.write_bytes(b"keep")
+    alias = tmp_path / "link.wav"
+    try:
+        alias.symlink_to("missing/../source.wav")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    with pytest.raises(AudioLoadError):
+        BVRPipeline().process(alias, tmp_path / "missing" / "new")
+    engines[0].return_value.decompose.assert_not_called()
+    assert original.read_bytes() == b"keep"
+    assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize("abort", [False, True])
+@pytest.mark.parametrize("change", ["swap_tracks", "extra_file", "swap_manifest"])
+def test_only_handed_off_files_are_cleaned_after_asr_changes(
+    reporting, tmp_path, caplog, change, abort
+):
+    render = reporting[0].decompose.side_effect
+
+    def decompose(source, path, **kwargs):
+        project = render(source, path, **kwargs)
+        (path / "tracks").mkdir()
+        return project
+
+    reporting[0].decompose.side_effect = decompose
+    protected = []
+
+    def replace(event):
+        if event.stage != "decode" or protected:
+            return
+        stage = next(tmp_path.glob(".bvr-*/project"))
+        tracks = stage / "tracks"
+        note = tracks / "private"
+        if change == "swap_tracks":
+            tracks.rename(tmp_path / "moved")
+            tracks.mkdir()
+        elif change == "swap_manifest":
+            note = stage / "timeline.json"
+            note.rename(tmp_path / "original")
+        note.write_bytes(b"private")
+        protected.append(note)
+        if abort:
+            raise RuntimeError("cancel")
+
+    output = tmp_path / "out"
+    handler = BVRPipeline()
+    with pytest.raises(RuntimeError if abort else BvrError):
+        handler.process("source.wav", output, progress=replace)
+    assert "跳过清理" in caplog.text and not output.exists()
+    assert protected[0].read_bytes() == b"private"
+    handler.process("retry.wav", output)
+    assert (output / "timeline.asr.json").exists()

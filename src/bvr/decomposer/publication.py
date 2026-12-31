@@ -8,10 +8,12 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import mkdtemp
 
+from .._paths import resolve_directory
 from ..audio import AudioInput
 from ..errors import BvrError
 from ..timeline import TimelineProject
@@ -218,8 +220,152 @@ def _publish_new(stage: Path, output: Path) -> None:
         raise
 
 
+def _unchanged(
+    path: Path,
+    original: os.stat_result,
+    *,
+    follow: bool = False,
+) -> bool:
+    try:
+        return os.path.samestat(original, path.stat(follow_symlinks=follow))
+    except OSError:
+        return False
+
+
+def requested_output(output_dir: Path | str) -> Path:
+    """在等待其他任务或执行回调前固定工作目录，保留软链接后的 ..。"""
+    try:
+        raw = os.fspath(output_dir)
+        if not raw or "\0" in raw:
+            raise ValueError("需要工程目录")
+        return Path(output_dir).expanduser().absolute()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BvrError(f"无效的输出目录：{output_dir}") from exc
+
+
+def _check_directory(path: Path, identity: os.stat_result) -> None:
+    if not _unchanged(path, identity):
+        raise BvrError(f"处理期间目录已更改：{path}")
+
+
+def _check_parent(requested: Path, output: Path, identity: os.stat_result) -> None:
+    # 分轨器允许直接更新已存在的父目录。此时 .. 所指的就是工程本身。
+    terminal = requested.name == ".."
+    _check_directory(output if terminal else output.parent, identity)
+    if not _unchanged(requested if terminal else requested.parent, identity, follow=True):
+        raise BvrError(f"输出路径已更改：{requested}")
+
+
+def prepare_output(requested: Path) -> tuple[Path, os.stat_result]:
+    """按实际文件系统解析父目录，保留末级名称供调用者检查占用和断链。"""
+    terminal = requested.name == ".."
+    try:
+        parent = resolve_directory(requested if terminal else requested.parent)
+        if not parent.exists():
+            parent.mkdir(parents=True, exist_ok=True)
+        identity = parent.lstat()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BvrError(f"无法定位输出目录：{requested}") from exc
+    output = parent if terminal else parent / requested.name
+    _check_parent(requested, output, identity)
+    return output, identity
+
+
+class StagedProject:
+    """只登记本次独占创建的文件或刚由上一步交接的成品。"""
+
+    def __init__(self, temporary: Path) -> None:
+        self.path = temporary / "project"
+        self._dirs = {temporary: temporary.lstat()}
+        self._files: dict[Path, os.stat_result] = {}
+
+    def mkdir(self, path: Path) -> None:
+        path.mkdir()
+        self._dirs[path] = path.lstat()
+
+    def _check_dirs(self) -> None:
+        for path, identity in self._dirs.items():
+            _check_directory(path, identity)
+
+    def reserve(self, name: str) -> Path:
+        """登记在写入前完成，解码器或磁盘中途报错时也能移除自己的半成品。"""
+        self._check_dirs()
+        path = self.path / name
+        if path.parent not in self._dirs:
+            raise BvrError(f"无效的暂存位置：{path}")
+        try:
+            with path.open("xb") as stream:
+                self._files[path] = os.fstat(stream.fileno())
+        except FileExistsError as exc:
+            raise BvrError(f"暂存文件重名或已被占用：{path}") from exc
+        return path
+
+    def accept(self, project: TimelineProject | None = None) -> None:
+        """分轨或转写成功返回后，才接管其清单以及分轨器声明的文件。"""
+        self._check_dirs()
+        if project is not None:
+            tracks = self.path / "tracks"
+            info = _inspect(tracks, directory=True)
+            if info is not None:
+                self._dirs[tracks] = info
+            names = ["timeline.json", *(track.file for track in project.tracks)]
+        else:
+            names = ["timeline.asr.json"]
+        for name in names:
+            path = self.path / name
+            if path.parent not in self._dirs or path in self._files:
+                raise BvrError(f"无效的暂存文件：{path}")
+            state = _inspect(path)
+            if state is None:
+                raise BvrError(f"缺少暂存文件：{path}")
+            self._files[path] = state
+        self.verify()
+
+    def verify(self) -> None:
+        self._check_dirs()
+        for directory in self._dirs:
+            for child in directory.iterdir():
+                if child not in self._dirs and child not in self._files:
+                    raise BvrError(f"出现未登记的暂存文件：{child}")
+        for path, identity in self._files.items():
+            if not _unchanged(path, identity):
+                raise BvrError(f"暂存文件已更改：{path}")
+
+    def cleanup(self) -> None:
+        # 目录已整体发布时原路径不存在。根路径被换过时也不能递归清理同名目录。
+        temporary = self.path.parent
+        try:
+            _check_directory(temporary, self._dirs[temporary])
+            if self.path in self._dirs and _unchanged(self.path, self._dirs[self.path]):
+                self._check_dirs()
+                for path, identity in self._files.items():
+                    if _unchanged(path, identity):
+                        path.unlink()
+                for folder in reversed(self._dirs):
+                    if folder != temporary:
+                        folder.rmdir()
+            temporary.rmdir()
+        except (OSError, BvrError):
+            logging.getLogger(__name__).warning(
+                "暂存目录已更改或不可删除，跳过清理，请检查 %s", temporary
+            )
+
+
+@contextmanager
+def stage_project(parent: Path, prefix: str) -> Iterator[StagedProject]:
+    stage = StagedProject(Path(mkdtemp(dir=parent, prefix=prefix)))
+    try:
+        stage.mkdir(stage.path)
+        yield stage
+    finally:
+        stage.cleanup()
+
+
 def _protect_source(source: Path, previous: dict[str, os.stat_result]) -> None:
-    info = source.stat()
+    try:
+        info = source.stat()
+    except OSError as exc:
+        raise BvrError(f"无法核对输入音频：{source}") from exc
     if any(os.path.samestat(info, original) for original in previous.values()):
         raise BvrError("输入音频属于待替换工程，请另选输出目录")
 
@@ -229,15 +375,12 @@ def publish_project(
     source: AudioInput,
     *,
     overwrite: bool,
-    render: Callable[[Path], TimelineProject],
+    render: Callable[[StagedProject], TimelineProject],
 ) -> TimelineProject:
-    path = Path(output_dir).expanduser().absolute()
-    # 按文件系统语义处理链接父目录和 ..，保留最后一级以检查断链或链接。
-    output = path.resolve() if path.name == ".." else path.parent.resolve() / path.name
+    requested = requested_output(output_dir)
+    output, parent_id = prepare_output(requested)
     existing = _inspect(output, directory=True)
-    if existing is None:
-        output.parent.mkdir(parents=True, exist_ok=True)
-    elif not overwrite and any(output.iterdir()):
+    if existing is not None and not overwrite and any(output.iterdir()):
         raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
     previous = _existing_files(output) if existing and overwrite else {}
     if previous and isinstance(source, Path) and source.exists():
@@ -245,12 +388,12 @@ def publish_project(
 
     # 现有目录可能是单独的挂载点。暂存文件和备份均在同一文件系统，不复制整段音频。
     parent = output if existing else output.parent
-    with TemporaryDirectory(
-        dir=parent, prefix=".bvr-stage-", ignore_cleanup_errors=True
-    ) as tmp:
-        stage = Path(tmp) / "project"
-        stage.mkdir()
-        project = render(stage)
+    with stage_project(parent, ".bvr-stage-") as staged:
+        stage = staged.path
+        staged.mkdir(stage / "tracks")
+        project = render(staged)
+        _check_parent(requested, output, parent_id)
+        staged.verify()
         current = _inspect(output, directory=True)
         if existing is None:
             if current is not None:
@@ -259,7 +402,7 @@ def publish_project(
         else:
             if current is None or not os.path.samestat(current, existing):
                 raise BvrError(f"处理期间输出目录已更改：{output}")
-            if not overwrite and any(p != Path(tmp) for p in output.iterdir()):
+            if not overwrite and any(p != stage.parent for p in output.iterdir()):
                 raise BvrError(f"输出目录非空：{output}")
             if previous and isinstance(source, Path):
                 _protect_source(source, previous)

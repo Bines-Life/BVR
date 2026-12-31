@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import soundfile as sf
 
 from .._options import boolean
-from .._paths import check_parent_steps
+from .._paths import existing_path as _existing_path
 from ..errors import AudioLoadError, BvrError
 from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_REVISION
 from ..timeline import TimelineClip
@@ -50,17 +50,6 @@ def _read_clips(track: dict, limit: int | None = None) -> list[TimelineClip] | N
             raise BvrError(f"无效的语音片段区间：{start}, {end}")
         result.append(TimelineClip(start, end))
     return result
-
-
-def _existing_path(source: Path | str) -> tuple[Path, os.stat_result]:
-    path = Path(source)
-    check_parent_steps(path)
-    # 原路径也要能实际遍历，防止不可穿过的组件藏在软链接目标中。
-    original = os.stat(source)
-    physical = path.resolve(strict=True)
-    if not os.path.samestat(original, physical.lstat()):
-        raise BvrError(f"工程路径指向不一致：{source}")
-    return physical, original
 
 
 def _project_root(parent: Path) -> tuple[Path, os.stat_result]:
