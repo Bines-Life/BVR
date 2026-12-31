@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._options import boolean
 from ._paths import resolve_directory
 from .config import EngineConfig
 from .embedding import l2_normalize, mean_cosines_to_others
@@ -552,6 +553,7 @@ class Gallery:
         返回是否覆盖了已存在的档案；``replace=False`` 且档案已存在时抛
         :class:`ProfileExistsError`。替换时会先清掉旧的 enrollments。
         """
+        replace = boolean(replace, "replace")
         speaker_id = self._validate_id(speaker_id)
         if threshold is not None:
             threshold = float(threshold)
@@ -735,6 +737,7 @@ class Gallery:
         注册了多少条录音。``apply=True`` 时把结果写入 metadata 表的
         ``match_threshold``，否则只计算不改库。
         """
+        apply = boolean(apply, "apply")
         if not 0 <= minimum <= 1 or not 0 <= target_far <= 1:
             raise ValueError("minimum 与 target_far 必须在 0 到 1 之间")
         with self._connection(write=apply) as db:
@@ -812,6 +815,7 @@ class Gallery:
         用快照而不是逐次查库，是为了让一次识别里的多次比较基于同一份数据。
         旧库里未归一化或零向量原型会被跳过。
         """
+        include_enrollments = boolean(include_enrollments, "include_enrollments")
         with self._connection() as connection:
             rows = connection.execute(
                 """SELECT id, display_name, embedding, threshold, metadata, dim,

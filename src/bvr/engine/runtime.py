@@ -39,7 +39,9 @@ class _EngineRuntimeMixin(_EngineState):
         gallery_path: Path | str | None = None,
     ):
         """初始化配置、校验并加载所需模型、构造各子组件；声纹库本身延迟到首次访问再打开喵。"""
-        self.config = config or EngineConfig()
+        if config is not None and not issubclass(type(config), EngineConfig):
+            raise TypeError("config 必须是 EngineConfig 或 None")
+        self.config = EngineConfig() if config is None else config
         # always 模式必须同时启用降噪器，否则配置自相矛盾。
         if (
             self.config.denoise_mode is DenoiseMode.ALWAYS

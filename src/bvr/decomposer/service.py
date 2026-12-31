@@ -184,7 +184,9 @@ class Decomposer(
 
         `config` 为空时用默认 `DecompositionConfig`；开启了声纹引导却未给 `gallery_path` 会抛 `ValueError`喵。
         """
-        self.config = config or DecompositionConfig()
+        if config is not None and not issubclass(type(config), DecompositionConfig):
+            raise TypeError("config 必须是 DecompositionConfig 或 None")
+        self.config = DecompositionConfig() if config is None else config
         if self.config.gallery_guided and gallery_path is None:
             raise ValueError("声纹引导分轨需要指定声纹库（--gallery）")
         # 首次进度回调也可能切换工作目录。先绑定所有会在后续使用的路径。

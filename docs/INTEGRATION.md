@@ -92,6 +92,8 @@ bvr transcribe /data/project --models-dir /opt/bvr/models --offline
 
 ## 2. 方式一：Python 系统进程内接入
 
+SDK 的布尔选项（如 `auto_download`、`overwrite`、`write`、`replace` 和 `apply`）只接受 Python 或 NumPy 布尔标量。请在宿主解析配置时将字符串和数字转换成明确的布尔值。`bool("False")` 会得到 `True`。构造引擎时请传对应的配置实例，只有省略 `config` 或传 `None` 才会选用默认配置。
+
 ### 一次调用生成分轨与字幕
 
 在 Bines 等宿主中，若任务完成的条件是同时取得音轨和逐轨字幕，可以常驻一个 `BVRPipeline`。先从包含该入口的提交安装或构建 wheel，再准备分轨和 ASR 模型。上文的历史提交示例仅用于说明安装语法。

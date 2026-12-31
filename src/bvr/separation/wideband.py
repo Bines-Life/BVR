@@ -7,6 +7,7 @@ from threading import RLock
 
 import numpy as np
 
+from .._options import boolean
 from ..errors import ModelError
 from ..models.manifest import CONVTASNET_LIBRI2MIX, CONVTASNET_LIBRI3MIX
 from ..models.sync import wideband_checkpoint
@@ -59,7 +60,7 @@ class WidebandSeparator:
         # 2 路和 3 路各有一套预训练权重，别拿错了。
         self.asset = CONVTASNET_LIBRI2MIX if sources == 2 else CONVTASNET_LIBRI3MIX
         self.root = root
-        self.download = download
+        self.download = boolean(download, "download")
         self._attempted = False
         self._net = None
         self._lock = RLock()
