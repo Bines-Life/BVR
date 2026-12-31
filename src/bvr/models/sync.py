@@ -69,6 +69,22 @@ def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) ->
     _download_asset(asset, root)
 
 
+def verify_stream_vad(root: Path) -> None:
+    """每个流都要从磁盘新建检测器，只复验它实际读取的权重。"""
+    _ensure_file(SILERO_VAD_MODEL, root, False, "bvr models download --asr-only")
+
+
+def stream_semantic_files(root: Path) -> tuple[Path, Path] | None:
+    """只读校验流式语义资产。旧版纯 ASR 缓存允许完全不安装标签器。"""
+    try:
+        _ensure_archive(
+            root, AUDIO_TAGGER_ARCHIVE, download=False, display_name="流式语义门控模型"
+        )
+    except ModelUnavailableError:
+        return None
+    return root / AUDIO_TAGGER_MODEL.filename, root / AUDIO_TAGGER_LABELS.filename
+
+
 def ensure_asr_models(
     models_dir: Path | str | None = None,
     *,

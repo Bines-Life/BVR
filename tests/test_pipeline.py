@@ -130,6 +130,17 @@ def test_explicit_configuration_is_shared(engines, tmp_path, monkeypatch):
     )
 
 
+def test_pipeline_binds_model_root_for_both_stages(engines, tmp_path, monkeypatch):
+    split, asr = engines
+    root = tmp_path / "models"
+    root.mkdir()
+    monkeypatch.chdir(tmp_path)
+    split.side_effect = lambda *a, **kw: monkeypatch.chdir(root)
+    BVRPipeline(models_dir="models")
+    for stage in (split, asr):
+        assert stage.call_args.kwargs["models_dir"] == root.resolve()
+
+
 @pytest.mark.parametrize(
     ("options", "exc_type"),
     [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import operator
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
@@ -19,12 +20,12 @@ from ..config import EngineConfig
 from ..errors import ModelError
 from ..models import ensure_asr_models
 from ..models.manifest import (
-    AUDIO_TAGGER_LABELS,
-    AUDIO_TAGGER_MODEL,
     SENSE_VOICE_MODEL,
     SENSE_VOICE_TOKENS,
     SILERO_VAD_MODEL,
 )
+from ..models.storage import resolve_models_dir
+from ..models.sync import stream_semantic_files, verify_stream_vad
 from ..progress import ProgressCallback, ProgressStage, ProgressTracker
 from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer
@@ -173,6 +174,7 @@ class Transcriber:
         """
         if language not in LANGUAGES:
             raise ValueError(f"不支持的 ASR 语种：{language}")
+        root = resolve_models_dir(models_dir)
         self._tracker = (
             ProgressTracker(progress, ASR_STAGES) if progress is not None else None
         )
@@ -185,7 +187,7 @@ class Transcriber:
         # 自动下载模式下把流式语义门控模型一并备齐；离线模式只校验 ASR 核心资产，
         # 标签模型存在就启用，不存在则继续使用 VAD 兜底，避免旧缓存无法启动。
         root = ensure_asr_models(
-            models_dir,
+            root,
             download=auto_download,
             include_semantic=auto_download and stream_semantic,
         )
@@ -408,6 +410,8 @@ class Transcriber:
                 samples, start, offset_ms, track_id, speaker_id, pad_end=True
             )
 
+        verify_stream_vad(self._models_root)
+        detector = self._vad.new_detector(config)
         semantic_gate = None
         assessor = self._get_stream_semantic()
         if assessor is not None:
@@ -422,7 +426,7 @@ class Transcriber:
             semantic_gate = SemanticActivityGate(analyzer, policy)
 
         return TranscriptionStream(
-            self._vad.new_detector(config),
+            detector,
             decode,
             decode_at_limit=decode_at_limit
             if 5 <= config.max_speech_seconds <= 10
@@ -433,25 +437,30 @@ class Transcriber:
         )
 
     def _get_stream_semantic(self) -> SemanticAssessor | None:
-        """按需加载流式语义门控模型；离线且模型缺失时返回 ``None``喵。"""
+        """首次开流才从缓存加载可选标签器，缺失或损坏时保留 VAD 和时长上限。"""
         if not self.stream_semantic:
             return None
         if self._stream_semantic_loaded:
             return self._stream_semantic
+        warning = None
         with self._semantic_lock:
             if not self._stream_semantic_loaded:
-                model = self._models_root / AUDIO_TAGGER_MODEL.filename
-                labels = self._models_root / AUDIO_TAGGER_LABELS.filename
-                if model.is_file() and labels.is_file():
-                    self._stream_semantic = SemanticAssessor(
-                        model,
-                        labels,
-                        EngineConfig(
-                            num_threads=self._num_threads,
-                            max_speech_seconds=30,
-                        ),
-                    )
+                try:
+                    files = stream_semantic_files(self._models_root)
+                    if files is not None:
+                        self._stream_semantic = SemanticAssessor(
+                            *files,
+                            EngineConfig(
+                                num_threads=self._num_threads, max_speech_seconds=30
+                            ),
+                        )
+                except (ModelError, OSError, RuntimeError, ValueError) as exc:
+                    warning = exc
                 self._stream_semantic_loaded = True
+        if warning is not None:
+            logging.getLogger(__name__).warning(
+                "流式语义门控不可用，已退回 VAD 和时长上限：%s", warning
+            )
         return self._stream_semantic
 
     def transcribe_project(

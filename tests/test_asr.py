@@ -51,6 +51,7 @@ def backend(monkeypatch, tmp_path):
         return recognizer
 
     monkeypatch.setattr("bvr.asr.service.ensure_asr_models", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr("bvr.asr.service.verify_stream_vad", lambda root: None)
     monkeypatch.setattr("bvr.asr.service.SileroSegmenter", lambda *a: vad)
     monkeypatch.setattr(
         "bvr.asr.service.sherpa_onnx.OfflineRecognizer.from_sense_voice",

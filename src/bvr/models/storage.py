@@ -33,6 +33,16 @@ def default_models_dir() -> Path:
     return base / "bvr" / "models"
 
 
+def resolve_models_dir(models_dir: Path | str | None) -> Path:
+    """在实例初始化时固定缓存根目录，避免延迟加载受宿主切换工作目录影响。"""
+    root = default_models_dir() if models_dir is None else Path(models_dir).expanduser()
+    # 只解析目录，允许其中的权重是指向不同位置的只读链接。
+    try:
+        return root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ModelError(f"无法解析模型目录：{root}") from exc
+
+
 def default_data_dir() -> Path:
     """返回用户数据目录喵。
 

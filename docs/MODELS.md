@@ -28,6 +28,8 @@ ASR 模型不随默认的 `bvr models download` 下载，单独运行 `bvr model
 
 `ensure_models(download=False)` 和 `ensure_asr_models(download=False)` 不创建模型目录、不打开下载锁，也不联网。它们仍按文件大小和 SHA-256 校验所选权重及解包文件。下载进程之间通过 `.models.lock` 串行写入，离线校验不会等待下载完成。同一目录正在更新时，校验可能暂时报缺失或损坏，请在更新结束后重试。工程输出、声纹库和第三方运行库的缓存另行配置。
 
+`Transcriber.open_stream()` 每次创建新检测器前都会只读复验 Silero VAD 权重。缺失或损坏会抛出 `ModelUnavailableError` 或 `ModelChecksumError`。启用流式语义门控时，实例在首次开流时再校验 AudioSet 模型和标签表。两者都没安装时直接使用 VAD 和时长上限。安装不完整、校验失败或标签器加载失败时记录一次告警并使用同样的回退方式。修复缓存后请新建实例以启用门控。`stream_semantic=False` 会跳过这些可选文件。开流不会触发下载。
+
 ## 固定校验值
 
 | 文件 | 字节数 | SHA-256 |
