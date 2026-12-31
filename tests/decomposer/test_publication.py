@@ -1,0 +1,472 @@
+"""通过公开分轨接口检查已有工程、用户录音和发布失败的边界。"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from bvr import AudioLoadError, BvrError, Decomposer, DecompositionConfig, ModelError
+from bvr.decomposer import service
+from bvr.decomposer.publication import track_file
+
+from .helpers import _tone
+
+AUDIO = (_tone(210, 0.1, 1), 16000)
+SILENCE = (np.zeros(8000, np.float32), 16000)
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """只替换模型，保留真实解码、母带和残差渲染、清单与进度。"""
+    monkeypatch.setattr(
+        service, "ensure_models", lambda *a, **kw: SimpleNamespace(silero_vad="unused")
+    )
+    monkeypatch.setattr(
+        service,
+        "load_speaker_embedder",
+        lambda *a: (SimpleNamespace(model_id="dummy"), "hash"),
+    )
+    monkeypatch.setattr(service, "SileroSegmenter", lambda *a: object())
+    instance = Decomposer(
+        DecompositionConfig(
+            auto_download=False,
+            num_speakers=1,
+            single="speech",
+            overwrite=True,
+            enable_target_extraction=False,
+            enable_diarization=False,
+            enable_blind_speaker_separation=False,
+            enable_background_reduction=False,
+        )
+    )
+    instance._extract_conventional_speech_tracks = lambda x: ([], x.copy(), [])
+    return instance
+
+
+@pytest.fixture
+def project(engine, tmp_path):
+    output = tmp_path / "project"
+    old = engine.decompose(AUDIO, output, source_name="first")
+    assert [t.track_id for t in old.tracks] == ["master", "background"]
+    (output / "timeline.asr.json").write_text(json.dumps(old.to_dict()))
+    private = output / "tracks/private"
+    private.mkdir()
+    (private / "original.flac").write_bytes(b"personal recording")
+    (output / "tracks/speech.custom.wav").write_bytes(b"not owned")
+    (output / "notes").write_text("user notes")
+    return output
+
+
+def snapshot(folder):
+    return {
+        p.relative_to(folder): p.read_bytes() if p.is_file() else None
+        for p in folder.rglob("*")
+    }
+
+
+def test_overwrite_removes_retired_tracks_and_invalidates_asr(engine, project):
+    raw = project / "tracks/private/source.wav"
+    sf.write(raw, *SILENCE)
+    before = snapshot(project)
+    new = engine.decompose(raw, project)
+    assert new.source_name == "source.wav"
+    assert not (project / "tracks/background.wav").exists()
+    assert not (project / "timeline.asr.json").exists()
+    assert sf.info(project / "master.wav").frames == 8000
+    assert json.loads((project / "timeline.json").read_text()) == new.to_dict()
+    for name in (
+        raw,
+        project / "tracks/private/original.flac",
+        project / "tracks/speech.custom.wav",
+        project / "notes",
+    ):
+        assert name.read_bytes() == before[name.relative_to(project)]
+    assert not list(project.glob(".bvr-*"))
+
+
+def test_empty_directory_and_no_overwrite(engine, tmp_path):
+    engine.config = replace(engine.config, overwrite=False)
+    engine.decompose(AUDIO, tmp_path)
+    before = snapshot(tmp_path)
+    with pytest.raises(BvrError, match="输出目录非空"):
+        engine.decompose(SILENCE, tmp_path)
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "stage", ["decode", "model", "master", "track", "manifest", "progress"]
+)
+def test_before_publish_failure_retains_project(engine, project, stage, monkeypatch):
+    before = snapshot(project)
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    source = AUDIO
+    error = OSError
+    if stage == "decode":
+        source, error = b"not audio", AudioLoadError
+    elif stage == "model":
+
+        def broken_model(*a):
+            raise ModelError("failed")
+
+        monkeypatch.setattr(engine, "_extract_speech_tracks", broken_model)
+        error = ModelError
+    elif stage == "manifest":
+        monkeypatch.setattr(Path, "write_text", fail)
+    elif stage in ("master", "track"):
+        write = sf.write
+
+        def broken_write(path, *args, **kwargs):
+            if stage == "master" or path.name == "background.wav":
+                fail()
+            write(path, *args, **kwargs)
+
+        monkeypatch.setattr(sf, "write", broken_write)
+    else:
+        error = RuntimeError
+
+    def progress(event):
+        if stage == "progress" and event.stage == "write":
+            raise RuntimeError("cancel")
+
+    with pytest.raises(error):
+        engine.decompose(source, project, progress=progress)
+    assert snapshot(project) == before
+
+
+@pytest.mark.parametrize("fail_at", range(1, 8))
+@pytest.mark.parametrize(
+    "after,error", [(False, OSError), (True, OSError), (True, KeyboardInterrupt)]
+)
+def test_each_backup_or_publish_failure_rolls_back(
+    engine, project, monkeypatch, fail_at, after, error
+):
+    before = snapshot(project)
+    original = Path.replace
+    steps = []
+
+    def fault(path, destination):
+        steps.append(path)
+        if len(steps) == fail_at:
+            if after:
+                original(path, destination)
+            raise error("interrupted")
+        return original(path, destination)
+
+    monkeypatch.setattr(Path, "replace", fault)
+    with pytest.raises(error, match="interrupted"):
+        engine.decompose(AUDIO, project, source_name="next")
+    assert snapshot(project) == before
+
+
+@pytest.mark.parametrize("recovery_error", [PermissionError, KeyboardInterrupt])
+def test_failed_recovery_keeps_original_files_and_reports_location(
+    engine, project, monkeypatch, recovery_error
+):
+    before = snapshot(project)
+    original = Path.replace
+
+    def fault(path, destination):
+        if ".bvr-backup-" in str(path):
+            raise recovery_error("rollback failed")
+        if ".bvr-stage-" in str(path):
+            raise PermissionError("volume became read-only")
+        return original(path, destination)
+
+    monkeypatch.setattr(Path, "replace", fault)
+    with pytest.raises(BvrError, match="未还原") as error:
+        engine.decompose(SILENCE, project)
+    (backup,) = project.glob(".bvr-backup-*")
+    assert str(backup) in str(error.value)
+    for name in (
+        "timeline.json",
+        "timeline.asr.json",
+        "master.wav",
+        "tracks/background.wav",
+    ):
+        assert (backup / name).read_bytes() == before[Path(name)]
+    assert not list(project.glob(".bvr-stage-*"))
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_new_directory_rename_took_effect_before_exception(
+    engine, tmp_path, monkeypatch, error
+):
+    target = tmp_path / "created"
+    rename = Path.rename
+
+    def fault(path, destination):
+        result = rename(path, destination)
+        if destination == target:
+            raise error("interrupted")
+        return result
+
+    monkeypatch.setattr(Path, "rename", fault)
+    with pytest.raises(error):
+        engine.decompose(AUDIO, target)
+    assert not list(tmp_path.iterdir())
+
+
+def test_output_alias_with_parent_component_and_empty_directory(engine, tmp_path):
+    engine.config = replace(engine.config, overwrite=False)
+    (tmp_path / "mid").mkdir()
+    (tmp_path / "blank").mkdir()
+    engine.decompose(AUDIO, tmp_path / "mid/../blank")
+    assert (tmp_path / "blank/master.wav").is_file()
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_input_symlink_checked_before_and_after_render(
+    engine, tmp_path, project, before
+):
+    alias = tmp_path / "input.wav"
+    other = tmp_path / "other.wav"
+    sf.write(other, *AUDIO)
+    track = project / "tracks/background.wav"
+    try:
+        alias.symlink_to(track if before else other)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    def redirect(event):
+        if event.stage == "write":
+            alias.unlink()
+            alias.symlink_to(other if before else track)
+
+    previous = snapshot(project)
+    with pytest.raises(BvrError, match="输入音频"):
+        engine.decompose(str(alias), project, progress=redirect)
+    assert snapshot(project) == previous
+    with pytest.raises(AudioLoadError):
+        engine.decompose(tmp_path / "missing.wav", project)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["master.wav", "tracks/background.wav", "timeline.json", "timeline.asr.json"],
+)
+def test_unowned_file_collisions_never_replace_user_data(engine, tmp_path, name):
+    path = tmp_path / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"user file")
+    before = snapshot(tmp_path)
+    with pytest.raises(BvrError):
+        engine.decompose(AUDIO, tmp_path)
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", ["master.wav", "tracks/background.wav"])
+def test_prevent_replacing_input_including_aliases(engine, project, tmp_path, name):
+    original = project / name
+    alias = tmp_path / "input.wav"
+    alias.hardlink_to(original)
+    before = snapshot(project)
+    for path in (original, alias):
+        with pytest.raises(BvrError, match="输入音频"):
+            engine.decompose(path, project)
+        assert snapshot(project) == before
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".",
+        "tracks",
+        "master.wav",
+        "tracks/background.wav",
+        "timeline.json",
+        "timeline.asr.json",
+    ],
+)
+@pytest.mark.parametrize("dangling", [False, True])
+def test_refuse_linked_output_components(engine, tmp_path, name, dangling):
+    output = tmp_path / "project"
+    link = output / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    external = tmp_path / "external"
+    directory = name in (".", "tracks")
+    if not dangling:
+        if directory:
+            external.mkdir()
+            (external / "personal").write_bytes(b"keep")
+        else:
+            external.write_bytes(b"keep")
+    try:
+        link.symlink_to(external, target_is_directory=directory)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    before = snapshot(tmp_path)
+    with pytest.raises(BvrError):
+        engine.decompose(AUDIO, output)
+    assert link.is_symlink() and snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bad_key",
+        "wrong_kind",
+        "wrong_path",
+        "duplicate",
+        "no_master",
+        "not_v1",
+        "duplicate_json",
+    ],
+)
+def test_invalid_old_manifest_does_not_grant_delete_permissions(engine, project, case):
+    manifest = project / "timeline.json"
+    doc = json.loads(manifest.read_text())
+    track = doc["tracks"][1]
+    if case == "bad_key":
+        track.update(
+            track_id="speech.a/../../notes",
+            kind="speech",
+            file="tracks/speech.a/../../notes.wav",
+        )
+    elif case == "wrong_kind":
+        track["kind"] = "speech"
+    elif case == "wrong_path":
+        track["file"] = "tracks/speech.custom.wav"
+    elif case == "duplicate":
+        doc["tracks"].append(track)
+    elif case == "no_master":
+        doc["tracks"] = [track]
+    elif case == "not_v1":
+        doc["schema_version"] = "v2"
+    raw = json.dumps(doc)
+    if case == "duplicate_json":
+        raw = '{"master_file":"personal.wav",' + raw[1:]
+    manifest.write_text(raw)
+    before = snapshot(project)
+    with pytest.raises(BvrError):
+        engine.decompose(AUDIO, project)
+    assert snapshot(project) == before
+
+
+def test_only_reserved_empty_asr_placeholder_is_retired(engine, tmp_path):
+    placeholder = tmp_path / "timeline.asr.json"
+    placeholder.write_text("{}")
+    with pytest.raises(AudioLoadError):
+        engine.decompose(b"bad", tmp_path)
+    assert placeholder.read_text() == "{}"
+    engine.decompose(AUDIO, tmp_path)
+    assert not placeholder.exists()
+
+
+def test_publish_only_then_report_completion_and_reset_progress(
+    engine, project, caplog
+):
+    done = []
+    events = []
+
+    def callback(event):
+        events.append(event)
+        if event.fraction == 1.0:
+            done.append(
+                json.loads((project / "timeline.json").read_text())["source_name"]
+            )
+            raise RuntimeError("callback stopped")
+
+    for index, name in enumerate(("second", "third"), 1):
+        events.clear()
+        result = engine.decompose(AUDIO, project, source_name=name, progress=callback)
+        assert result.source_name == name
+        assert events[0].fraction == 0 and events[-1].fraction == 1
+        assert len(done) == index
+    assert done == ["second", "third"]
+    assert "进度回调失败" in caplog.text
+    engine.decompose(AUDIO, project)
+    assert len(done) == 2
+
+
+@pytest.mark.parametrize(
+    "name", ["master.wav", "timeline.asr.json", "tracks/background.wav"]
+)
+def test_file_changed_while_rendering_is_preserved(engine, project, name):
+    path = project / name
+    if name == "timeline.asr.json":
+        path.unlink()
+
+    def mutate(event):
+        if event.stage == "write":
+            path.write_bytes(b"external edit")
+
+    with pytest.raises(BvrError, match="已被修改"):
+        engine.decompose(AUDIO, project, progress=mutate)
+    assert path.read_bytes() == b"external edit"
+    assert not list(project.glob(".bvr-*"))
+
+
+def test_new_output_not_visible_during_render_and_no_clobber(engine, tmp_path):
+    out = tmp_path / "new"
+
+    def occupy(event):
+        if event.stage == "write" and not out.exists():
+            out.mkdir()
+
+    with pytest.raises(BvrError, match="已被创建"):
+        engine.decompose(AUDIO, out, progress=occupy)
+    assert out.is_dir() and not list(out.iterdir())
+    assert not list(tmp_path.glob(".bvr-*"))
+
+
+@pytest.mark.parametrize(
+    "key", ["speech.x/y", "speech.x\\y", "speech.x:alternate", "speech..", "other"]
+)
+def test_invalid_track_ids_are_rejected_before_any_file_is_opened(key):
+    with pytest.raises(BvrError):
+        track_file(key, "speech")
+
+
+def test_rollback_removes_new_only_tracks_and_restores_silent_project(
+    engine, tmp_path, monkeypatch
+):
+    engine.decompose(SILENCE, tmp_path)
+    before = snapshot(tmp_path)
+    original = Path.replace
+
+    def fault(path, destination):
+        if ".bvr-stage-" in str(path) and path.name == "timeline.json":
+            assert (tmp_path / "tracks/background.wav").exists()
+            raise OSError("cannot publish manifest")
+        return original(path, destination)
+
+    monkeypatch.setattr(Path, "replace", fault)
+    with pytest.raises(OSError, match="publish manifest"):
+        engine.decompose(AUDIO, tmp_path)
+    assert snapshot(tmp_path) == before
+
+
+def test_decode_pins_input_before_callbacks_but_keeps_alias_name(
+    engine, project, tmp_path
+):
+    original = tmp_path / "外部音频.wav"
+    sf.write(original, *SILENCE)
+    alias = tmp_path / "别名.wav"
+    try:
+        alias.symlink_to(original)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    redirected = []
+
+    def redirect(event):
+        if event.detail == "正在读取并解码音频":
+            alias.unlink()
+            alias.symlink_to(project / "tracks/background.wav")
+            redirected.append(True)
+        elif event.stage == "speech" and alias.resolve() != original:
+            alias.unlink()
+            alias.symlink_to(original)
+
+    result = engine.decompose(alias, project, progress=redirect)
+    assert redirected and result.source_name == alias.name
+    assert sf.info(project / "master.wav").frames == 8000
+    assert sf.info(original).frames == 8000

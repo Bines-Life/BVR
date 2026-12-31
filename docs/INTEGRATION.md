@@ -75,8 +75,8 @@ wheel 只包含代码。模型由 `bvr models download` 从清单锁定的地址
 
 ```bash
 # 有网机器：下载并校验
-bvr models download                    # 全量模型
-bvr models download --asr-only         # 只做转写时约 267 MB，含流式语义门控模型
+bvr models download                    # 分轨和声纹模型，不含转写
+bvr models download --asr-only         # 转写模型约 267 MB，含流式语义门控模型
 bvr models download --voiceprint-only  # 只做声纹时
 
 # 把整个模型目录复制到目标机后，离线运行
@@ -166,6 +166,15 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 - `open_stream` 默认用更短的流式端点参数（静音 200 ms、单段最长 8 秒），持续背景声不会让一条流无限期占在同一段里。AudioSet 标签模型可用时，语义门控每 0.5 秒检查最近 1 秒窗口，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，新起音不会丢。说话、歌声和模糊内容继续收集；可用 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy` 覆盖，或用 `Transcriber(stream_semantic=False)` 关闭。离线模式缺少标签模型时会自动退回 VAD 加单段上限。
 - `VoiceprintEngine` 共享的 ONNX 推理对象内部用锁串行化。声纹库每次操作使用独立 SQLite 连接，开启 WAL 和 30 秒 busy timeout，多进程共享同一个 `--gallery` 文件是设计内用法。
 - `Decomposer` 持有多个模型，建议在一个 worker 中顺序复用。并行处理多段音频时启动多个进程。
+
+### 覆盖与失败恢复
+
+`Decomposer.decompose` 默认只接受新目录或空目录。使用 `DecompositionConfig(overwrite=True)` 或 `bvr decompose --overwrite` 更新已有工程时，BVR 先在同一文件系统中生成完整结果，需预留一份新工程的磁盘空间。解码、推理或暂存写入失败时，旧工程保持原样。
+
+- 只有原始 `timeline.json` 中按 BVR v1 约定登记的 `master.wav` 与 `tracks/<track_id>.wav` 可以被替换或移除。保留其他文件和子目录。旧清单损坏、文件名与用户文件冲突、工程目录或待更新路径为链接、输入为将被替换的文件时，请改用新目录。
+- 新分轨会使旧 `timeline.asr.json` 失效。成功后移除它，再调用 `transcribe_project` 生成新字幕。为兼容旧工程，单独存在的 `timeline.asr.json` 若内容是空对象 `{}` 也视为字幕占位文件。字幕中的轨道列表不能授权删除音频。
+- 新建工程通过目录改名发布。更新已有目录时会备份原件并逐个替换文件，最后写入清单。替换异常时尝试还原旧工程。若还原也失败，`BvrError` 会给出保存未还原原件的 `.bvr-backup-*` 目录。此时请先检查备份和工程，再决定如何恢复。
+- 同一目录只允许一个写者，完成前请勿并发读取或修改文件。多文件更新无法保证断电或进程被强制终止时的完整性。进度的完成事件在发布后发出，此时通知回调失败不会改变已发布的结果。
 
 ## 3. 方式二：子进程调用 CLI（任意语言）
 

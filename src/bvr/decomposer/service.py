@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-import shutil
+import logging
+import os
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -24,7 +25,13 @@ from ..audio import (
 )
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS, EngineConfig
 from ..embedding import SpeakerEmbedder, load_speaker_embedder
-from ..errors import BvrError, GalleryError, ModelError, ModelMismatchError
+from ..errors import (
+    AudioLoadError,
+    BvrError,
+    GalleryError,
+    ModelError,
+    ModelMismatchError,
+)
 from ..gallery import Gallery
 from ..models import (
     SPEAKER_MODEL_IDS,
@@ -74,6 +81,7 @@ from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .prototypes import PrototypeMixin
+from .publication import publish_project, track_file
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .sepformer_continuous import SepFormerContinuousMixin
@@ -479,7 +487,7 @@ class Decomposer(
     ) -> TimelineProject:
         """完整跑一遍拆分流程，把音频和 `timeline.json` 写到 `output_dir` 并返回工程对象。
 
-        `overwrite` 关闭时非空输出目录会抛 `BvrError`；开启时只清理本工具生成的 tracks 目录和结果文件喵。
+        `overwrite` 关闭时非空输出目录会抛 `BvrError`；开启时只更新已登记的工程文件。
         """
         try:
             return self._decompose(
@@ -489,6 +497,7 @@ class Decomposer(
             # 常驻实例只复用模型。分轨结束或中途失败后，不再持有本次录音的整轨波形。
             self._music_first_state = None
             self._pending_speech_bus = None
+            self._progress_tracker = None
 
     def _decompose(
         self,
@@ -498,23 +507,55 @@ class Decomposer(
         source_name: str | None,
         progress: ProgressCallback | None,
     ) -> TimelineProject:
+        if isinstance(source, (str, Path)):
+            source = Path(source).expanduser().absolute()
+            source_name = source_name or source.name
+        callback = self._progress_callback if progress is None else progress
+
+        def render(stage: Path) -> TimelineProject:
+            # 在回调运行前固定实际输入，避免链接临时改指旧工程。显示名仍取调用时的路径。
+            actual = source
+            identity = None
+            if isinstance(source, Path):
+                try:
+                    actual = source.resolve(strict=True)
+                    identity = actual.stat()
+                except (OSError, RuntimeError) as exc:
+                    raise AudioLoadError(f"无法读取音频文件：{source}") from exc
+            if callback is not None and (
+                callback is not self._progress_callback
+                or self._progress_tracker is None
+            ):
+                self._progress_tracker = ProgressTracker(callback, DECOMPOSE_STAGES)
+                self._progress_start("prepare", "正在准备处理")
+            self._progress_update("prepare", 0.92, "正在读取并解码音频")
+            if (
+                isinstance(actual, Path)
+                and identity is not None
+                and not os.path.samestat(identity, actual.stat())
+            ):
+                raise BvrError(f"准备期间输入音频已更改：{actual}")
+            return self._render_project(actual, stage, source_name)
+
+        project = publish_project(
+            output_dir,
+            source,
+            overwrite=self.config.overwrite,
+            render=render,
+        )
+        try:
+            self._progress_finish("write", "工程已生成")
+        except Exception:
+            # 工程已提交，不能因最后一条通知失败而让宿主误以为需要重新分轨。
+            logging.getLogger(__name__).warning(
+                "工程已生成，进度回调失败", exc_info=True
+            )
+        return project
+
+    def _render_project(
+        self, source: AudioInput, output: Path, source_name: str | None
+    ) -> TimelineProject:
         started = time.monotonic()
-        if progress is not None and progress is not self._progress_callback:
-            self._progress_callback = progress
-            self._progress_tracker = ProgressTracker(progress, DECOMPOSE_STAGES)
-            self._progress_start("prepare", "正在准备处理")
-        output = Path(output_dir).expanduser()
-        if output.exists() and any(output.iterdir()) and not self.config.overwrite:
-            raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
-        if output.exists() and self.config.overwrite:
-            # 只删自己产出的东西，不碰用户放在目录里的其他文件。
-            tracks_path = output / "tracks"
-            if tracks_path.is_dir():
-                shutil.rmtree(tracks_path)
-            for name in ("master.wav", "timeline.json", "timeline.asr.json"):
-                (output / name).unlink(missing_ok=True)
-        output.mkdir(parents=True, exist_ok=True)
-        self._progress_update("prepare", 0.92, "正在读取并解码音频")
         master, analysis = load_audio_pair(source, target_rate=self.sample_rate)
         mixture = analysis.samples
         mixture_scaled, gain = _normalized_with_gain(mixture)
@@ -709,7 +750,9 @@ class Decomposer(
             rendered_tracks, master, self.sample_rate, self.config.single
         )
         for track_index, (item, output_audio, subtype) in enumerate(exported, 1):
-            relative = f"tracks/{item.track_id}.wav"
+            relative = track_file(item.track_id, item.kind)
+            if (output / relative).exists():
+                raise BvrError(f"导出轨道文件重名：{relative}")
             sf.write(
                 output / relative,
                 output_audio,
@@ -785,5 +828,4 @@ class Decomposer(
             json.dumps(project.to_dict(), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        self._progress_finish("write", "工程已生成")
         return project
