@@ -414,9 +414,7 @@ def test_spleeter_separator_chunks_long_audio_with_short_overlap() -> None:
     assert vocals.shape == accompaniment.shape == samples.shape
     assert vocals.dtype == accompaniment.dtype == np.float32
     np.testing.assert_allclose(vocals, samples, rtol=1e-6, atol=1e-7)
-    np.testing.assert_allclose(
-        accompaniment, -0.5 * samples, rtol=1e-6, atol=1e-7
-    )
+    np.testing.assert_allclose(accompaniment, -0.5 * samples, rtol=1e-6, atol=1e-7)
 
 
 def test_spleeter_single_sample_crossfade_keeps_full_weight() -> None:

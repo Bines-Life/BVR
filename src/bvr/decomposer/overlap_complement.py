@@ -118,10 +118,9 @@ def recover_complement(
     ):
         return None
     remaining = residual - y
-    if (
-        np.linalg.norm(remaining) > 0.65 * np.linalg.norm(residual)
-        or not consistent_role(engine, y, "speech")
-    ):
+    if np.linalg.norm(remaining) > 0.65 * np.linalg.norm(
+        residual
+    ) or not consistent_role(engine, y, "speech"):
         return None
     candidate.origins = (*candidate.origins, "sepformer:overlap_complement")
     return [*old, candidate], remaining
