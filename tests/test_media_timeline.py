@@ -161,8 +161,8 @@ def test_clock_resets_on_missing_pts_different_time_base_and_negative_jump():
         (6210, ms),
         (6400, ms),
     ]
-    assert all(clock.gap_before(p, tb, 1600) == 0 for p, tb in frames)
-    assert clock.gap_before(6600, ms, 1600) == 1600
+    assert all(clock.adjustment(p, tb, 1600) == 0 for p, tb in frames)
+    assert clock.adjustment(6600, ms, 1600) == 1600
 
 
 def test_repeated_timestamp_and_wrap_do_not_duplicate_or_remove_audio():
@@ -170,23 +170,99 @@ def test_repeated_timestamp_and_wrap_do_not_duplicate_or_remove_audio():
     tick = Fraction(1, 90000)
     wrap = 2**33
     stamps = [wrap - 5400, wrap - 3600, wrap - 1800, 0, 1800, 1800, 5400, 7200]
-    assert [clock.gap_before(p, tick, 960) for p in stamps] == [0] * len(stamps)
-    assert clock.gap_before(18000, tick, 960) == 4800
+    assert [clock.adjustment(p, tick, 960) for p in stamps] == [0] * len(stamps)
+    assert clock.adjustment(18000, tick, 960) == 4800
 
 
 def test_large_origin_and_rounding_do_not_erase_a_small_real_gap():
     tick = Fraction(1, 48000)
     clock = media_decode._FrameClock(48000)
     origin = 2**60
-    assert clock.gap_before(origin, tick, 480) == 0
-    assert clock.gap_before(origin + 480, tick, 480) == 0
-    assert clock.gap_before(origin + 963, tick, 480) == 3
+    assert clock.adjustment(origin, tick, 480) == 0
+    assert clock.adjustment(origin + 480, tick, 480) == 0
+    assert clock.adjustment(origin + 963, tick, 480) == 3
 
 
 def test_small_persistent_jitter_is_not_deferred_into_next_gap():
     clock = media_decode._FrameClock(16000)
     tick = Fraction(1, 16000)
     stamps = [i * 1601 for i in range(150)]
-    assert all(clock.gap_before(p, tick, 1600) == 0 for p in stamps)
-    assert clock.gap_before(stamps[-1] + 3200, tick, 1600) == 1600
-    assert clock.gap_before(stamps[-1] + 6400, tick, 1600) == 1600
+    assert all(clock.adjustment(p, tick, 1600) == 0 for p in stamps)
+    assert clock.adjustment(stamps[-1] + 3200, tick, 1600) == 1600
+    assert clock.adjustment(stamps[-1] + 6400, tick, 1600) == 1600
+
+
+@pytest.mark.parametrize(
+    "jitter",
+    [
+        (0, 2, 0, 0, 0),
+        (0, 2, 1),
+        (0, 3, 2, 1),
+        (0, 2, 2, 2, 1),
+        (0, 2, 4, 2),
+        (0, 3, 0, 3, 0),
+    ],
+)
+@pytest.mark.parametrize("gap", [0, 1300])
+def test_clock_jitter_does_not_grow_into_silence(tmp_path, jitter, gap):
+    file = tmp_path / "jitter.mkv"
+    stamps = [
+        16 * (100 * i + jitter[i % len(jitter)] + (gap if i >= 151 else 0))
+        for i in range(301)
+    ]
+    _write_track(file, stamps)
+    y, rate = media_decode.decode_media(file)
+    assert rate == 16000
+    assert abs(len(y) - (301 * 1600 + gap * 16)) <= 16
+    markers = np.flatnonzero(y[:, 0])[::1600]
+    actual = np.arange(301) * 1600
+    actual[151:] += 16 * gap
+    # 真空档紧接尚未回调的时间戳时，不能区分局部抖动与空档本身。
+    # 紧邻处最多相差输入的抖动幅度，其余位置不许累计超出一个时钟格。
+    diff = np.abs(markers - actual)
+    assert diff.max() <= 16 * max(jitter)
+    assert diff[np.abs(np.arange(301) - 151) > len(jitter)].max() <= 16
+
+
+def test_ten_ms_frames_with_a_recurring_two_ms_excursion(tmp_path):
+    path = tmp_path / "frames.mkv"
+    stamps = [i * 160 + (32 if i % 5 == 3 else 0) for i in range(90)]
+    _write_track(path, stamps, count=160)
+    y, _ = media_decode.decode_media(path)
+    expected = np.repeat((4000 + np.arange(90)) / 32768, 160)
+    np.testing.assert_array_equal(y[:, 0], expected)
+
+
+@pytest.mark.parametrize("rate", [16000, 44100, 48000])
+@pytest.mark.parametrize("radius_ms", [1, 2, 5])
+def test_cumulative_clock_preserves_multiple_real_gaps_under_jitter(rate, radius_ms):
+    rng = np.random.default_rng(1315)
+    lengths = rng.integers(rate // 30, rate // 5, 500)
+    jitter = rng.integers(-radius_ms, radius_ms + 1, len(lengths))
+    jitter[0] = jitter[-1] = 0
+    gaps = np.zeros(len(lengths), dtype=int)
+    gaps[125::125] = rate
+    expected = np.cumsum(np.r_[0, lengths[:-1]] + gaps)
+    stamps = np.rint(expected * 1000 / rate).astype(int) + jitter
+    clock = media_decode._FrameClock(rate)
+    pending = []
+    for i, (stamp, n) in enumerate(zip(stamps, lengths, strict=True)):
+        change = clock.adjustment(int(stamp), Fraction(1, 1000), int(n))
+        media_decode._record_gap(pending, i, change)
+    added = np.zeros_like(gaps)
+    for index, size in pending:
+        added[index] += size
+    error = 1000 * np.cumsum(added - gaps) / rate
+    assert np.max(np.abs(error)) < radius_ms + 2
+    assert abs(error[-1]) < 2
+
+
+def test_immediate_return_from_spurious_out_of_order_timestamp():
+    clock = media_decode._FrameClock(16000)
+    changes = [
+        clock.adjustment(s, Fraction(1, 1000), 1600)
+        for s in [0, 100, 90000, 300, 400, 500, 800]
+    ]
+    assert changes[:2] == [0, 0]
+    assert changes[2] == -changes[3] > 0
+    assert changes[4:] == [0, 0, 3200]

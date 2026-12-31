@@ -23,41 +23,79 @@ class _FrameClock:
         self._tick = Fraction(0)
         self._origin = 0
         self._elapsed = 0
+        self._silence = 0
+        self._last_gap = 0
         self._stamp: int | None = None
         self._length = 0
 
-    def gap_before(
+    def adjustment(
         self, pts: int | None, time_base: Fraction | None, samples: int
     ) -> int:
+        """正值是候选空档，负值撤回同一段时钟中被后续时间戳否定的空档。"""
         if pts is None or time_base is None or time_base <= 0:
             self._stamp = None
             return 0
 
         tick = time_base * self.rate
-        gap = 0
+        delta = 0
         if self._stamp is None or tick != self._tick:
-            self._origin, self._elapsed = pts, 0
+            self._origin, self._elapsed, self._silence = pts, 0, 0
         else:
-            # 两个端点各自有最多半格取整误差。忽略整格内的抖动，
-            # 不按帧长或容器 duration 去推测编码延迟和末帧填充。
+            # 两个端点各自最多半格取整误差。单次跳跃与相对于段首的累计
+            # 位移同时核验，避免粗时间基的取整或恢复时钟的抖动积成静音。
             jitter = max(Fraction(1), tick)
             jump = (pts - self._stamp) * tick - self._length
-            if jump < -jitter:
-                # 时间戳回绕、重叠或回退时保留全部音频，下一帧另起计时。
+            drift = round((pts - self._origin) * tick) - self._elapsed
+            if pts < self._stamp or (pts == self._stamp and self._length > jitter):
+                # 不跨回绕、重复或逆序时间戳估计空档。若刚刚的孤立大跳
+                # 随即返回原时钟，则连这一个尚未证实的候选也一起撤销。
                 self._stamp = None
+                if self._last_gap and abs(drift + self._last_gap) <= jitter:
+                    return -self._last_gap
                 return 0
-            if jump > jitter:
-                # 每次从本段起点计算缺口，避免多处空档累积毫秒取整误差。
-                gap = round((pts - self._origin) * tick) - self._elapsed
-                if gap <= 0 or abs(gap - jump) > jitter + 1:
-                    # 此前的时钟已漂移，不能把历史偏差算在本次跳变里。
-                    gap = round(jump)
-                    self._origin, self._elapsed = pts, 0
-                else:
-                    self._elapsed += gap
+            if drift < -jitter and self._silence:
+                # 即使每次只回摆一个时钟刻度，累计提前也会否定之前的补帧。
+                # 最多撤回本段已经记下的静音，不能删源录音。
+                delta = max(drift, -self._silence)
+            elif jump > jitter and drift > jitter:
+                # 已有同向缓慢漂移时，只填这次明确的间隙。
+                delta = drift if drift <= jump + jitter + 1 else round(jump)
         self._stamp, self._tick, self._length = pts, tick, samples
-        self._elapsed += samples
-        return gap
+        self._elapsed += samples + delta
+        self._silence += delta
+        self._last_gap = max(delta, 0)
+        return delta
+
+
+def _record_gap(gaps: list[tuple[int, int]], index: int, delta: int) -> None:
+    """按时间顺序记录插入位置，回摆先冲销离它最近的空档。"""
+    if delta > 0:
+        gaps.append((index, delta))
+    while delta < 0:
+        at, length = gaps.pop()
+        delta += length
+        if delta > 0:
+            gaps.append((at, delta))
+
+
+def _apply_gaps(
+    chunks: list[np.ndarray], gaps: list[tuple[int, int]], rate: int, channels: int
+) -> list[np.ndarray]:
+    if not gaps:
+        return chunks
+    # 低采样率的输入会展开到 16 kHz 分析缓冲。分配任何空档前先检查累计大小。
+    total = sum(length for _, length in gaps)
+    analysis = (total * 16000 + rate - 1) // rate
+    if max(analysis, total * channels) * np.dtype(np.float32).itemsize > _MAX_GAP_BYTES:
+        raise AudioLoadError("媒体音轨时间戳空档过大，无法安全填充静音")
+    padded = []
+    previous = 0
+    for index, length in gaps:
+        padded.extend(chunks[previous:index])
+        padded.append(np.broadcast_to(np.float32(0), (length, channels)))
+        previous = index
+    padded.extend(chunks[previous:])
+    return padded
 
 
 def _append_audio_frames(frames: list[Any], chunks: list[np.ndarray]) -> None:
@@ -138,7 +176,7 @@ def decode_media_channels(source: Path | bytes) -> tuple[np.ndarray, int, bool |
             resampler: Any = None
             input_signature: tuple[str, str, int] | None = None
             clock: _FrameClock | None = None
-            gap_bytes = 0
+            gaps: list[tuple[int, int]] = []
             for frame in container.decode(stream):
                 if frame.samples <= 0:
                     continue
@@ -174,20 +212,9 @@ def decode_media_channels(source: Path | bytes) -> tuple[np.ndarray, int, bool |
                         else None
                     )
                 if clock is not None:
-                    gap = clock.gap_before(frame.pts, frame.time_base, frame.samples)
-                    if gap:
-                        channels = int(target_layout.nb_channels)
-                        # 低采样率的母带还会展开到 16 kHz 单声道分析缓冲。
-                        analysis = (gap * 16000 + target_rate - 1) // target_rate
-                        gap_bytes += (
-                            max(analysis, gap * channels)
-                            * np.dtype(np.float32).itemsize
-                        )
-                        if gap_bytes > _MAX_GAP_BYTES:
-                            raise AudioLoadError(
-                                "媒体音轨时间戳空档过大，无法安全填充静音"
-                            )
-                        chunks.append(np.broadcast_to(np.float32(0), (gap, channels)))
+                    delta = clock.adjustment(frame.pts, frame.time_base, frame.samples)
+                    if delta:
+                        _record_gap(gaps, len(chunks), delta)
                 may_invert = may_invert and _can_invert_frame(frame)
                 _append_audio_frames(resampler.resample(frame), chunks)
             # 传入 None 表示 flush，把重采样器里残余的样本吐出来。
@@ -200,7 +227,7 @@ def decode_media_channels(source: Path | bytes) -> tuple[np.ndarray, int, bool |
 
     if not chunks:
         raise AudioLoadError("媒体音轨为空")
-    data = np.vstack(chunks)
+    data = np.vstack(_apply_gaps(chunks, gaps, target_rate, chunks[0].shape[1]))
     if data.ndim != 2 or data.shape[0] == 0 or data.shape[1] == 0:
         raise AudioLoadError("媒体音轨为空")
     return data, target_rate, None if may_invert else False
