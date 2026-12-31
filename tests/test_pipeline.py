@@ -6,7 +6,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock
 
 import numpy as np
@@ -20,11 +20,13 @@ from bvr import (
     Decomposer,
     DecompositionConfig,
     ModelError,
+    PipelineCancelledError,
     TimelineProject,
 )
 from bvr.asr.project import write_project_transcript
 from bvr.decomposer.publication import publish_project
 from bvr.models import file_sha256
+from bvr.progress import ProgressEvent
 
 
 def test_decomposer_releases_recording_buffers_after_error_and_success(tmp_path):
@@ -278,12 +280,32 @@ def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(tmp_path)
             identity_review="off",
         )
     )
+    for stage in ("speech", "decode"):
+        cancel = Event()
+        events = []
+
+        def stop(event, stage=stage, cancel=cancel, events=events):
+            events.append(event)
+            if event.stage == stage:
+                cancel.set()
+
+        with pytest.raises(PipelineCancelledError):
+            pipeline.process(
+                wav, tmp_path / "interrupted", progress=stop, cancel=cancel
+            )
+        assert events[-1].stage == stage and all(e.fraction < 1 for e in events)
+        assert not list(tmp_path.iterdir())
+
     expected = None
     samples, rate = sf.read(wav, dtype="float32")
     sources = (wav, (samples, rate), sf.read(wav, dtype="int16"), wav.read_bytes())
     for i, source in enumerate(sources):
         output = tmp_path / f"run-{i}"
-        result = pipeline.process(source, output)
+        events = []
+        result = pipeline.process(source, output, progress=events.append)
+        values = [event.fraction for event in events]
+        assert values == sorted(values) and values.count(1.0) == 1
+        assert events[-1].stage == "publish"
         assert result == json.loads((output / "timeline.asr.json").read_text("utf-8"))
         assert ".bvr-" not in json.dumps(result)
         assert all((output / t["file"]).is_file() for t in result["tracks"])
@@ -473,3 +495,185 @@ def test_ownership_checked_before_and_during_decomposition(
     asr.return_value.transcribe_project.assert_not_called()
     assert protected[0].read_bytes() == b"keep"
     assert not output.exists() and "跳过清理" in caplog.text
+
+
+@pytest.fixture
+def reporting(engines):
+    split, asr = (m.return_value for m in engines)
+    render = split.decompose.side_effect
+    write = asr.transcribe_project.side_effect
+
+    def decompose(*a, progress=None, **kw):
+        if progress is not None:
+            progress(ProgressEvent("prepare", "准备", 0.0))
+            progress(ProgressEvent("speech", "对白", 0.5, "分轨中", True))
+        result = render(*a, **kw)
+        if progress is not None:
+            progress(ProgressEvent("write", "已暂存", 1.0))
+        return result
+
+    def transcribe(path, *, progress=None):
+        if progress is not None:
+            progress(ProgressEvent("decode", "识别", 0.08))
+        result = write(path)
+        if progress is not None:
+            progress(ProgressEvent("decode", "已暂存", 1.0))
+        return result
+
+    split.decompose.side_effect = decompose
+    asr.transcribe_project.side_effect = transcribe
+    return split, asr
+
+
+def test_pipeline_progress_only_completes_after_publish(reporting, tmp_path):
+    pipeline = BVRPipeline()
+    target = tmp_path / "ready"
+    events, visible = [], []
+    cancel = Event()
+
+    def report(event):
+        events.append(event)
+        if event.fraction < 1:
+            assert not target.exists()
+            with pytest.raises(BvrError, match="重入"):
+                pipeline.process("sample.wav", tmp_path / "inner")
+        else:
+            visible.append(
+                json.loads((target / "timeline.asr.json").read_text("utf-8"))
+            )
+            cancel.set()
+            raise RuntimeError("display failed")
+
+    result = pipeline.process("sample.wav", target, progress=report, cancel=cancel)
+    assert visible == [result]
+    assert [e.stage for e in events] == ["prepare", "speech", "decode", "publish"]
+    assert [e.fraction for e in events] == [0.0, 0.4, 0.8144, 1.0]
+    assert events[1].busy and events[1].detail == "分轨中"
+    assert list(tmp_path.iterdir()) == [target]
+    assert pipeline.process("sample.wav", tmp_path / "next") == result
+    assert len(events) == 4
+
+
+@pytest.mark.parametrize("stage", ["prepare", "speech", "decode"])
+@pytest.mark.parametrize("failure", ["cancel", "exception"])
+def test_pipeline_callback_failure_or_cancellation_allows_retry(
+    reporting, tmp_path, stage, failure
+):
+    pipeline = BVRPipeline()
+    target = tmp_path / "target"
+    cancel = Event()
+    seen = []
+
+    def report(event):
+        seen.append(event)
+        if event.stage == stage:
+            if failure == "cancel":
+                cancel.set()
+            else:
+                raise ValueError("display failed")
+
+    with pytest.raises(PipelineCancelledError if failure == "cancel" else ValueError):
+        pipeline.process("sample.wav", target, progress=report, cancel=cancel)
+    assert seen[-1].stage == stage
+    assert not any(e.fraction == 1 for e in seen)
+    assert not list(tmp_path.iterdir())
+    if stage != "decode":
+        reporting[1].transcribe_project.assert_not_called()
+    cancel.clear()
+    pipeline.process("sample.wav", target, cancel=cancel)
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("stage", ["split", "asr"])
+def test_callback_failure_remains_fatal_even_when_child_catches_it(
+    reporting, tmp_path, stage
+):
+    split, asr = reporting
+    method = split.decompose if stage == "split" else asr.transcribe_project
+    original = method.side_effect
+
+    def ignore(*a, progress, **kw):
+        with pytest.raises(OSError):
+            progress(ProgressEvent("speech" if stage == "split" else "decode", "", 0.2))
+        return original(*a, **kw)
+
+    method.side_effect = ignore
+    with pytest.raises(OSError, match="display failed"):
+        BVRPipeline().process(
+            "in.wav",
+            tmp_path / "out",
+            progress=Mock(side_effect=OSError("display failed")),
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_waiting_request_can_cancel_before_holder_finishes(reporting, tmp_path):
+    pipeline = BVRPipeline()
+    started, release, cancel, queued = Event(), Event(), Event(), Event()
+    target = tmp_path / "unused" / "cancelled"
+
+    def hold(event):
+        if event.stage == "speech":
+            started.set()
+            assert release.wait(5)
+
+    def enqueue():
+        queued.set()
+        pipeline.process("in.wav", target, cancel=cancel)
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(
+            pipeline.process, "in.wav", tmp_path / "done", progress=hold
+        )
+        try:
+            assert started.wait(3)
+            next_job = pool.submit(enqueue)
+            assert queued.wait(2)
+            cancel.set()
+            with pytest.raises(PipelineCancelledError):
+                next_job.result(timeout=2)
+            assert not first.done()
+        finally:
+            release.set()
+        first.result(timeout=3)
+    with pytest.raises(PipelineCancelledError):
+        pipeline.process("in.wav", target, cancel=cancel)
+    assert not target.parent.exists()
+    assert reporting[0].decompose.call_count == 1
+
+
+@pytest.mark.parametrize("stage", ["split", "asr"])
+def test_cancel_without_progress_at_child_return(reporting, tmp_path, stage):
+    split, asr = reporting
+    method = split.decompose if stage == "split" else asr.transcribe_project
+    original = method.side_effect
+    cancel = Event()
+
+    def finish(*a, **kw):
+        result = original(*a, **kw)
+        cancel.set()
+        return result
+
+    method.side_effect = finish
+    with pytest.raises(PipelineCancelledError):
+        BVRPipeline().process("in.wav", tmp_path / "cancelled", cancel=cancel)
+    assert not list(tmp_path.iterdir())
+
+
+def test_publish_failure_has_no_completion_event(reporting, tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        "bvr.pipeline._publish_new", Mock(side_effect=OSError("disk full"))
+    )
+    with pytest.raises(OSError, match="disk full"):
+        BVRPipeline().process("in.wav", tmp_path / "target", progress=events.append)
+    assert events and not any(e.fraction == 1 for e in events)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("args", [{"cancel": True}, {"progress": []}])
+def test_invalid_job_controls_rejected_before_inference(engines, tmp_path, args):
+    with pytest.raises(TypeError):
+        BVRPipeline().process("in.wav", tmp_path / "target", **args)
+    engines[0].return_value.decompose.assert_not_called()
+    assert not list(tmp_path.iterdir())

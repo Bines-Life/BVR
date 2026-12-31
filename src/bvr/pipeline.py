@@ -5,16 +5,20 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from tempfile import mkdtemp
-from threading import Lock
+from threading import Event, Lock, local
 from typing import Any
 
 from .audio import AudioInput
 from .decomposer import Decomposer, DecompositionConfig
 from .decomposer.publication import _publish_new
-from .errors import BvrError
+from .errors import BvrError, PipelineCancelledError
 from .models.storage import resolve_models_dir
+from .progress import ProgressCallback, ProgressEvent
 
 
 def _require_new_output(output: Path) -> None:
@@ -63,6 +67,52 @@ def _cleanup(
     )
 
 
+class _Job:
+    """任务持有自己的进度、取消信号和回调故障，不与后续请求共享。"""
+
+    def __init__(self, progress: ProgressCallback | None, cancel: Event | None) -> None:
+        if progress is not None and not callable(progress):
+            raise TypeError("progress 必须是可调用对象")
+        if cancel is not None and not isinstance(cancel, Event):
+            raise TypeError("cancel 必须是 threading.Event")
+        self.progress = progress
+        self.cancel = cancel
+        self.error: Exception | None = None
+
+    def check(self) -> None:
+        if self.error is not None:
+            raise self.error
+        if self.cancel is not None and self.cancel.is_set():
+            self.error = PipelineCancelledError("分轨转写任务已取消")
+            raise self.error
+
+    def report(self, event: ProgressEvent) -> None:
+        # 子任务完成时可能已经写入了暂存文件。等它返回，在调用边界再检查。
+        if event.fraction == 1.0:
+            return
+        self.check()
+        if self.progress is None:
+            return
+        start, span = (0.80, 0.18) if event.stage == "decode" else (0.0, 0.80)
+        value = round(start + span * (event.fraction or 0.0), 4)
+        try:
+            self.progress(replace(event, fraction=value))
+        except Exception as exc:
+            # 部分模型和进度跟踪器会捕获普通异常，不能因而把失败报告成成功。
+            self.error = exc
+            raise
+        self.check()
+
+    def published(self) -> None:
+        if self.progress is not None:
+            try:
+                self.progress(ProgressEvent("publish", "工程已发布", 1.0))
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "工程已发布，完成通知失败", exc_info=True
+                )
+
+
 class BVRPipeline:
     """复用分轨和 ASR 模型，按请求串行生成带字幕的完整工程。
 
@@ -107,26 +157,51 @@ class BVRPipeline:
             stream_semantic=False,
         )
 
+        self._running = local()
+
+    @contextmanager
+    def _serialized(self, job: _Job) -> Iterator[None]:
+        if getattr(self._running, "active", False):
+            raise BvrError("回调不能重入同一个 BVRPipeline 实例")
+        job.check()
+        timeout = -1 if job.cancel is None else 0.05
+        while not self._lock.acquire(timeout=timeout):
+            job.check()
+        try:
+            self._running.active = True
+            job.check()
+            yield
+        finally:
+            self._running.active = False
+            self._lock.release()
+
     def process(
         self,
         source: AudioInput,
         output_dir: Path | str,
         *,
         source_name: str | None = None,
+        progress: ProgressCallback | None = None,
+        cancel: Event | None = None,
     ) -> dict[str, Any]:
         """从文件、编码字节、(PCM, 采样率) 或 AudioData 生成新工程。
 
         返回与 timeline.asr.json 一致的时间线。没有 speech 轨也会成功。
         输出路径已存在时抛出 BvrError。分轨或转写失败时清理本次暂存，
         原异常交给调用方处理。宿主应为各个任务分配独立的输出路径。
+
+        progress 同步接收进度事件。cancel 为本次请求独享的 threading.Event，
+        可在等待、进度更新和阶段切换时取消，发布开始后不再接受取消。
         """
+        job = _Job(progress, cancel)
+        observed = progress is not None or cancel is not None
         requested = Path(output_dir).expanduser().absolute()
         if not requested.name or requested.name == "..":
             raise BvrError(f"请指定新的工程目录：{requested}")
         if isinstance(source, (str, Path)):
             source = Path(source).expanduser().absolute()
         # Decomposer 保存跨阶段的中间状态，不能让两个请求交错执行。
-        with self._lock:
+        with self._serialized(job):
             _require_new_output(requested)
             requested.parent.mkdir(parents=True, exist_ok=True)
             # 必须按文件系统语义解析链接和 ..，否则 tempfile 返回的词法路径
@@ -143,13 +218,25 @@ class BVRPipeline:
             try:
                 staged.mkdir()
                 project_id = staged.lstat()
-                self._decomposer.decompose(source, staged, source_name=source_name)
+                job.check()
+                if observed:
+                    self._decomposer.decompose(
+                        source, staged, source_name=source_name, progress=job.report
+                    )
+                else:
+                    self._decomposer.decompose(source, staged, source_name=source_name)
                 if not (
                     _unchanged(temporary, temp_id) and _unchanged(staged, project_id)
                 ):
                     raise BvrError(f"暂存目录已更改：{temporary}")
                 rendered = True
-                timeline = self._transcriber.transcribe_project(staged)
+                job.check()
+                timeline = (
+                    self._transcriber.transcribe_project(staged, progress=job.report)
+                    if observed
+                    else self._transcriber.transcribe_project(staged)
+                )
+                job.check()
                 if not (
                     _unchanged(requested.parent, parent_id, follow=True)
                     and _unchanged(parent, parent_id)
@@ -158,12 +245,14 @@ class BVRPipeline:
                 ):
                     raise BvrError(f"输出父目录或暂存工程已更改：{requested}")
                 _require_new_output(output)
+                job.check()
                 try:
                     _publish_new(staged, output)
                 except OSError:
                     # 两个进程同时发布到同一路径时，把后到者的冲突统一为 BvrError。
                     _require_new_output(output)
                     raise
+                job.published()
                 return timeline
             finally:
                 _cleanup(temporary, temp_id, project_id, rendered)

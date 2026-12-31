@@ -918,3 +918,69 @@ def test_cli_reports_success_once_and_only_after_stdout(
         else:
             assert ("timeline.asr.json" if project else "猫") in text
     assert (progress_project / "timeline.asr.json").exists() is project
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_project_progress_override_is_local_to_one_call(
+    backend, progress_project, configured
+):
+    outer, inner, default = [], [], []
+    engine = Transcriber(progress=default.append if configured else None)
+    initial = engine.progress_tracker
+    default.clear()
+
+    def report(event):
+        outer.append(event)
+        if len(outer) != 1:
+            return
+        current = engine.progress_tracker
+        engine.transcribe_project(progress_project, write=False)
+        assert engine.progress_tracker is current
+        engine.transcribe_project(progress_project, write=False, progress=inner.append)
+        assert engine.progress_tracker is current
+
+    engine.transcribe_project(progress_project, write=False, progress=report)
+    _check_project_events(outer)
+    _check_project_events(inner)
+    if configured:
+        _check_project_events(default)
+    else:
+        assert not default
+    assert engine.progress_tracker is initial
+
+    with pytest.raises(RuntimeError, match="first"):
+        engine.transcribe_project(
+            progress_project,
+            write=False,
+            progress=Mock(side_effect=RuntimeError("first")),
+        )
+    assert engine.progress_tracker is initial
+    default.clear()
+    engine.transcribe_project(progress_project, write=False)
+    if configured:
+        _check_project_events(default)
+    else:
+        assert not default
+
+
+def test_project_progress_override_is_isolated_between_threads(
+    backend, progress_project
+):
+    engine = Transcriber()
+    first, second = [], []
+
+    def report(event):
+        first.append(event)
+        if len(first) == 1:
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(
+                    engine.transcribe_project,
+                    progress_project,
+                    write=False,
+                    progress=second.append,
+                ).result(timeout=5)
+
+    engine.transcribe_project(progress_project, write=False, progress=report)
+    _check_project_events(first)
+    _check_project_events(second)
+    assert engine.progress_tracker is None
