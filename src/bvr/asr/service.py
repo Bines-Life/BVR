@@ -49,21 +49,6 @@ ASR_STAGES = (
 )
 
 
-def _normalize_pcm(pcm: np.ndarray) -> np.ndarray:
-    """把整数型 PCM 归一化成 float32；浮点输入原样返回。
-
-    有符号整数按满量程缩放，无符号整数再整体平移 -1.0 到 [-1, 1] 区间。
-    """
-    if not np.issubdtype(pcm.dtype, np.integer):
-        return pcm
-    scale = float(2 ** (np.iinfo(pcm.dtype).bits - 1))
-    normalized = pcm.astype(np.float32) / scale
-    # 无符号整数的零点在中间，不减 1.0 会整体偏直流。
-    if np.issubdtype(pcm.dtype, np.unsignedinteger):
-        normalized -= 1.0
-    return normalized
-
-
 def _windows(
     samples: np.ndarray, regions: Iterable[tuple[int, int]]
 ) -> Iterator[tuple[int, int]]:
@@ -171,12 +156,6 @@ class Transcriber:
         """
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
-        if (
-            isinstance(source, tuple)
-            and len(source) == 2
-            and isinstance(source[0], np.ndarray)
-        ):
-            source = (_normalize_pcm(source[0]), source[1])
         regions = (
             None if clips is None else [(c.start_ms * 16, c.end_ms * 16) for c in clips]
         )

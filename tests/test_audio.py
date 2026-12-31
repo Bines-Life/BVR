@@ -12,7 +12,9 @@ import soundfile as sf
 from bvr.audio import (
     AudioData,
     load_audio,
+    load_audio_pair,
     load_master_audio,
+    normalization_parameters,
     normalize_level,
     rms_dbfs,
 )
@@ -34,6 +36,112 @@ def test_stereo_is_downmixed_and_resampled() -> None:
     assert len(audio.samples) == 16000
     assert audio.samples.dtype == np.float32
     assert audio.clipping_ratio == 0.0
+
+
+@pytest.mark.parametrize("dtype", ["i1", ">i2", "i4", "i8", "u1", ">u2", "u4", ">u8"])
+def test_integer_pcm_preserves_levels_and_quiet_samples(dtype, monkeypatch):
+    monkeypatch.setattr("bvr.audio._STAT_CHUNK_SAMPLES", 2)
+    scale = 1 << (8 * np.dtype(dtype).itemsize - 1)
+    zero = scale if np.dtype(dtype).kind == "u" else 0
+    values = [-scale, -scale // 4, -1, 0, 1, scale // 2, scale - 1]
+    pcm = np.array([zero + v for v in values], dtype=dtype)
+    original = pcm.copy()
+    pcm.setflags(write=False)
+    expected = np.array([v / scale for v in values], dtype=np.float32)
+
+    source = (pcm, np.int32(16000))
+    master, analysis = load_audio_pair(source)
+    np.testing.assert_array_equal(master.samples[:, 0], expected)
+    np.testing.assert_array_equal(analysis.samples, expected)
+    np.testing.assert_array_equal(load_master_audio(source).samples, master.samples)
+    np.testing.assert_array_equal(load_audio(source).samples, expected)
+    assert analysis.clipping_ratio == np.mean(np.abs(expected) >= 0.999)
+    np.testing.assert_array_equal(pcm, original)
+
+
+def test_stereo_int16_views_match_decoded_wav(tmp_path):
+    # 与文件解码对照，覆盖非连续视图、不同声道电平和非整数倍重采样。
+    rng = np.random.default_rng(10)
+    pcm = rng.integers(-12000, 12000, size=(4411, 4), dtype=np.int16)[:, ::2]
+    assert not pcm.flags.c_contiguous
+    original = pcm.copy()
+    path = tmp_path / "speech.wav"
+    sf.write(path, pcm, 44100, subtype="PCM_16")
+    master, analysis = load_audio_pair((pcm, 44100))
+    for source in (path, path.read_bytes()):
+        from_file, mono = load_audio_pair(source)
+        np.testing.assert_array_equal(master.samples, from_file.samples)
+        np.testing.assert_array_equal(analysis.samples, mono.samples)
+        assert analysis.clipping_ratio == mono.clipping_ratio == 0.0
+    np.testing.assert_array_equal(pcm, original)
+
+
+def test_float_pair_downmix_precedes_channel_clipping():
+    pcm = np.array([[1.6, -0.2], [-1.5, 0.25]], dtype=np.float64)
+    pcm.setflags(write=False)
+    master, analysis = load_audio_pair((pcm, 16000))
+    np.testing.assert_allclose(master.samples, [[1, -0.2], [-1, 0.25]])
+    np.testing.assert_allclose(analysis.samples, [0.7, -0.625])
+    np.testing.assert_allclose(load_master_audio((pcm, 16000), clip=False).samples, pcm)
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        0,
+        -1,
+        1,
+        999,
+        768001,
+        2147483647,
+        10**400,
+        16000.5,
+        True,
+        np.bool_(True),
+        "16000",
+        None,
+        np.nan,
+    ],
+)
+def test_invalid_rates_are_audio_load_errors(rate):
+    pcm = np.ones(10, np.float32)
+    for load in (load_audio, load_master_audio, load_audio_pair):
+        with pytest.raises(AudioLoadError, match="采样率"):
+            load((pcm, rate))
+    with pytest.raises(AudioLoadError, match="采样率"):
+        load_audio((pcm, 16000), target_rate=rate)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        (np.zeros((3, 0)), 16000),
+        (np.zeros((0, 2)), 16000),
+        (np.zeros(4, dtype=np.complex64), 16000),
+        (np.ones(4, dtype=bool), 16000),
+        AudioData(np.zeros((4, 1)), 16000, 16000),
+        AudioData(np.zeros(4, dtype=np.int16), 16000, 16000),
+    ],
+)
+def test_invalid_pcm_rejected_consistently(source):
+    for load in (load_audio, load_master_audio, load_audio_pair):
+        with pytest.raises(AudioLoadError):
+            load(source)
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_float64_normalization_centers_once_without_mutating_input(
+    writable, monkeypatch
+):
+    monkeypatch.setattr("bvr.audio._STAT_CHUNK_SAMPLES", 2)
+    pcm = np.array([1, 0, 0.5, 0.75, 0.25], dtype=np.float64)
+    original = pcm.copy()
+    pcm.setflags(write=writable)
+    mean, gain, silent = normalization_parameters(pcm)
+    assert mean == 0.5 and not silent
+    np.testing.assert_array_equal(pcm, original)
+    np.testing.assert_allclose(normalize_level(pcm), (original - mean) * gain)
+    np.testing.assert_array_equal(pcm, original)
 
 
 def test_downmix_cleans_and_clips_each_chunk(monkeypatch) -> None:
@@ -65,6 +173,71 @@ def test_audio_data_is_reused_at_target_rate() -> None:
         source_sample_rate=16000,
     )
     assert load_audio(source) is source
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, 1e300])
+@pytest.mark.parametrize("rate", [16000, 44100])
+def test_preprocessed_invalid_samples_rejected_before_resampling(
+    value, rate, monkeypatch
+):
+    monkeypatch.setattr("bvr.audio._STAT_CHUNK_SAMPLES", 2)
+    monkeypatch.setattr(
+        "bvr.audio._resample", lambda *_: pytest.fail("unexpected resample")
+    )
+    data = np.array([0, 0, value], np.float64 if value == 1e300 else np.float32)
+    invalid = AudioData(data, rate, rate)
+    for load in (load_audio, load_master_audio, load_audio_pair):
+        with pytest.raises(AudioLoadError, match="非有限"):
+            load(invalid)
+
+
+@pytest.mark.parametrize(
+    "duration", [np.nan, -np.inf, np.inf, 0.0, -0.1, 0.3, 3, True, "1.0", 10**400]
+)
+def test_preprocessed_invalid_duration_rejected(duration):
+    source = AudioData(
+        np.ones(16000, np.float32), 16000, 16000, source_duration_seconds=duration
+    )
+    with pytest.raises(AudioLoadError, match="来源时长"):
+        load_audio_pair(source)
+
+
+def test_preprocessed_duration_survives_resampling_rounding_and_keeps_overshoot():
+    # 44.1 kHz 原始末帧在重采样后不是整数帧，需保留原始时长。
+    waveform = np.linspace(-0.9, 0.9, 44113, dtype=np.float32)
+    audio = load_audio((waveform, 44100))
+    for target_rate in (8000, 22050, 48000, 16000):
+        audio = load_audio(audio, target_rate=target_rate)
+        assert audio.source_duration_seconds == len(waveform) / 44100
+    pcm = np.full(16003, 1.05, dtype=np.float32)
+    pcm.setflags(write=False)
+    source = AudioData(pcm, 16000, 44100, source_duration_seconds=1.0)
+    master, analysis = load_audio_pair(source)
+    assert analysis is source and analysis.samples is pcm
+    assert analysis.samples.max() > 1 and master.samples.max() == 1
+
+
+def test_preprocessed_resampling_does_not_accumulate_tail_padding():
+    # 互质的低采样率连续向上取整会让末尾累计多出数毫秒。
+    original = np.ones(16001, np.float32)
+    audio = load_audio((original, 16000))
+    for rate in (1001, 1003, 1007, 16000):
+        audio = load_audio(audio, target_rate=rate)
+    assert len(audio.samples) == len(original)
+    assert load_audio(audio) is audio
+
+
+def test_preprocessed_resample_rejects_float32_overflow():
+    source = AudioData(np.full(1000, np.finfo(np.float32).max), 8000, 8000)
+    with pytest.raises(AudioLoadError, match="非有限"):
+        load_audio(source)
+
+
+@pytest.mark.parametrize("rate", [1000, 768000])
+def test_supported_rate_endpoints(rate):
+    pcm = np.ones(3, np.float32)
+    pair = load_audio_pair((pcm, rate), target_rate=rate)
+    assert pair[0].sample_rate == pair[1].sample_rate == rate
 
 
 def test_wav_file_preserves_master_layout(tmp_path) -> None:
