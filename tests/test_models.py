@@ -15,7 +15,7 @@ from bvr import Decomposer, DecompositionConfig
 from bvr.asr import Transcriber
 from bvr.asr import service as asr
 from bvr.decomposer import service as decomposition
-from bvr.errors import ModelChecksumError, ModelUnavailableError
+from bvr.errors import ModelChecksumError, ModelError, ModelUnavailableError
 from bvr.models import (
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
@@ -131,6 +131,25 @@ def test_model_root_bound_before_asr_callbacks(stream_cache, monkeypatch, use_en
     )
 
 
+def test_only_valid_model_paths_may_traverse_dotdot(stream_cache):
+    tmp_path = stream_cache
+    valid = tmp_path / "mounted"
+    valid.mkdir()
+    target = tmp_path / "new" / "cache"
+    assert (
+        storage.resolve_models_dir(valid / ".." / "new" / "cache") == target.resolve()
+    )
+    assert not target.parent.exists()
+    file = tmp_path / "file"
+    file.touch()
+    callback = Mock()
+    for path in (file, file / "..", tmp_path / "missing" / "..", "bad\0"):
+        with pytest.raises(ModelError):
+            Transcriber(models_dir=path, auto_download=False, progress=callback)
+    callback.assert_not_called()
+    asr.SileroSegmenter.assert_not_called()
+
+
 def test_decomposer_binds_gallery_and_model_alias_before_progress(
     stream_cache, monkeypatch
 ):
@@ -170,6 +189,9 @@ def test_decomposer_binds_gallery_and_model_alias_before_progress(
     )
     open_gallery.assert_called_once_with(gallery.resolve())
     assert split.models.campplus.parent == split._models_dir == stream_cache.resolve()
+    unavailable = Decomposer(cfg, models_dir=stream_cache, gallery_path="bad\0")
+    assert unavailable._gallery_warning and unavailable._gallery is None
+    open_gallery.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -223,6 +245,15 @@ def test_stream_requires_valid_vad_even_when_semantic_disabled(
     with pytest.raises(ModelUnavailableError if missing else ModelChecksumError):
         engine.open_stream()
     engine._vad.new_detector.assert_called_once()
+
+
+def test_unreadable_required_vad_stops_before_native_load(stream_cache, monkeypatch):
+    engine = Transcriber(models_dir=stream_cache, auto_download=False)
+    monkeypatch.setattr(storage, "file_sha256", Mock(side_effect=PermissionError))
+    with pytest.raises(ModelError, match="Silero VAD"):
+        engine.open_stream()
+    engine._vad.new_detector.assert_not_called()
+    asr.SemanticAssessor.assert_not_called()
 
 
 def test_offline_missing_cache_is_not_created(tmp_path):

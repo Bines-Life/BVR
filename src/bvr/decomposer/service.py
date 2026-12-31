@@ -170,8 +170,10 @@ class Decomposer(
         gallery = None
         if gallery_path is not None:
             try:
-                gallery = Path(gallery_path).expanduser().resolve(strict=True)
-            except (OSError, RuntimeError):
+                requested = Path(gallery_path).expanduser()
+                if requested.is_file():
+                    gallery = requested.resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
                 pass  # 可选声纹库不可用时，在初始化结束前记录告警。
         self._progress_callback = progress
         self._progress_tracker = (

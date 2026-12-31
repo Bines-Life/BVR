@@ -9,7 +9,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 
-from ..errors import ModelChecksumError, ModelUnavailableError
+from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import (
     ASR_CORE_ASSETS,
     AUDIO_TAGGER_ARCHIVE,
@@ -71,7 +71,10 @@ def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) ->
 
 def verify_stream_vad(root: Path) -> None:
     """每个流都要从磁盘新建检测器，只复验它实际读取的权重。"""
-    _ensure_file(SILERO_VAD_MODEL, root, False, "bvr models download --asr-only")
+    try:
+        _ensure_file(SILERO_VAD_MODEL, root, False, "bvr models download --asr-only")
+    except OSError as exc:
+        raise ModelError(f"无法读取 Silero VAD 模型：{exc}") from exc
 
 
 def stream_semantic_files(root: Path) -> tuple[Path, Path] | None:
