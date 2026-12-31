@@ -777,3 +777,53 @@ def test_constructor_callback_cannot_start_a_partial_instance(engine, tmp_path):
 
     partial.__init__(engine.config, progress=progress)
     assert checked and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "main_pruned,music_first", [(False, False), (True, False), (True, True)]
+)
+def test_local_phrase_retry_cannot_change_full_background_review(
+    engine, tmp_path, monkeypatch, main_pruned, music_first
+):
+    engine.config = replace(
+        engine.config,
+        single="all",
+        num_speakers=-1,
+        enable_music_separation=False,
+        enable_event_tracks=True,
+    )
+    audio = _tone(210, 0.1, 3)
+    probes = []
+    local_pruned = music_first or not main_pruned
+
+    def classify(samples, rate):
+        probes.append(len(samples))
+        return {"Speech": 0.97}
+
+    def conventional(x):
+        engine._review_pruned_background = (
+            main_pruned if len(x) == len(audio) else local_pruned
+        )
+        if music_first and len(x) == len(audio):
+            engine._music_first_state = object()
+        return [], np.zeros_like(x), []
+
+    def phrase_probe(e, mixture, candidates, residual):
+        # retry_phrases 也会跑常规提取，但局部结果没有通过后续复核。
+        e._extract_conventional_speech_tracks(mixture[:16000])
+        assert e._review_pruned_background is local_pruned
+
+    # 音乐优先内部做过常规分离时，后续退出音乐路由也不能借用该子任务的标志。
+    def clear_music(e, master, mixture, gain, candidates, residual):
+        e._music_first_state = None
+        return candidates, residual
+
+    engine._semantic = SimpleNamespace(probabilities=classify)
+    engine._extract_conventional_speech_tracks = conventional
+    monkeypatch.setattr(service, "recover_music_overlap", clear_music)
+    monkeypatch.setattr(service, "recover_mono", phrase_probe)
+    project = engine.decompose((audio, 16000), tmp_path)
+    review = main_pruned and not music_first
+    assert ("possible_unresolved_speech_in_background" in project.warnings) is review
+    assert probes == ([32000, 32000] if review else [])
+    assert not engine._review_pruned_background

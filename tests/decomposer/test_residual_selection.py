@@ -77,6 +77,21 @@ def crowded():
     return engine, state, first, second, peel
 
 
+@pytest.mark.parametrize("pruned", [False, True])
+def test_only_unrestored_pruning_requests_a_background_check(crowded, pruned):
+    engine, state, first, second, peel = crowded
+    engine.config = replace(engine.config, num_speakers=2)
+    engine._assign_known_identities = lambda tracks: []
+    if not pruned:
+        state.candidates = [first, second]
+    before = state.residual.copy()
+    selected, residual, _ = engine._finalize_conventional_candidates(state)
+    assert len(selected) == 2
+    assert engine._review_pruned_background is pruned
+    assert any(c is peel for c in selected) is pruned
+    np.testing.assert_array_equal(residual, before)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_anonymous_selection_restores_second_voice_before_identity(crowded, reverse):
     engine, state, first, second, peel = crowded
@@ -93,6 +108,7 @@ def test_anonymous_selection_restores_second_voice_before_identity(crowded, reve
     engine._assign_known_identities = identities
     selected, residual, _ = engine._finalize_conventional_candidates(state)
     assert len(selected) == len(seen) == 2
+    assert not engine._review_pruned_background
     assert selected[0] is first and selected[1].audio is second.audio
     assert selected[1].origins == (*second.origins, "sepformer:residual_review")
     assert seen[0] is first and seen[1] is selected[1]

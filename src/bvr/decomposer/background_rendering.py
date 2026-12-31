@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+import time
+from collections.abc import Iterable, Iterator
+
 import numpy as np
 
 from ..audio import (
+    _resample,
     rms_dbfs,
 )
-from ..errors import ModelError
+from ..errors import AudioLoadError, ModelError
+from ..progress import ProgressTracker
 from ..soundscape import (
     EventRegion,
     SoundscapeAnalyzer,
@@ -29,9 +35,112 @@ from .types import (
     _RenderedTrack,
 )
 
+SPEECH_IN_BACKGROUND = "possible_unresolved_speech_in_background"
+
+
+def _has_background_speech(
+    frames: Iterable[SoundscapeFrame],
+    samples: np.ndarray,
+    rate: int,
+    gain: float,
+    min_seconds: float,
+    *,
+    dc: float = 0.0,
+) -> bool:
+    """按原始电平累计不重叠的时间格。只还原当前格，避免逐帧复制整段。"""
+    # 分散时间格的浮点秒差相加会在 1.5 秒边缘漏掉一个判定。
+    evidence_samples = 0
+    safe_gain = gain if gain > 1e-12 else 1.0
+    for frame in frames:
+        if not (
+            0.65 <= frame.speech_probability <= 1.0
+            and frame.speech_probability > frame.confidence + 0.10
+        ):
+            continue
+        first = max(0, round(frame.start * rate))
+        last = min(len(samples), round(frame.end * rate))
+        if last <= first:
+            continue
+        block = samples[first:last]
+        if dc:
+            block = np.subtract(block, dc, dtype=np.float32)
+        level = rms_dbfs(block if safe_gain == 1.0 else block / safe_gain)
+        if level is not None and level >= -55.0:
+            evidence_samples += last - first
+            if evidence_samples / rate >= max(1.5, min_seconds):
+                return True
+    return False
+
 
 class BackgroundRenderingMixin(_DecomposerContext):
     """负责残差背景分类、音乐/人声分离以及生成各条背景轨道的混入类喵。"""
+
+    def _export_has_speech(
+        self, audio: np.ndarray, source_rate: int, gain: float, dc: float
+    ) -> bool:
+        """仅诊断最终母带减去已导出人声后的背景，绝不修改写盘波形。"""
+        cfg = self.config
+        minimum = cfg.min_speaker_track_seconds
+        if self._semantic is None or len(audio) / source_rate < max(1.5, minimum):
+            return False
+        self._progress_update("write", None, "正在复核导出背景中的语音")
+        try:
+            aligned = _resample(audio, source_rate, self.sample_rate)
+        except AudioLoadError:
+            logging.getLogger(__name__).warning("背景语音复核重采样失败", exc_info=True)
+            return False
+        # 原电平峰值已低于告警的 RMS 门槛时，不再调用标签模型。
+        peak = max(abs(float(aligned.min()) - dc), abs(float(aligned.max()) - dc))
+        if not np.isfinite(peak) or peak < 10 ** (-55.0 / 20):
+            return False
+        analyzer = SoundscapeAnalyzer(
+            self._semantic,
+            window_seconds=cfg.event_window_seconds,
+            hop_seconds=cfg.event_hop_seconds,
+            confidence_threshold=cfg.event_threshold,
+        )
+
+        def frames() -> Iterator[SoundscapeFrame]:
+            stream = analyzer._iter_frames(
+                aligned, self.sample_rate, normalization=(dc, gain)
+            )
+            index = 0
+            last_update = 0.0
+            while True:
+                try:
+                    frame = next(stream, None)
+                except (
+                    ModelError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    OverflowError,
+                    AttributeError,
+                ):
+                    logging.getLogger(__name__).warning(
+                        "背景语音复核失败", exc_info=True
+                    )
+                    return
+                if frame is None:
+                    return
+                # 不同窗使用不同的进度消息，避免去重吞掉长任务的取消检查。
+                # 回调可取消工程或抛出异常，不能被可选的标签检查捕获。
+                index += 1
+                now = time.monotonic()
+                if (
+                    index == 1
+                    or now - last_update >= ProgressTracker.MIN_INTERVAL_SECONDS
+                ):
+                    self._progress_update(
+                        "write", None, f"正在复核导出背景中的语音（第 {index} 窗）"
+                    )
+                    last_update = now
+                yield frame
+
+        return _has_background_speech(
+            frames(), aligned, self.sample_rate, 1.0, minimum, dc=dc
+        )
 
     def _background_tracks(
         self,
@@ -418,26 +527,14 @@ class BackgroundRenderingMixin(_DecomposerContext):
                     ),
                     render_mode=RenderMode.REGION_SLICE,
                 )
-        # 安全除数，gain 极小也保护一下
-        safe_gain = gain if gain > 1e-12 else 1.0
-        speech_evidence_seconds = 0.0
-        for frame in frames:
-            # 只认「语音概率高且明显压过当前类别置信度」的帧，防止背景音乐误报
-            if not (
-                frame.speech_probability >= 0.65
-                and frame.speech_probability > frame.confidence + 0.10
-            ):
-                continue
-            frame_level = _active_rms_dbfs(
-                residual_scaled / safe_gain,
-                self.sample_rate,
-                [(frame.start, frame.end)],
-            )
-            if frame_level is not None and frame_level >= -55.0:
-                speech_evidence_seconds += frame.end - frame.start
-        # 背景里漏掉的语音证据超过 1.5 秒且达到单轨最短时长，就发告警
-        if speech_evidence_seconds >= max(1.5, cfg.min_speaker_track_seconds):
-            warnings.append("possible_unresolved_speech_in_background")
+        if _has_background_speech(
+            frames,
+            residual_scaled,
+            self.sample_rate,
+            gain,
+            cfg.min_speaker_track_seconds,
+        ):
+            warnings.append(SPEECH_IN_BACKGROUND)
         # music-first 还有未归类的人声区间，也提醒一下
         if music_first is not None and any(
             end - start > 0.0 for start, end in music_first.unclassified_intervals

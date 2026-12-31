@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
 
-from ._audio_clock import integer, sample_grid, seconds
+from ._audio_clock import finite_real, integer, sample_grid, seconds
 from ._soundscape_taxonomy import family_scores
 from .audio import _sample_rate
 from .semantic import SemanticAssessor
@@ -78,6 +78,16 @@ class SoundscapeAnalyzer:
         sample_rate: int = 16000,
     ) -> list[SoundscapeFrame]:
         """按步长输出每个时间格子的 ``SoundscapeFrame``，音频为空返回空列表喵。"""
+        return list(self._iter_frames(samples, sample_rate))
+
+    def _iter_frames(
+        self,
+        samples: np.ndarray,
+        sample_rate: int,
+        *,
+        normalization: tuple[float, float] | None = None,
+    ) -> Iterator[SoundscapeFrame]:
+        """沿用同一时钟和窗口，只有告警复核可以在证据充足时提前结束。"""
         native = isinstance(self.assessor, SemanticAssessor)
         if native:
             sample_rate = _sample_rate(sample_rate)
@@ -94,16 +104,31 @@ class SoundscapeAnalyzer:
         # 整数时间格避免浮点除法在末尾多算一帧。首尾窗口尽量使用真实音频，
         # 补零只送入模型，标签和进度仍严格按原始采样时钟输出。
         frame_count = (len(audio) + hop - 1) // hop
-        result: list[SoundscapeFrame] = []
         for index in range(frame_count):
             left = index * hop
             right = min(len(audio), left + hop)
             first = max(0, min(len(audio) - target, round((left + right - target) / 2)))
             window = audio[first : first + target]
+            if normalization is not None:
+                # 导出背景沿用混音的直流和增益。只复制当前窗口，补零不参与归一化。
+                dc, gain = normalization
+                window = np.subtract(window, dc, dtype=np.float32)
+                window *= gain
             if len(window) < target:
                 # 首尾窗口不足整窗时补零，模型输入长度必须固定。
                 window = np.pad(window, (0, target - len(window)))
             probabilities = self.assessor.probabilities(window, sample_rate)
+            # 额外复核须有可靠的竞争分数，损坏或非有限值不能当作无干扰。
+            if normalization is not None and (
+                not isinstance(probabilities, dict)
+                or any(
+                    not isinstance(label, str)
+                    or not label.strip()
+                    or not 0 <= finite_real(score, "标签概率") <= 1
+                    for label, score in probabilities.items()
+                )
+            ):
+                raise ValueError("导出背景的标签概率无效")
             scores = family_scores(probabilities)
             # speech 单独拎出来汇报，不参与后面「非语音 family」的竞争。
             speech = scores.pop("speech")
@@ -115,20 +140,17 @@ class SoundscapeAnalyzer:
                     :5
                 ]
             )
-            result.append(
-                SoundscapeFrame(
-                    start=left / sample_rate,
-                    end=right / sample_rate,
-                    family=family,
-                    confidence=float(confidence),
-                    speech_probability=float(speech),
-                    events=ranked_events,
-                    scores=tuple(scores.items()),
-                )
+            yield SoundscapeFrame(
+                start=left / sample_rate,
+                end=right / sample_rate,
+                family=family,
+                confidence=float(confidence),
+                speech_probability=float(speech),
+                events=ranked_events,
+                scores=tuple(scores.items()),
             )
             if self.progress is not None:
                 self.progress(index + 1, frame_count)
-        return result
 
 
 def smooth_and_merge_frames(frames: list[SoundscapeFrame]) -> list[EventRegion]:

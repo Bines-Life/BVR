@@ -54,6 +54,11 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 state.candidates, state.estimated_target
             )
             restored = recover_displaced_speaker(self, state, chosen)
+            # 旧残差仍用于分离和事件判断。普通裁剪未把淘汰的候选放回，
+            # 写出时另外核对实际背景。已恢复的候选下方会直接刷新残差。
+            self._review_pruned_background = restored is None and len(chosen) < len(
+                state.candidates
+            )
             state.candidates = restored if restored is not None else chosen
             if state.prefer_diarization_extraction:
                 self._refine_diarization_tracks(state)

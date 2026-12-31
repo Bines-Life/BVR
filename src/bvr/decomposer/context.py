@@ -48,6 +48,7 @@ class _DecomposerContext:
     _segmenter: SileroSegmenter
     _background_denoiser: GtcrnDenoiser | None = None
     _pending_speech_bus: np.ndarray | None = None
+    _review_pruned_background: bool = False
     _semantic: SemanticAssessor | None
     _diarizer: SherpaDiarizer | None
     _extractor: TargetSpeakerExtractor | None
