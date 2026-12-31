@@ -111,6 +111,13 @@ class ProgressTracker:
         self._last_emitted = 0.0
         self._last_signature: tuple[object, ...] | None = None
 
+    def fork(self, *, completed: Sequence[str] = ()) -> ProgressTracker:
+        """沿用回调和阶段权重，为独立任务重建进度，不重复发送已完成阶段的事件。"""
+        task = ProgressTracker(self._callback, tuple(self._stages.values()))
+        task._completed.update(key for key in completed if key in task._stages)
+        task._overall = sum(task._weights[key] for key in task._completed) / task._total
+        return task
+
     @property
     def active_stage(self) -> str | None:
         """当前正在进行的阶段键，没有则为 ``None``喵。"""
@@ -143,9 +150,11 @@ class ProgressTracker:
             return
         self._active = key
         self._completed.add(key)
-        self._emit(key, 1.0, detail=detail, force=True)
-        if self._active == key:
-            self._active = None
+        try:
+            self._emit(key, 1.0, detail=detail, force=True)
+        finally:
+            if self._active == key:
+                self._active = None
 
     def _overall_for(self, key: str, fraction: float | None) -> float:
         if fraction is None:

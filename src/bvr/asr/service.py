@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from math import isfinite
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 from typing import Any
 from unicodedata import category
 
@@ -77,6 +77,8 @@ def _windows(
 class Transcriber:
     """只加载一次 SenseVoiceSmall 和 Silero；所有对外时间都是毫秒喵。"""
 
+    _project_progress: local | None = None
+
     def __init__(
         self,
         *,
@@ -103,6 +105,7 @@ class Transcriber:
             ProgressTracker(progress, ASR_STAGES) if progress is not None else None
         )
         if self._tracker is not None:
+            self._project_progress = local()
             self._tracker.start("prepare", detail="正在检查模型文件")
             self._tracker.update("prepare", None, detail="正在检查或下载模型")
         # 单次推理上限 30 秒，和 `_windows` 的切分阈值保持一致。
@@ -150,8 +153,8 @@ class Transcriber:
 
     @property
     def progress_tracker(self) -> ProgressTracker | None:
-        """返回本实例的进度跟踪器；未传入进度回调时为 ``None``喵。"""
-        return self._tracker
+        """工程转写期间返回当前线程的任务进度，其他时候返回初始化跟踪器。"""
+        return getattr(self._project_progress, "tracker", None) or self._tracker
 
     def transcribe(
         self,
@@ -377,4 +380,13 @@ class Transcriber:
         self, project: Path | str, *, write: bool = True
     ) -> dict[str, Any]:
         """返回带逐轨字幕的工程。默认写出 timeline.asr.json，write=False 时只读。"""
-        return write_project_transcript(self, Path(project).expanduser(), write=write)
+        path = Path(project).expanduser()
+        if self._project_progress is None or self._tracker is None:
+            return write_project_transcript(self, path, write=write)
+        # 同一回调可以发起嵌套转写，也可以等待另一个线程完成不同工程。
+        parent = getattr(self._project_progress, "tracker", None)
+        self._project_progress.tracker = self._tracker.fork(completed=("prepare",))
+        try:
+            return write_project_transcript(self, path, write=write)
+        finally:
+            self._project_progress.tracker = parent

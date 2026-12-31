@@ -108,3 +108,24 @@ def test_stderr_progress_structured_and_human_modes() -> None:
     assert "正在转写字幕 · 第 1/4 段  25%" in output
     assert "正在转写字幕 · 等待模型  …" in output
     assert output.endswith("\n")
+
+
+def test_fork_starts_with_completed_weight_and_independent_state():
+    events = []
+    tracker = ProgressTracker(
+        events.append,
+        (ProgressStage("prepare", "准备", 2), ProgressStage("decode", "转写", 8)),
+    )
+    tracker.finish("prepare")
+    tracker.finish("decode")
+    events.clear()
+    first = tracker.fork(completed=("prepare",))
+    second = tracker.fork(completed=("prepare",))
+    assert events == []
+    first.update("decode", None)
+    first.finish("decode")
+    second.start("decode")
+    tracker.start("decode")
+    assert [e.fraction for e in events] == [0.2, 1.0, 0.2]
+    assert events[0].busy and second.active_stage == "decode"
+    assert tracker.active_stage is first.active_stage is None
