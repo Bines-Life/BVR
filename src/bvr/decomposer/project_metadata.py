@@ -12,6 +12,7 @@ from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .reflected_dialogue import ORIGIN as REFLECTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
@@ -95,6 +96,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if music_first is not None
                 else STEREO_ORIGIN
                 if any(STEREO_ORIGIN in c.origins for c in candidates)
+                else REFLECTED_ORIGIN
+                if any(REFLECTED_ORIGIN in c.origins for c in candidates)
                 else ECHO_ORIGIN
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
                 else TURN_ORIGIN

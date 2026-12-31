@@ -28,6 +28,7 @@ from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .overlap_complement import WEAK_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .reflected_dialogue import ORIGIN as REFLECTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
@@ -167,6 +168,10 @@ class SpeechRenderingMixin(_DecomposerContext):
             if STEREO_ORIGIN in candidate.origins:
                 notes.append(
                     "two independent overlapping voices verified at distinct stereo positions"
+                )
+            elif REFLECTED_ORIGIN in candidate.origins:
+                notes.append(
+                    "speech recovered from the accompaniment estimate after echo and identity checks"
                 )
             elif ECHO_ORIGIN in candidate.origins:
                 notes.append(
@@ -324,14 +329,19 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)
                 )
-            if CONTINUOUS_MUSIC_ORIGIN in candidate.origins:
+            if (
+                CONTINUOUS_MUSIC_ORIGIN in candidate.origins
+                or REFLECTED_ORIGIN in candidate.origins
+            ):
                 models.extend(
                     (
                         "silero-vad",
                         "audio-tagger",
                         "pyannote-segmentation-3.0",
                         "spleeter",
-                        "convtasnet-libri3mix-16k",
+                        "convtasnet-libri2mix-16k"
+                        if REFLECTED_ORIGIN in candidate.origins
+                        else "convtasnet-libri3mix-16k",
                         "eres2net_base",
                         "wespeaker_en_r34_lm",
                     )

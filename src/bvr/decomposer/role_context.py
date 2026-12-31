@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 
 from .context import _DecomposerContext
@@ -11,8 +13,15 @@ from .sung_evidence import consistent_role, scores
 ORIGIN = "audioset:context_checked_dialogue"
 
 
-def contextual_speech(engine: _DecomposerContext, audio: np.ndarray) -> bool:
+def contextual_speech(
+    engine: _DecomposerContext,
+    audio: np.ndarray,
+    *,
+    score: Callable[[_DecomposerContext, np.ndarray], dict[str, float]] | None = None,
+) -> bool:
     """带上下文地多次打分，确认整段是 speech、没有藏着唱歌或别的类别喵。"""
+    if score is None:
+        score = scores
     rate, n = engine.sample_rate, len(audio)
     # 不到 2 秒连一个上下文窗口都凑不出来，直接判否
     if n < 2 * rate:
@@ -27,7 +36,7 @@ def contextual_speech(engine: _DecomposerContext, audio: np.ndarray) -> bool:
     # 保留录音本身的时间（包括停顿）。两侧加了上下文以后，speech 必须在每一段都赢，
     # 而不是平均赢就可以。
     for a, b in dict.fromkeys([(0, n), *((int(i), int(i) + width) for i in starts)]):
-        s = scores(engine, audio[a:b])
+        s = score(engine, audio[a:b])
         # speech 至少 0.78、singing 低于 0.18，其他类别也不能追到 speech - 0.30 以内
         if (
             s["speech"] < 0.78
@@ -37,7 +46,7 @@ def contextual_speech(engine: _DecomposerContext, audio: np.ndarray) -> bool:
             return False
     # 别让较长的 speech 上下文把中间一小段切去唱歌给盖住了
     for chunk in np.array_split(audio, max(2, round(n / (2 * rate)))):
-        s = scores(engine, chunk)
+        s = score(engine, chunk)
         if s["singing"] >= 0.35 and s["singing"] >= s["speech"] - 0.10:
             return False
     return True
