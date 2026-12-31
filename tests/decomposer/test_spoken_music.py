@@ -26,7 +26,7 @@ def trial():
     )
     engine._diarizer = SimpleNamespace(
         local_activity=lambda layers, _: (
-            np.ones((len(layers), 150, 1)),
+            np.tile([1, 0, 0], (len(layers), 150, 1)),
             np.arange(150) * 320 + 160,
             0.02,
         )
@@ -220,14 +220,14 @@ def test_single_speaker_observations_must_agree_on_the_actual_samples(trial, iss
 
     def observe(layers, offset):
         centers = 160 + 320 * np.arange(150)
-        labels = np.ones((1, 150, 1))
+        labels = np.tile([1.0, 0.0, 0.0], (1, 150, 1))
         match issue:
             case "disjoint":
                 labels[:] = 0
                 if offset:
-                    labels[0, -10:] = 1
+                    labels[0, -10:, 0] = 1
                 else:
-                    labels[0, :10] = 1
+                    labels[0, :10, 0] = 1
             case "tails":
                 labels[0, 7:] = 0
             case "partial":
@@ -241,8 +241,7 @@ def test_single_speaker_observations_must_agree_on_the_actual_samples(trial, iss
             case "irregular":
                 centers[3] += 5
             case "overlap_slot":
-                labels = np.repeat(labels, 2, axis=2)
-                labels[0, 1:, 1] = 0
+                labels[0, 0, 1] = 1
             case "nan":
                 labels[0, 2, 0] = np.nan
             case "oversize":

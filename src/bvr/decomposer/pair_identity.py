@@ -19,12 +19,15 @@ def verified_owner(
     models, _ = engine._identity_models()
     if models is None or len(models) != 2:
         return None
+    if not all(callable(getattr(m, "embed", None)) for m in models):
+        return None
     nets = [m.embed for m in models]
     rate = engine.sample_rate
 
     def vectors(x: np.ndarray) -> np.ndarray:
         v = model_vectors(nets, normalize_level(x), rate)
-        if not np.isfinite(v).all() or np.min(np.linalg.norm(v, axis=1)) < 1e-5:
+        norms = np.linalg.norm(v, axis=1)
+        if not np.isfinite(norms).all() or np.min(norms) < 1e-5:
             raise ValueError("声纹无效")
         return v
 

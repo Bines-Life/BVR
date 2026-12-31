@@ -309,3 +309,34 @@ def test_silence_valid_residual_not_invalid_floats(scene):
     assert rd._retained(scene.e, old, tracks, residual)
     residual[123] = np.nan
     assert not rd._retained(scene.e, old, tracks, residual)
+
+
+@pytest.mark.parametrize("part", [slice(65, 135), slice(3, None), slice(None, -3)])
+def test_limited_grid_cannot_rule_out_a_new_speaker(scene, part):
+    centers = 160 + np.arange(200) * 320
+    scene.e._diarizer.local_activity = lambda *_: (
+        scene.labels[:, part],
+        centers[part],
+        0.02,
+    )
+    assert scene.run() is None
+
+
+def test_missing_slot_or_inconsistent_hop(scene):
+    centers = 160 + np.arange(200) * 320
+    for reading in (
+        (scene.labels[:, :, :2], centers, 0.02),
+        (scene.labels, centers, 0.02001),
+        (scene.labels, centers, None),
+        (scene.labels, centers),
+    ):
+        scene.e._diarizer.local_activity = lambda *_, value=reading: value
+        assert scene.run() is None
+
+
+@pytest.mark.parametrize(
+    "bad", [None, 1.0, np.empty(0), np.zeros((2, 2)), np.array(["bad"]), np.array(1.2)]
+)
+def test_invalid_identity_output_keeps_tracks(scene, bad):
+    scene.e._review_embedders[1].embed = lambda *_: bad
+    assert scene.run() is None

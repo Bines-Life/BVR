@@ -27,6 +27,15 @@ _MAX_TURNS = 24
 def model_vectors(nets, audio, rate):
     """Zero-padding unequal model dimensions does not change any within-model cosine."""
     vectors = [net(audio, rate) for net in nets]
+    if not vectors or any(
+        not isinstance(v, np.ndarray)
+        or v.ndim != 1
+        or v.size == 0
+        or v.dtype.kind not in "fiu"
+        or not np.isfinite(v).all()
+        for v in vectors
+    ):
+        raise ValueError("复核模型未返回有效的一维声纹向量")
     size = max(map(len, vectors))
     return np.stack([np.pad(v, (0, size - len(v))) for v in vectors])
 
