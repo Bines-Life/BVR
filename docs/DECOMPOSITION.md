@@ -68,6 +68,38 @@ PROJECT_DIR/
 7. **背景与事件分类**：对剩余背景用 AudioSet 按 2 秒窗口分类为 music、singing、animal、environment 和 unknown；`background = master - Σ speech.* - music.vocals`，`music.wav` 是伴奏平行视图。
 8. **渲染与记录**：输出母带、全部轨道和 `timeline.json`，并记录实际路由、模型来源、告警和门控统计。
 
+## 已确认单人录音
+
+宿主已确认只有一位说话人、只需要语音与剩余背景时，可以显式关闭三种分轨模型。先准备本地模型，接着运行以下命令。输出目录应为新目录。
+
+```bash
+bvr decompose recording.wav --out solo --offline --single speech \
+  --num-speakers 1 --no-diarization --no-target-extraction --no-blind-separation
+bvr transcribe solo --offline
+```
+
+也可以通过 Python 一次生成工程和字幕。
+
+```python
+from bvr import BVRPipeline, DecompositionConfig
+
+config = DecompositionConfig(
+    auto_download=False,
+    single="speech",
+    num_speakers=1,
+    enable_diarization=False,
+    enable_target_extraction=False,
+    enable_blind_speaker_separation=False,
+)
+result = BVRPipeline(config).process("recording.wav", "solo-asr")
+```
+
+仅设置 `max_speakers=1`、缺少可选模型或开启声纹库引导、连续分轨、拥挤对白复核、影视歌声复核或对白缺口恢复时，都不会启用这条路径。检测到语音后，`metadata.separation_route` 为 `silero:single_speaker`。未传声纹库时 `speaker_id` 留空。提供声纹库仍须匹配通过才能命名。
+
+Silero 先检测语音活动。默认每条轨累计至少 0.6 秒，Python 处理短指令可设置 `min_speaker_track_seconds=0.3`，更短的声音仍可能被 VAD 滤掉。通过时长、电平和声纹分析后，每段两端最多保留 200 毫秒上下文，受 `diarization_boundary_padding_seconds` 限制。重叠的区间会合并，靠得近的语句在转写时可能共用一个识别窗口。没有通过检查的语音时，工程没有语音轨。
+
+这里没有进行说话人数验证。未加载语义分类器时，轨道 `confidence=1.0` 表示通过候选筛选，不能当作身份或人数的概率。持续窄带噪声会经过频谱与音高复核，变速电机、歌声仍可能产生错误字幕，窄带语音亦可能漏检。多人、重叠对白和同时响起的背景声会留在同一段里。对来源不明的录音，建议保留默认自动分轨。
+
 ## 两人上限下的候选复核
 
 设置 `max_speakers=2` 且自动估计为两人时，较长的低频残余有时会挤掉较短的发言。常规分轨会复核这种情况。恢复原候选要求两个原始说话人原型分别与两路人声匹配，首尾声纹稳定，而且被挤掉的一路能解释另一人之外至少四分之一的有效信号功率。

@@ -12,6 +12,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..errors import BvrError
+from . import single_vad
 from .audio_ops import _relative_rms
 from .constants import (
     _LONG_TWO_SPEAKER_DIARIZATION_MIN_SECONDS,
@@ -161,6 +162,17 @@ class SpeechRoutingMixin(_DecomposerContext):
         """常规路径的四步流水线：建状态、跑前端、盲剥离、收集并收尾喵。"""
         self._conventional_progress(0.0, "正在准备常规语音分轨")
         state = self._initialize_conventional_state(mixture_scaled)
+        if single_vad.requested(self.config):
+            self._conventional_progress(0.20, "正在检测单人语音区间")
+            candidate = self._analyze_candidate(mixture_scaled, single_vad.ORIGIN)
+            if candidate is not None:
+                candidate = single_vad.prepare(
+                    candidate, mixture_scaled, self.sample_rate, self.config
+                )
+            if candidate is not None:
+                state.candidates.append(candidate)
+                state.residual -= candidate.audio
+            return self._finalize_conventional_candidates(state)
         self._conventional_progress(0.20, "正在用盲分离提取说话人")
         self._run_sepformer_frontends(state)
         self._conventional_progress(0.62, "正在剥离残差中的说话人")

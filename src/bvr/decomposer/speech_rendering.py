@@ -14,6 +14,7 @@ from ..timeline import (
     TrackKind,
 )
 from ..types import SemanticAssessment
+from . import single_vad
 from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
@@ -319,6 +320,9 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.append("gtcrn")
             if ECHO_TURN_ORIGIN in candidate.origins:
                 models.append("sepformer-libri3mix")
+            if single_vad.ORIGIN in candidate.origins:
+                models.append("silero-vad")
+                notes.append("single speaker specified by caller, overlapping voices remain mixed")
             if SOLO_ORIGIN in candidate.origins:
                 models.extend(
                     (
