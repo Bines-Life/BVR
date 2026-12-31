@@ -44,6 +44,42 @@ def pinned_asr(tmp_path_factory):
 
 
 @pytest.mark.integration
+def test_real_media_timestamp_gap_keeps_second_phrase_aligned(pinned_asr, tmp_path):
+    from fractions import Fraction
+
+    import av
+
+    root, wav = pinned_asr
+    x, sr = sf.read(wav, dtype="int16")
+    gap = round(sr * 1.3)
+    path = tmp_path / "meeting.mkv"
+    with av.open(str(path), "w") as container:
+        output = container.add_stream("pcm_s16le", rate=sr)
+        output.layout = "mono"
+        for stamp in (0, len(x) + gap):
+            frame = av.AudioFrame.from_ndarray(x[None, :], format="s16", layout="mono")
+            frame.sample_rate = sr
+            frame.pts = stamp
+            frame.time_base = Fraction(1, sr)
+            for packet in output.encode(frame):
+                container.mux(packet)
+        for packet in output.encode():
+            container.mux(packet)
+
+    engine = Transcriber(models_dir=root, auto_download=False, num_threads=2)
+    padded = np.concatenate((x, np.zeros(gap, dtype=x.dtype), x))
+    expected = engine.transcribe((padded, sr))
+    assert len(expected) == 2
+    assert expected[1].start_ms > (len(x) + gap) * 1000 / sr
+    assert engine.transcribe(path) == engine.transcribe(path.read_bytes()) == expected
+    second = [
+        TimelineClip(round((len(x) + gap) * 1000 / sr), round(len(padded) * 1000 / sr))
+    ]
+    selected = engine.transcribe(path, clips=second)
+    assert selected and selected == engine.transcribe((padded, sr), clips=second)
+
+
+@pytest.mark.integration
 def test_relative_models_survive_working_directory_change(
     pinned_asr, tmp_path, monkeypatch
 ):
