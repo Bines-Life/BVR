@@ -9,6 +9,7 @@ import sys
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -68,6 +69,46 @@ def test_missing_parent_fields_explicit_unknown_and_anonymous_track():
         item.text == " 🐈 " and item.language is None and item.tokens == ()
         for item in lines
     )
+
+
+def test_strip_mutable_subclasses_without_coercing_text():
+    class Tagged(str):
+        __hash__ = None
+
+        def __str__(self):
+            return "different text"
+
+    text = Tagged("你好 👋")
+    text.labels = []
+    token = TimedToken(text, 100)
+    line = Utterance(Tagged("z"), Tagged("A"), 100, 200, text, Tagged("zh"), (token,))
+    doc = _project(_track(track_id=Tagged("z"), utterances=[vars(line)]))
+    rows = ordered_utterances(doc)
+    assert ordered_utterances([line]) == rows
+    text.labels.append("changed")
+    (row,) = rows
+    assert row.text == row.tokens[0].text == "你好 👋"
+    for value in (
+        row.track_id,
+        row.speaker_id,
+        row.text,
+        row.language,
+        row.tokens[0].text,
+    ):
+        assert type(value) is str
+
+
+def test_serialized_results_always_have_utf8_text():
+    bad = json.loads(r'"\udc00"')
+    row = _line().to_dict()
+    for key in ("track_id", "speaker_id", "text", "language"):
+        with pytest.raises(BvrError):
+            ordered_utterances({"utterances": [{**row, key: bad}]})
+    row["tokens"][1]["text"] = bad
+    with pytest.raises(BvrError):
+        ordered_utterances({"utterances": [row]})
+    with pytest.raises(BvrError):
+        ordered_utterances(_project(_track(), schema_version=np.array([1, 2])))
 
 
 def test_merged_streams_keep_absolute_clock_and_copy_tokens():
@@ -155,6 +196,7 @@ def test_reject_ambiguous_malformed_or_untranscribed_inputs(data):
         {"start_ms": -1},
         {"start_ms": True},
         {"start_ms": np.bool_(True)},
+        {"start_ms": Mock(spec=int)},
         {"start_ms": 100.0},
         {"end_ms": float("inf")},
         {"end_ms": 100},

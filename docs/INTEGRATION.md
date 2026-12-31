@@ -233,7 +233,7 @@ for line in ordered_utterances(timeline):
 
 - 按 `start_ms` 升序排列。开始时间相同时按输入顺序排列，工程先按轨道顺序，再按轨内原顺序。重叠发言、重复文本和逐个 token 的时间都保留。
 - 工程只取 `kind="speech"` 的轨道。句子省略轨道或说话人标识时沿用所属轨道的值，显式 `speaker_id=null` 保持匿名。
-- 已转写的静音录音返回空元组。工程的每条语音轨都要有 `utterances` 列表，无语音轨时用 `metadata.asr.model` 确认已经转写过。缺少转写结果、身份冲突、句子越界或 token 时间倒退时会抛出 `BvrError`。函数不读取文件、不调用模型，也不修改原始结果。
+- 已转写的静音录音返回空元组。工程的每条语音轨都要有 `utterances` 列表，无语音轨时用 `metadata.asr.model` 确认已经转写过。缺少转写结果、文本无法编码为 UTF-8、身份冲突、句子越界或 token 时间倒退时会抛出 `BvrError`。函数不读取文件、不调用模型，也不修改原始结果。
 
 #### 并发说明
 

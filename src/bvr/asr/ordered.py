@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from operator import attrgetter
+from operator import attrgetter, index
 from typing import Any
 
 from ..audio import _integer
@@ -12,16 +12,28 @@ from ..timeline import TimedToken, Utterance
 from .project import _duration
 
 
-def _text(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise BvrError(f"{name} 必须是非空字符串")
-    return value
+def _text(value: object, name: str, *, allow_blank: bool = False) -> str:
+    if not isinstance(value, str):
+        raise BvrError(f"{name} 必须是字符串")
+    # 保留原文，同时避免把可变的 str 子类或 JSON 中的孤立代理码传给宿主。
+    try:
+        text = str.__str__(value)
+        text.encode("utf-8")
+    except (TypeError, UnicodeEncodeError) as exc:
+        raise BvrError(f"{name} 须为有效的 UTF-8 文本") from exc
+    if not allow_blank and not text.strip():
+        raise BvrError(f"{name} 不能为空")
+    return text
 
 
 def _millis(value: Any, name: str) -> int:
-    if not _integer(value) or value < 0:
+    try:
+        point = index(value) if _integer(value) else -1
+    except TypeError as exc:
+        raise BvrError(f"{name} 必须是整数毫秒") from exc
+    if point < 0:
         raise BvrError(f"{name} 必须是非负整数毫秒")
-    return int(value)
+    return point
 
 
 def _tokens(values: object, start: int, end: int) -> tuple[TimedToken, ...]:
@@ -34,11 +46,11 @@ def _tokens(values: object, start: int, end: int) -> tuple[TimedToken, ...]:
             item = vars(item)
         if not isinstance(item, dict):
             raise BvrError("字幕 token 格式无效")
-        text = item.get("text")
+        text = _text(item.get("text"), "token.text", allow_blank=True)
         # 空格和标点也是模型输出的一部分，多个 token 可落在同一时刻。
         point = _millis(item.get("time_ms"), "time_ms")
-        if not isinstance(text, str) or not last <= point <= end:
-            raise BvrError("token 文本无效、时间倒退或超出字幕区间")
+        if not last <= point <= end:
+            raise BvrError("token 时间倒退或超出字幕区间")
         result.append(TimedToken(text, point))
         last = point
     return tuple(result)
@@ -94,7 +106,7 @@ def _rows(
 def _project(data: dict[str, Any]) -> Iterator[Utterance]:
     tracks = data.get("tracks")
     if (
-        data.get("schema_version") != "bvr.timeline.v1"
+        _text(data.get("schema_version"), "schema_version") != "bvr.timeline.v1"
         or not isinstance(tracks, list)
         or "utterances" in data
     ):
@@ -129,8 +141,9 @@ def _project(data: dict[str, Any]) -> Iterator[Utterance]:
         metadata = data.get("metadata")
         asr = metadata.get("asr") if isinstance(metadata, dict) else None
         model = asr.get("model") if isinstance(asr, dict) else None
-        if not isinstance(model, str) or not model.strip():
+        if model is None:
             raise BvrError("工程没有转写记录，请先转写工程")
+        _text(model, "metadata.asr.model")
 
 
 def ordered_utterances(
