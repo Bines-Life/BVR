@@ -66,11 +66,15 @@ def transcript_tracks(payload: dict[str, Any]) -> dict[str, str]:
             start, text = row.get("start_ms"), row.get("text")
             if type(start) is not int or start < 0 or not isinstance(text, str):
                 raise BvrError("字幕需要非负整数 start_ms 和字符串 text")
+            if "end_ms" in row and (
+                type(row["end_ms"]) is not int or row["end_ms"] <= start
+            ):
+                raise BvrError("字幕 end_ms 必须是大于 start_ms 的整数")
             groups.setdefault(track_id, []).append((start, text))
 
-    if "tracks" in payload:
+    if "tracks" in payload or "schema_version" in payload:
         if payload.get("schema_version") != "bvr.timeline.v1" or not isinstance(
-            payload["tracks"], list
+            payload.get("tracks"), list
         ):
             raise BvrError("请选择 bvr.timeline.v1 转写结果")
         if "utterances" in payload:
@@ -181,11 +185,14 @@ def transcript_metrics(
     # 以全部漏轨、全部多轨为基准，每次匹配只计相对这两项罚分的差值。
     # 等价于补空轨后求方阵最小费用，无需为轨数悬殊的录音分配大量虚拟轨。
     costs = np.empty((len(refs), len(hyps)), dtype=np.int64)
+    # 全局同分也优先选择替换最少的方案，避免输入键顺序改变 S/D/I。
+    stride = 1 + min(sum(len(x) for _, x in refs), sum(len(x) for _, x in hyps))
     counts = {}
     for i, (_, left) in enumerate(refs):
         for j, (_, right) in enumerate(hyps):
             counts[i, j] = _edit_counts(left, right)
-            costs[i, j] = sum(counts[i, j]) - len(left) - len(right)
+            delta = sum(counts[i, j]) - len(left) - len(right)
+            costs[i, j] = delta * stride + counts[i, j][0]
     rows, cols = linear_sum_assignment(costs)
     assignment = dict(zip(rows.tolist(), cols.tolist(), strict=True))
     used = set(assignment.values())

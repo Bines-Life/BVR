@@ -202,3 +202,47 @@ def test_rectangular_assignment_matches_brute_force(refs, hyps):
         for permutation in itertools.permutations(hyps + [""] * (size - len(hyps)))
     )
     assert result.errors == expected
+
+
+def test_assignment_tie_breaks_on_total_substitutions():
+    for hyps in ({"h1": "b", "h2": "aa"}, {"h2": "aa", "h1": "b"}):
+        report = transcript_metrics({"r1": "bb", "r2": ""}, hyps, unit="char")
+        assert (report.substitutions, report.deletions, report.insertions) == (0, 1, 2)
+
+
+@pytest.mark.parametrize("end", [False, -5, 0, 1.5])
+def test_reject_invalid_end_time(end):
+    with pytest.raises(BvrError, match="end_ms"):
+        transcript_tracks(
+            {
+                "utterances": [
+                    {"start_ms": 0, "end_ms": end, "track_id": "a", "text": ""}
+                ]
+            }
+        )
+
+
+def test_reject_malformed_timeline():
+    with pytest.raises(BvrError):
+        transcript_tracks({"schema_version": "bvr.timeline.v1", "utterances": []})
+
+
+def test_asr_report_protects_input_aliases_and_project(tmp_path):
+    ref = tmp_path / "ref.json"
+    ref.write_text('{"a":"hello"}', encoding="utf-8")
+    hyp = tmp_path / "timeline.asr.json"
+    hyp.write_text('{"schema_version":"bvr.timeline.v1","tracks":[]}', encoding="utf-8")
+    args = ["evaluate", "asr", "--reference", str(ref), "--hypothesis", str(tmp_path)]
+    original = tmp_path / "timeline.json"
+    original.write_bytes(b"preserve me")
+    audio = tmp_path / "tracks" / "stem.wav"
+    audio.parent.mkdir()
+    audio.write_bytes(b"audio")
+    for target in [tmp_path / "missing" / ".." / ref.name, original, audio]:
+        assert main([*args, "--out", str(target)]) == 1
+    assert ref.read_text(encoding="utf-8") == '{"a":"hello"}'
+    assert original.read_bytes() == b"preserve me" and audio.read_bytes() == b"audio"
+    out = tmp_path / "report.json"
+    for _ in range(2):
+        assert main([*args, "--out", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["errors"] == 1

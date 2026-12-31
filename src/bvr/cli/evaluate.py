@@ -354,10 +354,6 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     hypothesis = Path(args.hypothesis).expanduser()
     if hypothesis.is_dir():
         hypothesis /= "timeline.asr.json"
-    if args.out:
-        target = Path(args.out).expanduser()
-        if target.exists() and any(target.samefile(p) for p in (reference, hypothesis)):
-            raise ValueError("评测报告不能覆盖输入文件")
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result = dict(pairs)
@@ -373,7 +369,32 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     )
     metrics = transcript_metrics(refs, transcript_tracks(transcript), unit=args.unit)
     payload = metrics.to_dict()
-    _write_json(args.out, payload)
+    if args.out:
+        target = Path(args.out).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        protected = [reference, hypothesis]
+        if "tracks" in transcript:
+            root = hypothesis.parent
+            protected.extend(
+                root / name
+                for name in ("timeline.json", "timeline.asr.json", "master.wav")
+            )
+            if target.resolve().is_relative_to((root / "tracks").resolve()):
+                raise ValueError("评测报告不能覆盖工程轨道")
+        # 新建父目录后再检查别名，兼顾 new/../ref.json、符号链接和硬链接。
+        resolved = target.resolve()
+        if any(
+            resolved == path.resolve()
+            or (target.exists() and path.exists() and target.samefile(path))
+            for path in protected
+        ):
+            raise ValueError("评测报告不能覆盖输入或工程文件")
+        with tempfile.TemporaryDirectory(
+            dir=target.parent, prefix=".bvr-asr-"
+        ) as folder:
+            staged = Path(folder) / "report.json"
+            _write_json(str(staged), payload)
+            staged.replace(target)
     if args.json:
         _emit(payload, json_mode=True)
     else:
