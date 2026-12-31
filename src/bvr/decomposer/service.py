@@ -666,6 +666,9 @@ class Decomposer(
         candidates, residual_scaled, speech_warnings = self._extract_speech_tracks(
             mixture_scaled
         )
+        # 短语恢复还会独立尝试常规分离。只取主流程的筛选结果，
+        # 不借用音乐优先分离人声或后续短语子任务的裁剪标志。
+        pruned = self._review_pruned_background and self._music_first_state is None
         self._progress_update("speech", 0.70, "正在复核音乐重叠")
         candidates, residual_scaled = recover_music_overlap(
             self, master, mixture_scaled, gain, candidates, residual_scaled
@@ -875,7 +878,7 @@ class Decomposer(
             and not any(t.kind == TrackKind.BACKGROUND for t in rendered_tracks)
         )
         review_background = (
-            self._review_pruned_background
+            pruned
             and self.config.single == "all"
             and self._semantic is not None
             and music_first is None
