@@ -266,3 +266,43 @@ def test_immediate_return_from_spurious_out_of_order_timestamp():
     assert changes[:2] == [0, 0]
     assert changes[2] == -changes[3] > 0
     assert changes[4:] == [0, 0, 3200]
+
+
+@pytest.mark.parametrize(
+    ("rate", "count", "step", "frames"),
+    [
+        (44100, 1024, 23, 6001),
+        (48000, 1024, 21, 4001),
+        (16000, 1600, 99, 501),
+        (44100, 1024, 24, 1601),
+    ],
+)
+@pytest.mark.parametrize("late", [False, True])
+def test_coarse_packet_clock_drift_cannot_erase_a_genuine_gap(
+    tmp_path, rate, count, step, frames, late
+):
+    path = tmp_path / "drift.mkv"
+    # 录制端把每个包的 23.22 ms 先截成 23 ms，再不断累加。
+    # 累积偏差会超过 1.3 秒，不能抹掉录音开头或尾部的明显跳跃。
+    first = frames - 2 if late else 2
+    stamps = [
+        round(rate * (i * step + (1300 if i >= first else 0)) / 1000)
+        for i in range(frames)
+    ]
+    _write_track(path, stamps, rate=rate, count=count)
+    y, _ = media_decode.decode_media(path)
+    gap = len(y) - frames * count
+    assert abs(gap / rate - 1.3) < 0.008
+    assert not y[first * count : first * count + gap].any()
+    assert np.count_nonzero(y) == frames * count
+
+
+@pytest.mark.parametrize("size", [4, 5, 12, 30])
+def test_multi_step_return_can_cancel_a_sub_packet_jump(size):
+    clock = media_decode._FrameClock(16000)
+    offsets = [0, *range(size, 0, -1)] * 30 + [0]
+    changes = [
+        clock.adjustment(i * 100 + offset, Fraction(1, 1000), 1600)
+        for i, offset in enumerate(offsets)
+    ]
+    assert 0 <= sum(changes) <= 16

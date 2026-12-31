@@ -25,6 +25,8 @@ class _FrameClock:
         self._elapsed = 0
         self._silence = 0
         self._last_gap = 0
+        self._small_gap = 0
+        self._trend = Fraction(0)
         self._stamp: int | None = None
         self._length = 0
 
@@ -40,6 +42,7 @@ class _FrameClock:
         delta = 0
         if self._stamp is None or tick != self._tick:
             self._origin, self._elapsed, self._silence = pts, 0, 0
+            self._trend, self._small_gap = Fraction(0), 0
         else:
             # 两个端点各自最多半格取整误差。单次跳跃与相对于段首的累计
             # 位移同时核验，避免粗时间基的取整或恢复时钟的抖动积成静音。
@@ -53,13 +56,33 @@ class _FrameClock:
                 if self._last_gap and abs(drift + self._last_gap) <= jitter:
                     return -self._last_gap
                 return 0
-            if drift < -jitter and self._silence:
+            # 若录制端先对每包时长取整再累加，钟差会持续同向增长。
+            # 留出首尾量化和一次反摆的余量，连续偏离超过三格时重定零点。
+            # 不足一整包的突跳仍可能被多次小回摆抵消，暂不锁定它。
+            if abs(jump) > jitter:
+                self._trend = Fraction(0)
+            elif self._trend * jump > 0:
+                self._trend += jump
+            else:
+                self._trend = jump
+            if (
+                abs(self._trend) > 3 * jitter
+                and (abs(drift) > jitter or not self._silence)
+                and not self._small_gap
+            ):
+                self._origin, self._elapsed, self._silence = pts, 0, 0
+            elif drift < -jitter and self._silence:
                 # 即使每次只回摆一个时钟刻度，累计提前也会否定之前的补帧。
                 # 最多撤回本段已经记下的静音，不能删源录音。
                 delta = max(drift, -self._silence)
             elif jump > jitter and drift > jitter:
                 # 已有同向缓慢漂移时，只填这次明确的间隙。
                 delta = drift if drift <= jump + jitter + 1 else round(jump)
+        if delta > 0:
+            unresolved = self._small_gap + delta
+            self._small_gap = unresolved if unresolved < self._length else 0
+        elif delta < 0:
+            self._small_gap = max(0, self._small_gap + delta)
         self._stamp, self._tick, self._length = pts, tick, samples
         self._elapsed += samples + delta
         self._silence += delta
