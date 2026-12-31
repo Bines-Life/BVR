@@ -36,6 +36,7 @@ PROJECT_DIR/
 
 1. **解码母带**并生成 16 kHz 分析单声道。WAV/FLAC/OGG 由 soundfile 读取，M4A/MP4/WebM 等容器由 PyAV 解码默认音频流。
 2. **音乐优先路由**：检测到持续 music/singing 证据时，先用 Spleeter 分离 vocal 与伴奏；回混误差超过 15% 时退回常规路由。vocal 按活动边界分为 speech、vocal_music 和 unclassified；speech 使用活动边界并做有界局部伴奏投影。未知人数按话轮声纹聚类；检测到真实重叠时回退到常规分离。
+   当音乐优先路由未接管时，先检查[持续底噪与独立话轮](#持续底噪与独立话轮)。确认没有重叠的录音可以直接按话轮分轨，其余录音进入下列常规分离步骤。
 3. **说话人日志与人数估计**：默认使用 ERes2Net-Base 槽位嵌入，在 pyannote 10 秒窗口/1 秒步长上提取局部槽位。可靠独白槽位参与质心与人数选择，较短槽位在聚类后按余弦相似度重新归属。人数由谱特征值间隔产生候选，结合 AHC、谱聚类和加权轮廓选择；证据不足时回退单人。样本充足且平均嵌入存在明显公共方向时，人数仍由原始空间估计，再在去均值空间尝试同人数重划，只有轮廓分至少提升 0.03 且簇占比达标才采用，避免公共分量压缩说话人差异；原始空间判成单人时不会仅凭中心化结果拆成多人。`--num-speakers` 或 `--speaker-count-mode threshold` 可改用固定人数或旧阈值。
 4. **常规分离路由**：可用 SepFormer-Libri3Mix 输出最多 3 路盲分离候选，再按日志人数、混合相关度与声纹独立性筛选，并用最小二乘恢复幅度。残差明显时继续运行 VoxLock 目标提取、残差锚点和盲剥离；长音频未知人数还会使用多尺度窗口分离。
 5. **定向复核路由**：针对单声道漏人、误拆、回声、短对白、配乐串音、弱对白或真实会议等场景，BVR 会在原混音、活动区间、重建误差和声纹一致性上复核候选；只有通过验证的候选才替换原轨。立体声且声像稳定时，可额外利用左右声道电平差恢复重叠对白。
@@ -43,16 +44,23 @@ PROJECT_DIR/
 7. **背景与事件分类**：对剩余背景用 AudioSet 按 2 秒窗口分类为 music、singing、animal、environment 和 unknown；`background = master - Σ speech.* - music.vocals`，`music.wav` 是伴奏平行视图。
 8. **渲染与记录**：输出母带、全部轨道和 `timeline.json`，并记录实际路由、模型来源、告警和门控统计。
 
+## 持续底噪与独立话轮
+
+- **持续底噪**。默认 `all` 和 `speech` 模式按短块估计各频点的底噪。检测到持续宽带噪声后才加载 GTCRN。模型提供软掩码，输出保留原始相位，并限制高于噪声底的语音频点受到的衰减。相邻块交叉淡化。离线缺少模型、增强后没有语音证据或改动过大时保留原始输入。连续盲分离和声纹库引导跳过这一步。
+- **轮流发言**。默认自适应人数且未指定身份时，检测停顿、复查多人同时活动，并用 ERes2Net-Base 和 WeSpeaker R34-LM 分组。降噪时按同一边界提取原音与增强声纹。边界靠近低能量停顿，邻接片段不重复使用同一段波形。详见[分组与复核](SPEAKER_IDENTITY_REVIEW.md)。
+- **重叠发言**。SepFormer 使用原始混音。长音频按相邻块的共同波形对齐输出次序，无法可靠配对时保留原序。单声道补轨要求多次错位分离得到一致的额外波形，同时排除串音、相同声纹和延时反射。补轨标记为 `sepformer:overlap_complement`。处理完漏人后，至多 8 秒的两至三轨录音可按已有频谱分摊增强差额，只修改已确认的发言区间。无法解释的残差过大时放弃修复。
+- **工程记录**。`metadata.background_reduction_applied` 标明最终候选是否采用了降噪结果。`metadata.separation_route` 为 `diarization:solo_turns` 时表示按独立话轮分轨。极短插话、持续混响、多人同时轻声发言仍可能漏分或错并，建议对照母带和背景试听。
+
 ## 轨道事实与估计
 
 `render_mode` 区分可追溯输出和模型估计：
 
-- `separated_stem`：来自 SepFormer、VoxLock 或 Spleeter 的模型输出。
+- `separated_stem`：经 SepFormer、VoxLock、Spleeter 或 GTCRN 等模型处理的输出。
 - `residual_mix`：`master - Σ speech.* - music.vocals` 的完整背景残差。
-- `region_slice`：背景残差上的时间段切片；动物、环境、警报等尚无通用盲源分离。
+- `region_slice`：原声中的独立话轮，或背景中的动物、环境、警报等时间段切片。
 - `original_master`：未改写的解码母带。
 
-默认 `--single all` 仍遵循原有约定：`master ≈ Σ speech.* + music.vocals + background`；`music.wav` 是平行视图，不参与该和。时间上重叠和重复混入不是一回事。
+背景在母带采样率上计算。默认 `all` 用母带声道均值扣除实际导出的语音和歌声。`speech` 只扣语音。`music.wav` 和事件切片是平行视图，回混时无需再加。若独立背景峰值超过满幅，写出浮点 WAV 以保留反相抵消所需的幅度。常规 PCM 轨的量化会产生微小的重建误差。即使各轨之和准确，背景里也可能残留未能分离的人声。
 
 ### 独立混音轨（remix）
 
@@ -89,9 +97,10 @@ Apple Silicon 上可在 GUI「处理配置」勾选「Apple GPU 加速多人分�
 
 | 选项 | 说明 |
 | --- | --- |
-| `--identity-review auto\|on\|off` | 用最终匿名轨的多次发言复核错拆/错并；默认仅复用本地已缓存的双模型。[阈值、评测与边界](SPEAKER_IDENTITY_REVIEW.md) |
+| `--identity-review auto\|on\|off` | 独立话轮分组与末端匿名轨复核，默认复用缓存的双模型。[阈值、评测与边界](SPEAKER_IDENTITY_REVIEW.md) |
 | `--num-speakers N` | 已知人数，约束日志聚类数 |
 | `--max-speakers N` | 最大提取轨数，默认 8 |
+| `--no-background-reduction` | 禁用宽带底噪估计和增强，不影响背景导出 |
 | `--speaker-count-mode adaptive\|threshold` | 默认自适应估计；`threshold` 使用旧的固定阈值聚类 |
 | `--min-speaker-eigengap` | 谱间隔接受多人的绝对门槛，默认 `0.01` |
 | `--diarization-boundary-padding` | 日志边界向空白扩展的秒数，默认 `0.25`，设为 `0` 关闭 |
