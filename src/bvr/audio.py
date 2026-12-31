@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from io import BytesIO
-from math import gcd
+from math import ceil, gcd, nextafter
 from pathlib import Path
 from typing import Union
 
@@ -200,15 +200,48 @@ def _read_file(path: Path) -> tuple[np.ndarray, int]:
             ) from decode_error
 
 
+def _integer(value: object) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)) or (
+        isinstance(value, np.integer) and value.dtype.kind in "iu"
+    )
+
+
 def _sample_rate(rate: int) -> int:
-    if (
-        isinstance(rate, bool)
-        or not isinstance(rate, (int, np.integer))
-        or (isinstance(rate, np.integer) and rate.dtype.kind not in "iu")
-        or rate <= 0
-    ):
-        raise AudioLoadError("音频采样率必须是正整数")
+    # 极小采样率会放大分析数组，极大互质采样率会让多相滤波器过大。
+    if not _integer(rate) or not 1000 <= rate <= 768000:
+        raise AudioLoadError("音频采样率必须是 1000 至 768000 Hz 的整数")
     return int(rate)
+
+
+def _validate_preprocessed(source: AudioData, data: np.ndarray, rate: int) -> None:
+    """复用预处理波形前检查样本与来源信息，避免错误时间戳或非有限值进入模型。"""
+    original_rate = _sample_rate(source.source_sample_rate)
+    if not _integer(source.source_channels) or source.source_channels < 1:
+        raise AudioLoadError("AudioData 来源声道数必须是正整数")
+    clipping = source.clipping_ratio
+    if not (
+        (_integer(clipping) or isinstance(clipping, (float, np.floating)))
+        and 0 <= clipping <= 1
+    ):
+        raise AudioLoadError("AudioData 削波比例必须是 0 至 1 的数值")
+    duration = source.source_duration_seconds
+    if duration is not None:
+        actual = len(data) / rate
+        # 容纳原始和当前采样点取整，以及宿主毫秒时间轴的舍入误差。
+        tolerance = 1 / original_rate + 1 / rate + 0.001
+        if not (
+            (_integer(duration) or isinstance(duration, (float, np.floating)))
+            and duration > 0
+            and actual - tolerance <= duration <= actual + tolerance
+        ):
+            raise AudioLoadError("AudioData 来源时长必须为正且与样本时长一致")
+    _require_finite(data)
+
+
+def _require_finite(data: np.ndarray) -> None:
+    for start in range(0, len(data), _STAT_CHUNK_SAMPLES):
+        if not np.isfinite(data[start : start + _STAT_CHUNK_SAMPLES]).all():
+            raise AudioLoadError("AudioData 含有非有限采样")
 
 
 def _pcm_float32(data: np.ndarray) -> np.ndarray:
@@ -264,7 +297,11 @@ def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int]:
         )
     if data.shape[0] == 0:
         raise AudioLoadError("音频为空")
-    return _pcm_float32(data), rate
+    with np.errstate(over="ignore"):
+        data = _pcm_float32(data)
+    if isinstance(source, AudioData):
+        _validate_preprocessed(source, data, rate)
+    return data, rate
 
 
 def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
@@ -274,29 +311,40 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
     采样率，所以调用方应该传 ``(array, rate)``喵。失败时统一抛
     :class:`AudioLoadError`，别指望拿到半截数据啦。
     """
-    data, source_rate = _decode_channels(source)
+    return _analysis(source, *_decode_channels(source), target_rate=target_rate)
+
+
+def _analysis(
+    source: AudioInput, data: np.ndarray, source_rate: int, *, target_rate: int
+) -> AudioData:
+    target_rate = _sample_rate(target_rate)
     if isinstance(source, AudioData):
         # 已预处理的单声道 PCM 保留原始来源和时长记录。
-        target_rate = _sample_rate(target_rate)
         if source_rate == target_rate and source.samples.dtype == np.float32:
             return source
+        duration = source.source_duration_seconds
+        samples = _resample(data[:, 0], source_rate, target_rate)
+        if source_rate != target_rate:
+            _require_finite(samples)
+            if duration is not None:
+                # 多次重采样向上取整不能逐次延长录音。以原始时长为准，
+                # 忽略浮点乘法恰好比整数帧多一个 ULP 的误差。
+                frames = max(1, ceil(nextafter(float(duration) * target_rate, 0.0)))
+                if len(samples) < frames:
+                    samples = np.pad(samples, (0, frames - len(samples)))
+                else:
+                    samples = samples[:frames]
         return AudioData(
-            samples=_resample(data[:, 0], source_rate, target_rate),
+            samples=samples,
             sample_rate=target_rate,
             source_sample_rate=source.source_sample_rate,
             source_channels=source.source_channels,
             clipping_ratio=source.clipping_ratio,
-            source_duration_seconds=(
-                source.duration_seconds
-                if source.source_duration_seconds is None
-                else source.source_duration_seconds
-            ),
+            source_duration_seconds=source.duration_seconds
+            if duration is None
+            else duration,
         )
-    return _downmix(data, source_rate, target_rate)
 
-
-def _downmix(data: np.ndarray, source_rate: int, target_rate: int) -> AudioData:
-    target_rate = _sample_rate(target_rate)
     source_channels = int(data.shape[1])
     # 分块统计削波比例、混单声道和清洗，长音频不必为中间结果再复制整段数据喵。
     clipping_samples = 0
@@ -365,10 +413,9 @@ def load_audio_pair(
 
     Downmixing the already clipped master is not equivalent for float input with overshoot.
     """
-    if isinstance(source, AudioData):
-        return load_master_audio(source), load_audio(source, target_rate=target_rate)
     data, rate = _decode_channels(source)
-    return _master(data, rate, clip=True), _downmix(data, rate, target_rate)
+    analysis = _analysis(source, data, rate, target_rate=target_rate)
+    return _master(data, rate, clip=True), analysis
 
 
 def levels_dbfs(samples: np.ndarray) -> tuple[float | None, float | None]:
