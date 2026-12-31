@@ -29,6 +29,7 @@ from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .solo_turns import ECHO_TURN_ORIGIN
 from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .soundtrack_provenance import transfer_models
 from .stereo_recovery import STEREO_ORIGIN
@@ -215,6 +216,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "speech images recovered inside verified music-backed overlap intervals; other turns retained"
                 )
+            elif ECHO_TURN_ORIGIN in candidate.origins:
+                notes.append(
+                    "original turns retained after speaker and overlap checks on de-reverberated speech"
+                )
             elif candidate.audio is not None:
                 music_first_origin = any(
                     item.startswith("spleeter:") for item in candidate.origins
@@ -294,6 +299,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(("silero-vad", "audio-tagger", "spleeter"))
             if DENOISE_ORIGIN in candidate.origins:
                 models.append("gtcrn")
+            if ECHO_TURN_ORIGIN in candidate.origins:
+                models.append("sepformer-libri3mix")
             if SOLO_ORIGIN in candidate.origins:
                 models.extend(
                     (

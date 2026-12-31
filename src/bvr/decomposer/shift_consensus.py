@@ -28,7 +28,17 @@ def separation_views(engine: _DecomposerContext, x: np.ndarray) -> list[np.ndarr
         # 用静音填充，绝不做循环移位把结尾拼到开头，那样会伪造出本来没有的连续性喵。
         context = np.pad(x, (shift, round(0.45 * shift))) if shift else x
         streams = sep.separate(context)
-        if len(streams) != 3 or any(len(s) != len(context) for s in streams):
+        if (
+            not isinstance(streams, (tuple, list, np.ndarray))
+            or (isinstance(streams, np.ndarray) and streams.ndim != 2)
+            or len(streams) != 3
+            or any(
+                not isinstance(s, np.ndarray)
+                or s.shape != context.shape
+                or s.dtype.kind not in "fi"
+                for s in streams
+            )
+        ):
             return []
         raw = np.column_stack([s[shift : shift + len(x)] for s in streams]).astype(
             float

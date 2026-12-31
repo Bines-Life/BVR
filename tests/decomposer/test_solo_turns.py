@@ -5,7 +5,10 @@ import numpy as np
 import pytest
 
 from bvr import Decomposer, DecompositionConfig
+from bvr.decomposer import solo_turns
+from bvr.decomposer.echo_filter import EchoPath
 from bvr.decomposer.solo_turns import (
+    ECHO_TURN_ORIGIN,
     ORIGIN,
     group_turns,
     separate_solo_turns,
@@ -159,3 +162,158 @@ def test_denoising_cannot_hide_repeated_overlap_in_the_raw_recording():
 
     engine._diarizer.local_activity = activity
     assert separate_solo_turns(engine, x, original=x * 1.1) is None
+
+
+@pytest.fixture
+def reflected(monkeypatch):
+    engine = _engine()
+    dry = _dialogue()
+    path = EchoPath(((1024, 0.35),))
+    # 留出独立的衰减区和深停顿，分开两条不同的声纹模板。
+    wet = np.concatenate(
+        [path.apply(np.pad(part, (0, 4000))) for part in np.split(dry, 4)]
+    )
+
+    def activity(signals, offset):
+        slots = 2 if len(signals[0]) > 3 * RATE else 1
+        return np.ones((1, 150, slots)), np.arange(150) * 160, 0.01
+
+    engine._diarizer.local_activity = activity
+    engine._blind_separator = SimpleNamespace(
+        separate=lambda z: (z.copy(), np.zeros_like(z), np.zeros_like(z))
+    )
+    monkeypatch.setattr(solo_turns, "estimate_echo", lambda z, rate: path)
+    return engine, wet
+
+
+def test_verified_reflections_keep_wet_audio_and_repeated_turns(reflected):
+    engine, wet = reflected
+    result = separate_solo_turns(engine, wet)
+    assert result is not None
+    (a, b), residual = result
+    assert a.origins == b.origins == (ORIGIN, ECHO_TURN_ORIGIN)
+    assert [len(t.clips) for t in (a, b)] == [2, 2]
+    assert not np.any(a.audio * b.audio)
+    np.testing.assert_allclose(a.audio + b.audio + residual, wet, atol=1e-7)
+    # 原信号停止后仍可听到本人的反射，去反射只用于检查身份。
+    np.testing.assert_allclose(
+        a.audio[2 * RATE : 2 * RATE + 900], wet[2 * RATE : 2 * RATE + 900], atol=1e-7
+    )
+    assert np.linalg.norm(a.audio[2 * RATE : 2 * RATE + 900]) > 0.1
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "no path",
+        "missing views",
+        "overlap",
+        "unexplained",
+        "shifted overlap",
+        "conflicting voices",
+        "filtered",
+        "no blind",
+        "fixed count",
+        "gallery",
+        "low energy",
+    ],
+)
+def test_reflection_evidence_is_required_for_every_turn(reflected, reason, monkeypatch):
+    engine, wet = reflected
+    if reason == "no path":
+        monkeypatch.setattr(solo_turns, "estimate_echo", lambda z, rate: None)
+    if reason == "missing views":
+        engine._blind_separator = None
+    if reason == "overlap":
+        engine._diarizer.local_activity = lambda *args: (
+            np.ones((1, 150, 2)),
+            np.arange(150) * 160,
+            0.01,
+        )
+    if reason == "unexplained":
+        engine._blind_separator.separate = lambda z: (np.zeros_like(z),) * 3
+    if reason == "shifted overlap":
+
+        def views(engine, z):
+            other = np.random.default_rng(19).normal(0, 0.03, len(z))
+            quiet = np.zeros_like(z)
+            alone = np.stack([z, quiet, quiet])
+            return [alone, alone, np.stack([z - other, other, quiet])]
+
+        monkeypatch.setattr(solo_turns, "separation_views", views)
+    if reason == "conflicting voices":
+        # 去反射后每一段都变成同一个声纹，与原录音不一致。
+        def wrong(y):
+            return (np.sin(np.arange(len(y)) * 0.1) * 0.1).astype("float32")
+
+        monkeypatch.setattr(
+            solo_turns, "estimate_echo", lambda *args: SimpleNamespace(invert=wrong)
+        )
+    if reason == "no blind":
+        engine.config = replace(engine.config, enable_blind_speaker_separation=False)
+    if reason == "fixed count":
+        engine.config = replace(engine.config, num_speakers=2)
+    if reason == "gallery":
+        engine._gallery_warning = "unavailable"
+    if reason == "low energy":
+        wet = np.zeros_like(wet)
+    original = wet.copy() if reason == "filtered" else None
+    assert separate_solo_turns(engine, wet, original=original) is None
+
+
+@pytest.mark.parametrize(
+    "invalid", ["none", "nan", "empty", "no activity", "bad hop", "invalid rank"]
+)
+def test_invalid_mixture_reading_does_not_trigger_reflection_analysis(
+    reflected, monkeypatch, invalid
+):
+    engine, wet = reflected
+    original = engine._diarizer.local_activity
+
+    def read(signals, offset):
+        if len(signals[0]) < 3 * RATE:
+            return original(signals, offset)
+        if invalid == "none":
+            return None
+        labels = np.ones((1, 120, 2))
+        if invalid == "nan":
+            labels[0, 0, 0] = np.nan
+        if invalid == "empty":
+            labels = labels[:, :0]
+        if invalid == "no activity":
+            labels.fill(0)
+        if invalid == "invalid rank":
+            labels = labels[0]
+        return labels, np.arange(120), (np.nan if invalid == "bad hop" else 0.01)
+
+    engine._diarizer.local_activity = read
+    monkeypatch.setattr(
+        solo_turns,
+        "estimate_echo",
+        lambda *args: pytest.fail("invalid observations must not enable echo recovery"),
+    )
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, (), (None, None, None), np.array(0), np.ones((3, 10))]
+)
+def test_unavailable_separation_does_not_verify_single_speaker(reflected, invalid):
+    engine, wet = reflected
+    engine._blind_separator.separate = lambda z: invalid
+    assert separate_solo_turns(engine, wet) is None
+
+
+def test_short_quiet_concurrent_speaker_can_veto_a_whole_turn(reflected, monkeypatch):
+    engine, _ = reflected
+    strong, weak = np.random.default_rng(806).normal(0, 0.05, (2, 4 * RATE))
+    weak[3000:] = 0
+    weak *= 0.19
+    assert np.linalg.norm(weak) < 0.08 * np.linalg.norm(strong)
+    views = [
+        np.roll(np.stack([strong, weak, np.zeros_like(weak)]), k, axis=0)
+        for k in range(3)
+    ]
+    monkeypatch.setattr(solo_turns, "separation_views", lambda *args: views)
+    # 整段平均与 320 ms 重叠门槛都会漏掉这个插话。三个视图的同帧证据一致。
+    assert not solo_turns._no_concurrent_image(engine, strong + weak)
