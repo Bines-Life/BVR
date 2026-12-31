@@ -34,7 +34,7 @@ from .models import (
 
 def _prior(value: float) -> float:
     prior = _number(value, "p_target")
-    if not 0.0 < prior <= 1.0:
+    if not 0.0 < prior <= 1.0 or value > 1.0:
         raise CalibrationError("p_target 必须大于 0 且不超过 1")
     return prior
 
@@ -58,6 +58,13 @@ def min_dcf(
     if c_miss < 0 or c_fa < 0:
         raise CalibrationError("c_miss 和 c_fa 必须非负")
     score_array, label_array, positives, negatives = _score_pairs(scores, labels)
+    # 在旧公式的乘法顺序下，最小非零错误率也不能被舍入成零代价。
+    miss_weight = c_miss * p_target
+    false_alarm_weight = c_fa * (1.0 - p_target)
+    if (c_miss > 0 and miss_weight * (1.0 / positives) == 0.0) or (
+        c_fa > 0 and p_target < 1.0 and false_alarm_weight * (1.0 / negatives) == 0.0
+    ):
+        raise CalibrationError("minDCF 代价过小，无法表示非零错误率")
     candidates = np.unique(score_array)
     # 在最高分之上和最低分之下各加一个端点，覆盖“全拒”和“全收”两种阈值
     thresholds = np.concatenate(
@@ -77,7 +84,7 @@ def min_dcf(
         false_alarm_rate = float(np.sum(accepted & ~label_array) / negatives)
         # 除以 p_target 做归一化，这就是常说的 normalized minDCF
         cost = (
-            c_miss * p_target * miss_rate + c_fa * (1.0 - p_target) * false_alarm_rate
+            miss_weight * miss_rate + false_alarm_weight * false_alarm_rate
         ) / p_target
         if not math.isfinite(cost):
             raise CalibrationError("minDCF 归一化代价超出有限数范围")
@@ -105,7 +112,7 @@ def _trial_path(value: object, root: Path | None) -> Path:
 
 
 def _csv_header(fields: list[str]) -> bool:
-    left, right, label = (field.casefold() for field in fields)
+    left, right, label = (field.strip().casefold() for field in fields)
     return (left, right) in {
         ("left", "right"),
         ("a", "b"),
@@ -129,8 +136,8 @@ def _trial_row(
     if suffix == ".csv":
         # 从当前记录起读。引号中的逗号、换行和注释字符都属于文件名。
         lines = chain((line,), (text for _, text in rest))
-        reader = csv.reader(lines, skipinitialspace=True, strict=True)
-        fields = [field.strip() for field in next(reader)]
+        reader = csv.reader(lines, strict=True)
+        fields = next(reader)
         if len(fields) != 3:
             raise ValueError("CSV 记录须为三列")
         if _csv_header(fields):
@@ -138,6 +145,7 @@ def _trial_row(
                 return None
             raise ValueError("表头只能出现在第一条记录")
         left, right, label = fields
+        label = label.strip()
         if len(label) >= 2 and label[0] == label[-1] == "'":
             label = label[1:-1]  # 兼容旧清单的单引号标签。
         return left, right, label

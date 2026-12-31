@@ -48,7 +48,7 @@ def _number(value: object, name: str) -> float:
 
 def _target_far(value: float) -> float:
     target = _number(value, "target_far")
-    if not 0.0 <= target <= 1.0:
+    if not 0.0 <= value <= 1.0:
         raise CalibrationError("target_far 必须在 0 到 1 之间")
     return target
 
@@ -58,7 +58,9 @@ def _score_pairs(
 ) -> tuple[np.ndarray, np.ndarray, int, int]:
     """逐项校验，避免二维数组在后面的阈值比较中发生广播。"""
     for data in (scores, labels):
-        if isinstance(data, (str, bytes, bytearray, Mapping)):
+        if isinstance(data, (str, bytes, bytearray, Mapping)) or (
+            isinstance(data, memoryview) and data.ndim != 1
+        ):
             raise CalibrationError("scores 与 labels 必须是一维序列")
     try:
         score_items, label_items = iter(scores), iter(labels)

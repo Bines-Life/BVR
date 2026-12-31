@@ -1,5 +1,6 @@
 """同一份声纹真值在 SDK、文件读取和评测入口必须有相同含义。"""
 
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -99,6 +100,8 @@ def test_unknown_labels_never_reach_their_scorer(invalid):
         ([0.5], [1, 0]),
         ([0.2, 0.4, 0.6], [0, 1]),
         ([[0.9], [0.1]], [1, 0]),
+        (memoryview(np.array([[0.9], [0.1]])), [1, 0]),
+        ([0.9, 0.1], memoryview(np.array([[1], [0]]))),
         ([0.9, 0.1], np.array([[1], [0]])),
         (np.array(0.5), [1, 0]),
         ([1, 0], np.array(1)),
@@ -143,7 +146,17 @@ def test_tied_scores_keep_eer_auc_far_and_dcf_threshold_choices():
 
 def test_bad_rates_costs_and_unrepresentable_endpoint():
     args = ([0.9, 0.1], [True, False])
-    for value in (True, np.nan, -1, 1.1, np.inf, "0.1", np.array(0.5)):
+    for value in (
+        True,
+        np.nan,
+        -1,
+        1.1,
+        np.inf,
+        "0.1",
+        np.array(0.5),
+        Fraction(2**55 + 1, 2**55),
+        Fraction(-1, 2**2000),
+    ):
         with pytest.raises(CalibrationError):
             compute_calibration(*args, target_far=value)
         with pytest.raises(CalibrationError):
@@ -151,6 +164,8 @@ def test_bad_rates_costs_and_unrepresentable_endpoint():
     for options in (
         {"p_target": 0},
         {"p_target": 5e-324},
+        {"p_target": 1e-200, "c_miss": 1e-150},
+        {"p_target": 0.99, "c_fa": 5e-324},
         {"c_miss": -1},
         {"c_fa": np.nan},
         {"c_miss": False},
@@ -181,6 +196,21 @@ def test_csv_quoted_names_headers_and_comments(tmp_path, header):
     assert load_trial_list(path, dataset_root=tmp_path) == [
         SpeakerTrial(tmp_path / "#路径, A.wav", tmp_path / 'answer, "B".wav', True),
         SpeakerTrial(tmp_path / "line\n#not a comment", tmp_path / "reply.wav", False),
+    ]
+
+
+def test_csv_preserves_path_whitespace_and_different_speakers(tmp_path):
+    p = _write(
+        tmp_path,
+        "spaces.csv",
+        'left,right,same\na.wav,a.wav,1\n" a.wav",a.wav,0\n'
+        '" a.wav"," a.wav", YES \n"\na.wav\n","a.wav ",0\n',
+    )
+    assert load_trial_list(p) == [
+        SpeakerTrial(Path("a.wav"), Path("a.wav"), True),
+        SpeakerTrial(Path(" a.wav"), Path("a.wav"), False),
+        SpeakerTrial(Path(" a.wav"), Path(" a.wav"), True),
+        SpeakerTrial(Path("\na.wav\n"), Path("a.wav "), False),
     ]
 
 

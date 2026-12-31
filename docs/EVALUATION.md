@@ -48,10 +48,10 @@ bvr evaluate speaker trials.txt \
 清单使用 UTF-8，允许 BOM、空行和首个非空字符为 `#` 的注释行。相对音频路径按 `--root` 解析。每条记录包含两个音频文件和一个同人标签。
 
 - **空白分隔**支持 `a.wav b.wav 1` 或 VoxCeleb 的 `1 a.wav b.wav`。仅 `0` 和 `1` 能放在首列。如果首尾都可能是标签，或路径含空白，请改用 CSV。
-- **CSV** 为三列，可无表头。表头须同时匹配 `left,right`、`a,b`、`file1,file2` 或 `file_a,file_b` 及第三列 `same` 或 `label`。含逗号的文件名请加双引号，例如 `"甲,上.wav",乙.wav,0`。
-- **JSONL** 每行一个对象，例如 `{"left":"甲.wav","right":"乙.wav","same":false}`。重复字段会报错。
+- **CSV** 为三列，可无表头。表头须同时匹配 `left,right`、`a,b`、`file1,file2` 或 `file_a,file_b` 及第三列 `same` 或 `label`。路径首尾空白属于文件名。含逗号、空白或换行的文件名请加双引号，例如 `"甲,上.wav",乙.wav,0`。
+- **JSONL** 每行一个对象，例如 `{"left":"甲.wav","right":"乙.wav","same":false}`。同人标签取自 `same`。允许附加元数据，重复字段会报错。
 
-同人标签可用 `1`、`true`、`yes`、`same`、`target`。不同人可用 `0`、`false`、`no`、`different`、`nontarget`、`non-target`。文本忽略大小写和首尾空白。SDK 和 JSONL 也接受布尔值以及精确等于 0 或 1 的数值。未知标签、缺列或多列会报错并给出行号。`--limit N` 只解析前 N 条记录，N 须为正整数。
+同人标签可用 `1`、`true`、`yes`、`same`、`target`。不同人可用 `0`、`false`、`no`、`different`、`nontarget`、`non-target`。文本标签忽略大小写和首尾空白。SDK 和 JSONL 也接受布尔值以及精确等于 0 或 1 的数值。未知标签、缺少必需字段以及 CSV 或空白分隔清单列数错误均会报错并给出行号。`--limit N` 只解析前 N 条记录，N 须为正整数。
 
 `compute_calibration` 和 `min_dcf` 的分数与标签须为等长的一维序列或迭代器，含同人和不同人两类。每个分数须为有限实数，布尔值不能当分数。校准目标 `target_far` 可取 0 到 1。`min_dcf` 要求 `0 < p_target <= 1`，两种误判代价均为非负有限实数。
 
