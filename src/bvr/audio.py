@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from math import ceil, gcd, nextafter
@@ -16,7 +17,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from .errors import AudioLoadError
-from .media_decode import decode_media
+from .media_decode import decode_media_channels
 
 # 支持的各种输入形态：路径、字节、已解码对象，或裸的 (数组, 采样率)。
 AudioInput = Union[str, Path, bytes, "AudioData", tuple[np.ndarray, int]]
@@ -52,11 +53,20 @@ class MasterAudio:
 
     samples: np.ndarray
     sample_rate: int
+    # 仅当整段解码后的左右声道互为相反数且有非零信号时为真。
+    inverted_stereo: bool = False
 
     @property
     def channels(self) -> int:
         """声道数，取自二维数组的第二维。"""
         return int(self.samples.shape[1])
+
+    @property
+    def processing_reference(self) -> MasterAudio:
+        """严格反相时用左声道视图进行分离和回混，避免把同一信号当成立体声侧差。"""
+        if self.inverted_stereo:
+            return MasterAudio(self.samples[:, :1], self.sample_rate)
+        return self
 
     @property
     def frame_count(self) -> int:
@@ -172,28 +182,63 @@ def _resample(samples: np.ndarray, source_rate: int, target_rate: int) -> np.nda
     return np.ascontiguousarray(result, dtype=np.float32)
 
 
-def _from_bytes(payload: bytes) -> tuple[np.ndarray, int]:
+def _polarity_dtype(stream: sf.SoundFile) -> str:
+    # 32 位 PCM 和双精度浮点音频先转 float32 可能抹掉声道间的最低位差异。
+    if stream.channels == 2 and stream.subtype in ("PCM_32", "DOUBLE"):
+        return "float64"
+    return "float32"
+
+
+def _read_soundfile(source: Path | BytesIO) -> tuple[np.ndarray, int, bool | None]:
+    with sf.SoundFile(source) as stream:
+        rate = int(stream.samplerate)
+        if _polarity_dtype(stream) == "float32":
+            return stream.read(dtype="float32", always_2d=True), rate, None
+
+        # 高精度立体声也只保留一份完整的 float32 解码。反相判定一旦失败，
+        # 后续数据直接读入目标数组，既不回读也不额外分配整段 float64。
+        data = np.empty((stream.frames, 2), dtype=np.float32)
+        offset = 0
+
+        def chunks() -> Iterator[np.ndarray]:
+            nonlocal offset
+            while offset < len(data):
+                chunk = stream.read(
+                    _STAT_CHUNK_SAMPLES, dtype="float64", always_2d=True
+                )
+                if not len(chunk):
+                    break
+                with np.errstate(over="ignore"):
+                    data[offset : offset + len(chunk)] = chunk
+                offset += len(chunk)
+                yield chunk
+
+        inverted = _inverted_stereo(chunks())
+        if offset < len(data):
+            offset += len(stream.read(out=data[offset:]))
+        return data[:offset], rate, inverted
+
+
+def _from_bytes(payload: bytes) -> tuple[np.ndarray, int, bool | None]:
     """先把字节当普通音频交给 soundfile 解，不行再退回 PyAV 容器解码喵。"""
     try:
-        data, sample_rate = sf.read(BytesIO(payload), dtype="float32", always_2d=True)
-        return data, int(sample_rate)
+        return _read_soundfile(BytesIO(payload))
     except (sf.LibsndfileError, OSError, ValueError):
         try:
-            return decode_media(payload)
+            return decode_media_channels(payload)
         except AudioLoadError as decode_error:
             raise AudioLoadError(f"无法解码音频字节：{decode_error}") from decode_error
 
 
-def _read_file(path: Path) -> tuple[np.ndarray, int]:
+def _read_file(path: Path) -> tuple[np.ndarray, int, bool | None]:
     """读取磁盘音频文件：先查存在性，再依次尝试 soundfile 与 PyAV。"""
     if not path.is_file():
         raise AudioLoadError(f"音频文件不存在：{path}")
     try:
-        data, sample_rate = sf.read(path, dtype="float32", always_2d=True)
-        return data, int(sample_rate)
+        return _read_soundfile(path)
     except (sf.LibsndfileError, OSError, ValueError):
         try:
-            return decode_media(path)
+            return decode_media_channels(path)
         except AudioLoadError as decode_error:
             raise AudioLoadError(
                 f"无法解码音频文件 {path.name}：{decode_error}"
@@ -244,6 +289,38 @@ def _require_finite(data: np.ndarray) -> None:
             raise AudioLoadError("AudioData 含有非有限采样")
 
 
+def _signed_pcm(chunk: np.ndarray) -> np.ndarray:
+    if chunk.dtype.kind != "u":
+        return chunk
+    # 偏移二进制翻转最高位得到补码，在整数域居中，保留 uint64 的低位。
+    scale = 1 << (8 * chunk.itemsize - 1)
+    return np.bitwise_xor(chunk, chunk.dtype.type(scale), dtype=chunk.dtype.type).view(
+        f"i{chunk.itemsize}"
+    )
+
+
+def _inverted_stereo(chunks: Iterable[np.ndarray]) -> bool:
+    """整段逐样本验证双声道反相。无声、坏值或任一差异都保留算术平均。"""
+    nonzero = False
+    for chunk in chunks:
+        if chunk.shape[1] != 2 or chunk.dtype.kind not in "fiu":
+            return False
+        pair = _signed_pcm(chunk)
+        left, right = pair[:, 0], pair[:, 1]
+        if pair.dtype.kind == "i":
+            # 补码最小值没有可表示的正数，直接取负会溢出为其自身。
+            if np.any(left == np.iinfo(pair.dtype).min):
+                return False
+        elif not np.isfinite(left).all() or np.any(
+            abs(left) > np.finfo(np.float32).max
+        ):
+            return False
+        if not np.array_equal(-left, right):
+            return False
+        nonzero |= bool(np.any(left.astype(np.float32, copy=False)))
+    return nonzero
+
+
 def _pcm_float32(data: np.ndarray) -> np.ndarray:
     """按数组数据类型的满量程解释整数 PCM，保留浮点超幅供下混使用。"""
     if data.dtype.kind == "f":
@@ -254,19 +331,14 @@ def _pcm_float32(data: np.ndarray) -> np.ndarray:
     result = np.empty(data.shape, dtype=np.float32)
     for start in range(0, len(data), _STAT_CHUNK_SAMPLES):
         end = start + _STAT_CHUNK_SAMPLES
-        chunk = data[start:end]
-        if data.dtype.kind == "u":
-            # 偏移二进制翻转最高位得到补码。在整数域居中，避免 uint32/64
-            # 的中点附近先转浮点导致安静信号被舍入成零。输出使用本机字节序。
-            chunk = np.bitwise_xor(
-                chunk, data.dtype.type(scale), dtype=data.dtype.type
-            ).view(f"i{data.itemsize}")
+        chunk = _signed_pcm(data[start:end])
         np.multiply(chunk, 1.0 / scale, out=result[start:end], dtype=np.float32)
     return result
 
 
-def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int]:
+def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int, bool]:
     """统一取得未裁剪的 (frames, channels) PCM。"""
+    inverted = None
     if isinstance(source, AudioData):
         data, rate = source.samples, source.sample_rate
         if not (
@@ -282,9 +354,9 @@ def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int]:
     elif isinstance(source, np.ndarray):
         raise AudioLoadError("直接传入数组时必须同时提供采样率：(samples, sample_rate)")
     elif isinstance(source, bytes):
-        data, rate = _from_bytes(source)
+        data, rate, inverted = _from_bytes(source)
     elif isinstance(source, (str, Path)):
-        data, rate = _read_file(Path(source).expanduser())
+        data, rate, inverted = _read_file(Path(source).expanduser())
     else:
         raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
 
@@ -297,11 +369,16 @@ def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int]:
         )
     if data.shape[0] == 0:
         raise AudioLoadError("音频为空")
+    if inverted is None:
+        inverted = data.shape[1] == 2 and _inverted_stereo(
+            data[i : i + _STAT_CHUNK_SAMPLES]
+            for i in range(0, len(data), _STAT_CHUNK_SAMPLES)
+        )
     with np.errstate(over="ignore"):
         data = _pcm_float32(data)
     if isinstance(source, AudioData):
         _validate_preprocessed(source, data, rate)
-    return data, rate
+    return data, rate, inverted
 
 
 def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
@@ -315,7 +392,12 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
 
 
 def _analysis(
-    source: AudioInput, data: np.ndarray, source_rate: int, *, target_rate: int
+    source: AudioInput,
+    data: np.ndarray,
+    source_rate: int,
+    inverted: bool,
+    *,
+    target_rate: int,
 ) -> AudioData:
     target_rate = _sample_rate(target_rate)
     if isinstance(source, AudioData):
@@ -345,6 +427,13 @@ def _analysis(
             else duration,
         )
 
+    return _analyze_pcm(data, source_rate, target_rate, inverted=inverted)
+
+
+def _analyze_pcm(
+    data: np.ndarray, source_rate: int, target_rate: int, *, inverted: bool
+) -> AudioData:
+    """使用整段录音确定的下混方式，完整读取和稀疏读取共享这一处理。"""
     source_channels = int(data.shape[1])
     # 分块统计削波比例、混单声道和清洗，长音频不必为中间结果再复制整段数据喵。
     clipping_samples = 0
@@ -354,7 +443,9 @@ def _analysis(
         chunk = data[start:end]
         clipping_samples += int(np.count_nonzero(np.abs(chunk) >= 0.999))
         mono_chunk = mono[start:end]
-        mono_chunk[:] = np.mean(chunk, axis=1, dtype=np.float64)
+        mono_chunk[:] = (
+            chunk[:, 0] if inverted else np.mean(chunk, axis=1, dtype=np.float64)
+        )
         if not np.all(np.isfinite(mono_chunk)):
             np.nan_to_num(
                 mono_chunk,
@@ -386,7 +477,9 @@ def load_master_audio(source: AudioInput, *, clip: bool = True) -> MasterAudio:
     return _master(*_decode_channels(source), clip=clip)
 
 
-def _master(data: np.ndarray, sample_rate: int, *, clip: bool) -> MasterAudio:
+def _master(
+    data: np.ndarray, sample_rate: int, inverted: bool, *, clip: bool
+) -> MasterAudio:
     # 只复制一份 float32 主音频，再分块清理坏值和削波，避免整段布尔掩码和额外副本喵。
     cleaned = np.array(data, dtype=np.float32, order="C", copy=True)
     for start in range(0, len(cleaned), _STAT_CHUNK_SAMPLES):
@@ -403,7 +496,9 @@ def _master(data: np.ndarray, sample_rate: int, *, clip: bool) -> MasterAudio:
         # Independent FLOAT stems can exceed full scale individually and cancel in the remix.
         if clip:
             np.clip(chunk, -1.0, 1.0, out=chunk)
-    return MasterAudio(samples=cleaned, sample_rate=sample_rate)
+    return MasterAudio(
+        samples=cleaned, sample_rate=sample_rate, inverted_stereo=inverted
+    )
 
 
 def load_audio_pair(
@@ -413,9 +508,9 @@ def load_audio_pair(
 
     Downmixing the already clipped master is not equivalent for float input with overshoot.
     """
-    data, rate = _decode_channels(source)
-    analysis = _analysis(source, data, rate, target_rate=target_rate)
-    return _master(data, rate, clip=True), analysis
+    data, rate, inverted = _decode_channels(source)
+    analysis = _analysis(source, data, rate, inverted, target_rate=target_rate)
+    return _master(data, rate, inverted, clip=True), analysis
 
 
 def levels_dbfs(samples: np.ndarray) -> tuple[float | None, float | None]:

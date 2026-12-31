@@ -32,6 +32,21 @@ def _is_default_stream(stream: Any, av_module: Any) -> bool:
     return bool(int(stream.disposition) & int(av_module.stream.Disposition.default))
 
 
+def _can_invert_frame(frame: Any) -> bool:
+    """普通帧可直接在 float32 校验。高精度帧须先排除被 fltp 舍入的通道差异。"""
+    if frame.layout.nb_channels != 2:
+        return False
+    fmt = frame.format.name
+    if fmt in ("u8", "u8p", "s16", "s16p", "flt", "fltp"):
+        return True
+    if fmt not in ("s32", "s32p", "dbl", "dblp"):
+        return False
+    raw = frame.to_ndarray()
+    left, right = raw if frame.format.is_planar else raw.reshape(-1, 2).T
+    # float64 可精确表示 int32，并且取负不会在 INT_MIN 溢出。
+    return bool(np.array_equal(np.negative(left, dtype=np.float64), right))
+
+
 def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
     """把默认音频流解码成连续的 float32 PCM。
 
@@ -39,6 +54,12 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
     直接忽略。PyAV 为各支持的操作系统都打包了 FFmpeg 库，所以 macOS、Linux、
     Windows 上不用外部可执行文件就能解同样的格式喵。
     """
+    samples, rate, _ = decode_media_channels(source)
+    return samples, rate
+
+
+def decode_media_channels(source: Path | bytes) -> tuple[np.ndarray, int, bool | None]:
+    """保留原声道。返回 False 排除反相，None 表示还需在解码结果上验证整段录音。"""
     try:
         import av
     except (ImportError, OSError) as exc:  # pragma: no cover - 包依赖，正常安装不会触发
@@ -52,6 +73,7 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
         raise AudioLoadError("无法解析媒体容器") from exc
 
     target_rate = 0
+    may_invert = True
     try:
         with container:
             audio_streams = list(container.streams.audio)
@@ -85,6 +107,8 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
                 )
                 if signature != input_signature:
                     if resampler is not None:
+                        # 布局、帧格式或采样率中途变化时不能证明录音全程同源。
+                        may_invert = False
                         _append_audio_frames(resampler.resample(None), chunks)
                     resampler = av.AudioResampler(
                         format="fltp",
@@ -92,6 +116,7 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
                         rate=target_rate,
                     )
                     input_signature = signature
+                may_invert = may_invert and _can_invert_frame(frame)
                 _append_audio_frames(resampler.resample(frame), chunks)
             # 传入 None 表示 flush，把重采样器里残余的样本吐出来。
             if resampler is not None:
@@ -106,4 +131,4 @@ def decode_media(source: Path | bytes) -> tuple[np.ndarray, int]:
     data = np.vstack(chunks)
     if data.ndim != 2 or data.shape[0] == 0 or data.shape[1] == 0:
         raise AudioLoadError("媒体音轨为空")
-    return data, target_rate
+    return data, target_rate, None if may_invert else False

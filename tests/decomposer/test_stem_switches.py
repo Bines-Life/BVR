@@ -169,6 +169,56 @@ def test_speech_disables_optional_music_models(monkeypatch, tmp_path):
     assert not warnings and calls == 0
 
 
+@pytest.mark.parametrize("single", ["all", "speech", "vocal", "remix"])
+def test_opposite_stereo_keeps_master_and_uses_mono_route(
+    monkeypatch, tmp_path, single
+):
+    engine = _engine(monkeypatch, single=single)
+    if engine._music is not None:
+        engine._music = SimpleNamespace(separate=lambda x, _: (0.25 * x, 0.75 * x))
+    frames = [SoundscapeFrame(0, 1, "singing", 0.45, 0, scores=(("singing", 0.45),))]
+    monkeypatch.setattr(SoundscapeAnalyzer, "frames", lambda *args: frames)
+    rate = 44100
+    x = (0.17 * np.sin(np.arange(3 * rate) * (2 * np.pi * 275 / rate))).astype(
+        "float32"
+    )
+    original = np.column_stack([x, -x])
+    project = engine.decompose((original, rate), tmp_path / "pair")
+    mono = engine.decompose((x, rate), tmp_path / "mono")
+    assert project.channels == project.tracks[0].channels == 2
+    assert project.tracks[0].rms_dbfs == pytest.approx(mono.tracks[0].rms_dbfs)
+    assert project.metadata["analysis_downmix"] == "mono_master_left"
+    assert "inverted_stereo_using_left_channel" in project.warnings
+    assert "analysis_downmix" not in mono.metadata
+    assert "inverted_stereo_using_left_channel" not in mono.warnings
+    if single == "remix":
+        assert project.metadata["remix_target"] == "mono_master_left"
+        assert mono.metadata["remix_target"] == "mono_master_channel_mean"
+    master = tmp_path / "pair" / "master.wav"
+    assert sf.info(master).subtype == "FLOAT"
+    assert sf.info(tmp_path / "mono" / "master.wav").subtype == "PCM_24"
+    np.testing.assert_array_equal(sf.read(master)[0], original)
+    np.testing.assert_array_equal(
+        service.load_audio_pair(master)[1].samples,
+        service.load_audio_pair((x, rate))[1].samples,
+    )
+    assert [t.track_id for t in project.tracks] == [t.track_id for t in mono.tracks]
+    total = np.zeros(len(x))
+    for track in project.tracks[1:]:
+        samples = sf.read(tmp_path / "pair" / track.file)[0]
+        np.testing.assert_array_equal(
+            samples, sf.read(tmp_path / "mono" / track.file)[0]
+        )
+        if single == "remix" or track.kind in (
+            TrackKind.SPEECH,
+            TrackKind.MUSIC_VOCALS,
+            TrackKind.BACKGROUND,
+        ):
+            total += samples
+    if single != "vocal":
+        np.testing.assert_allclose(total, x, atol=5e-7)
+
+
 def test_instrumental_needs_no_residual_vocal_inference(monkeypatch, tmp_path):
     engine = _engine(monkeypatch, events=False)
     tracks, warnings, calls = _render(monkeypatch, tmp_path, engine, family="music")

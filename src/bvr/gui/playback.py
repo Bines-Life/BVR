@@ -146,10 +146,15 @@ class Monitor:
             for index in indices:
                 if index in self.muted or not count:
                     continue
-                block = self.lanes[index].samples[self.frame : end]
-                # 设备是单声道时把多声道轨取平均
+                lane = self.lanes[index]
+                block = lane.samples[self.frame : end]
+                # 不能在回调块中判断反相，局部相反的普通立体声仍然取平均。
                 if output.shape[1] == 1 and block.shape[1] > 1:
-                    block = block.mean(axis=1, keepdims=True)
+                    block = (
+                        block[:, :1]
+                        if lane.inverted_stereo
+                        else block.mean(axis=1, keepdims=True)
+                    )
                 output[:count] += block
                 # 用 -55 dBFS 的 RMS 门限判断这一轨是否真的在响
                 if np.mean(np.square(block)) > 10 ** (-55 / 10):
