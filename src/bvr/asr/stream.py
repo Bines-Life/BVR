@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import isfinite
 
 import numpy as np
 import sherpa_onnx
@@ -16,6 +17,8 @@ from .activity import SemanticActivityGate, SemanticCut
 _RATE = 16000
 # Silero VAD 固定按 512 采样点一帧处理（16 kHz 下约 32 ms）。
 _VAD_FRAME = 512
+# 原生 VAD 硬切后用约 1 秒的已解码音频重建状态，覆盖默认起音和静音确认时长。
+_VAD_CONTEXT_FRAMES = 32
 
 
 @dataclass(frozen=True)
@@ -62,7 +65,9 @@ class TranscriptionStream:
         semantic_gate: SemanticActivityGate | None = None,
     ) -> None:
         """保存 VAD、解码回调与可选语义门控，并初始化跨块残留缓冲。"""
-        if max_speech_seconds is not None and max_speech_seconds <= 0:
+        if max_speech_seconds is not None and (
+            not isfinite(max_speech_seconds) or max_speech_seconds <= 0
+        ):
             raise ValueError("max_speech_seconds 必须为正数")
         if not isinstance(offset_ms, int) or offset_ms < 0:
             raise ValueError("offset_ms 必须是非负整数")
@@ -85,6 +90,9 @@ class TranscriptionStream:
         self._vad_base_sample = 0
         # 当前连续语音段在绝对采样点上的起点；自然端点或主动收口后清空。
         self._speech_start: int | None = None
+        # Silero 确认发声时会回看若干帧，实际解码起点可能早于活动起点。
+        self._decode_start = 0
+        self._decoded_until = 0
         # 当前连续语音段与整条流累计检测到的语音采样点数，用于 activity 快照。
         self._active_speech_samples = 0
         self._speech_samples = 0
@@ -147,20 +155,18 @@ class TranscriptionStream:
             return ()
         self._closed = True
         spans: list[SpeechSpan] = []
-        if self._speech_start is not None:
-            spans.append(
-                SpeechSpan(
-                    self._sample_to_ms(self._speech_start),
-                    self._sample_to_ms(self._received),
-                )
-            )
-        self._speech_start = None
-        self._active_speech_samples = 0
         if len(self._tail):
-            # 残留尾巴右侧补零凑满一帧再送进 VAD。
+            # 补零只用于满足 VAD 的窗长，活动和字幕都只覆盖真实收到的采样。
             self._vad.accept_waveform(
                 np.pad(self._tail, (0, _VAD_FRAME - len(self._tail)))
             )
+            self._update_activity(
+                self._received - len(self._tail),
+                self._received,
+                self._speech_detected(),
+                spans,
+            )
+        self._end_activity(self._received, spans)
         self._vad.flush()
         captions = tuple(self._drain())
         self._activity = SpeechActivity(
@@ -194,37 +200,19 @@ class TranscriptionStream:
         if semantic and self._semantic_gate is not None:
             # 语义门控只看滚动窗口；VAD 当前没有语音段时只更新缓冲，不跑模型。
             semantic_cut = self._semantic_gate.accept(frame, active=detected)
-        if detected:
-            if self._speech_start is None:
-                self._speech_start = frame_start
-                self._active_speech_samples = 0
-                self._segment_frames.clear()
-            self._active_speech_samples += len(frame)
-            if count_speech:
-                self._speech_samples += len(frame)
-            # 复制一份帧数据，避免长期持有调用方整块 PCM 的视图。
+        self._update_activity(
+            frame_start, frame_end, detected, spans, count_speech=count_speech
+        )
+        if detected and self._semantic_gate is not None:
+            # 只有语义回退需要重放音频；不要长期持有调用方大块 PCM 的视图。
             self._segment_frames.append((frame_start, frame.copy()))
-            if self._semantic_gate is not None:
-                # 只需要保留可能被语义切点回退重放的最近一段音频，避免长流无限占用内存。
-                keep_from = (
-                    frame_end
-                    - self._semantic_gate.max_trailing_samples
-                    - _VAD_FRAME
-                )
-                while self._segment_frames and self._segment_frames[0][0] < keep_from:
-                    self._segment_frames.popleft()
-        elif self._speech_start is not None:
-            spans.append(
-                SpeechSpan(
-                    self._sample_to_ms(self._speech_start),
-                    self._sample_to_ms(frame_start),
-                )
+            keep_from = (
+                frame_end - self._semantic_gate.max_trailing_samples - _VAD_FRAME
             )
-            self._speech_start = None
-            self._active_speech_samples = 0
-            self._segment_frames.clear()
-        # 每喂一帧就立刻排空，不然内部队列会越积越多喵。
-        captions = self._drain() if not self._vad.empty() else []
+            while self._segment_frames and self._segment_frames[0][0] < keep_from:
+                self._segment_frames.popleft()
+        # 一次 accept 可能包含许多帧，不能让 VAD 的补齐样本越过当前处理位置。
+        captions = self._drain(limit_sample=frame_end)
         if detected and self._speech_start is not None:
             if semantic_cut is not None:
                 # 回退到安全窗内的整帧边界收口；切点之后的音频交给新 VAD 状态重放。
@@ -233,11 +221,53 @@ class TranscriptionStream:
                 cut_sample -= cut_sample % _VAD_FRAME
                 cut_sample = max(self._speech_start, min(frame_end, cut_sample))
                 captions.extend(self._cut_active_segment(cut_sample, spans))
-            elif self._should_force_cut(detected, frame_end):
-                # 持续语音或持续背景声下 Silero 不会自己结束这一段，达到单段上限
-                # 就主动 flush 收口并立刻解码，别让整条流一直被同一段占着喵。
+            elif (
+                self._max_speech_samples is not None
+                and frame_end + _VAD_FRAME - self._decode_start
+                > self._max_speech_samples
+            ):
+                # 再收一整帧就会超过上限。在当前帧末收口。
                 captions.extend(self._cut_active_segment(frame_end, spans))
         return captions
+
+    def _update_activity(
+        self,
+        start: int,
+        end: int,
+        detected: bool,
+        spans: list[SpeechSpan],
+        *,
+        count_speech: bool = True,
+    ) -> None:
+        """按逐帧 VAD 判定统计真实采样数，重放帧不重复累计。"""
+        if not detected:
+            self._end_activity(start, spans)
+            return
+        if self._speech_start is None:
+            self._speech_start = start
+            self._decode_start = start
+            if self._max_speech_samples is not None:
+                # 原生 current_segment 会复制整段样本，只在起音时查询一次。
+                segment = getattr(self._vad, "current_segment", None)
+                onset = getattr(segment, "start", None)
+                if isinstance(onset, (int, np.integer)):
+                    self._decode_start = max(
+                        self._decoded_until, self._vad_base_sample + int(onset)
+                    )
+        self._active_speech_samples += end - start
+        if count_speech:
+            self._speech_samples += end - start
+
+    def _end_activity(self, end: int, spans: list[SpeechSpan]) -> None:
+        """关闭当前活动区间，并释放其语义回退缓冲。"""
+        if self._speech_start is None:
+            return
+        spans.append(
+            SpeechSpan(self._sample_to_ms(self._speech_start), self._sample_to_ms(end))
+        )
+        self._speech_start = None
+        self._active_speech_samples = 0
+        self._segment_frames.clear()
 
     def _cut_active_segment(
         self, cut_sample: int, spans: list[SpeechSpan]
@@ -251,24 +281,19 @@ class TranscriptionStream:
         """
         if self._speech_start is None:
             return []
-        speech_start = self._speech_start
         trailing = [
             (start, frame)
             for start, frame in self._segment_frames
             if start >= cut_sample
         ]
         self._vad.flush()
-        spans.append(
-            SpeechSpan(
-                self._sample_to_ms(speech_start),
-                self._sample_to_ms(cut_sample),
-            )
+        self._end_activity(cut_sample, spans)
+        captions = self._drain(
+            limit_sample=cut_sample,
+            restart_native=not trailing
+            and isinstance(self._vad, sherpa_onnx.VoiceActivityDetector),
         )
-        self._speech_start = None
-        self._active_speech_samples = 0
-        captions = self._drain(limit_sample=cut_sample)
         if trailing:
-            self._segment_frames.clear()
             self._vad.reset()
             self._vad_base_sample = cut_sample
             for frame_start, frame in trailing:
@@ -281,15 +306,16 @@ class TranscriptionStream:
                         count_speech=False,
                     )
                 )
-        else:
-            self._segment_frames.clear()
         if self._semantic_gate is not None:
             self._semantic_gate.reset_segment()
         return captions
 
-    def _drain(self, limit_sample: int | None = None) -> list[Utterance]:
-        """取出 VAD 队列里所有已结束片段并解码，返回本次产出的字幕列表。"""
+    def _drain(
+        self, limit_sample: int | None = None, *, restart_native: bool = False
+    ) -> list[Utterance]:
+        """解码已结束片段。主动收口后可用末尾若干帧恢复原生检测器状态。"""
         captions = []
+        context: np.ndarray | None = None
         end_limit = (
             self._received
             if limit_sample is None
@@ -299,14 +325,40 @@ class TranscriptionStream:
             segment = self._vad.front
             start = self._vad_base_sample + int(segment.start)
             samples = np.asarray(segment.samples, dtype=np.float32)
-            # VAD 片段可能带上还没真正到达的样本，按已接收长度和切点截断。
-            available = min(len(samples), max(0, end_limit - start))
             self._vad.pop()
-            if available <= 0:
+            # 新段的回看范围可能与上一段相交。只解码尚未消费的真实采样。
+            first = max(start, self._decoded_until)
+            end = min(start + len(samples), end_limit)
+            if end <= first:
                 continue
-            caption = self._decode(samples[:available], start)
-            if caption is not None:
-                captions.append(caption)
+            self._decoded_until = end
+            if restart_native and end == end_limit:
+                stop = end - start
+                keep = min(stop // _VAD_FRAME, _VAD_CONTEXT_FRAMES) * _VAD_FRAME
+                context = samples[stop - keep : stop]
+            # 无 current_segment 的实现、确认延迟大于上限或上限不足一帧时，
+            # 单个 VAD 片段也可能超长。均分可以避免把余数单独切成极短片段。
+            length = end - first
+            limit = self._max_speech_samples or length
+            parts = (length + limit - 1) // limit
+            for i in range(parts):
+                left = first + i * length // parts
+                right = first + (i + 1) * length // parts
+                caption = self._decode(samples[left - start : right - start], left)
+                if caption is not None:
+                    captions.append(caption)
+        if restart_native:
+            # sherpa-onnx 2.0.4 在静音待确认时 flush 会清空波形，却仍记着旧端点。
+            # 继续喂帧会让下一个自然端点从环形缓冲区读取负长度。重置后用刚
+            # 解码的音频预热，避免在连续讲话中丢起音；不重复送入门控或计时。
+            self._vad.reset()
+            self._vad_base_sample = end_limit
+            if context is not None:
+                self._vad_base_sample -= len(context)
+                for pos in range(0, len(context), _VAD_FRAME):
+                    self._vad.accept_waveform(context[pos : pos + _VAD_FRAME])
+                    while not self._vad.empty():
+                        self._vad.pop()
         return captions
 
     def _speech_detected(self) -> bool:
@@ -317,13 +369,3 @@ class TranscriptionStream:
     def _sample_to_ms(self, sample: int) -> int:
         """把流内绝对采样点换算成带 offset 的母带毫秒喵。"""
         return self._offset_ms + round(sample * 1000 / _RATE)
-
-    def _should_force_cut(self, detected: bool, frame_end: int) -> bool:
-        """当前语音段是否已经达到流式上限，需要强制收口喵。"""
-        if (
-            not detected
-            or self._max_speech_samples is None
-            or self._speech_start is None
-        ):
-            return False
-        return frame_end - self._speech_start >= self._max_speech_samples

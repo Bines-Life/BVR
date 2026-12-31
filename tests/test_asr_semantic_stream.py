@@ -422,3 +422,130 @@ def test_default_semantic_policy_needs_four_windows_before_early_cut() -> None:
     cut = gate.accept(frame, active=True)
     assert cut is not None and cut.kind is SemanticCutKind.MUSIC
     assert cut.trailing_samples == 3 * 512
+
+
+class LookbackVad(AlwaysSpeechVad):
+    """确认首段语音前回看两帧，之后连续发声。"""
+
+    onset_reads = 0
+
+    def is_speech_detected(self) -> bool:
+        return self._speech and self._received > 1024
+
+    @property
+    def current_segment(self) -> SimpleNamespace:
+        self.onset_reads += 1
+        return SimpleNamespace(start=self._start)
+
+
+def test_flush_detects_first_speech_in_partial_frame_and_excludes_padding():
+    stream = TranscriptionStream(LookbackVad(), _decode, offset_ms=1000)
+    assert stream.accept(np.full(1024 + 192, 0.1, np.float32)) == ()
+    assert not stream.activity.contains_speech
+    (caption,) = stream.flush()
+    # 解码拿到回看的 64 ms，activity 只统计 VAD 处于活动状态的末尾 12 ms。
+    assert (caption.start_ms, caption.end_ms) == (0, 76)
+    assert stream.activity.spans == (SpeechSpan(1064, 1076),)
+    assert stream.activity.contains_speech and stream.activity.speech_ms == 12
+    assert not stream.activity.speech_detected
+    snapshot = stream.activity
+    assert stream.flush() == () and stream.activity == snapshot
+
+
+def test_flush_does_not_extend_activity_into_a_silent_partial_frame():
+    class TailSilenceVad(AlwaysSpeechVad):
+        def accept_waveform(self, frame):
+            if np.any(frame):
+                super().accept_waveform(frame)
+            else:
+                self.flush()
+
+    stream = TranscriptionStream(TailSilenceVad(), _decode)
+    stream.accept(np.full(1024, 0.1, np.float32))
+    stream.accept(np.zeros(128, np.float32))
+    (caption,) = stream.flush()
+    assert caption.end_ms == stream.activity.speech_ms == 64
+    assert stream.activity.spans == (SpeechSpan(0, 64),)
+
+
+@pytest.mark.parametrize("cap", [2048, 1920, 480, 71])
+@pytest.mark.parametrize("with_onset", [True, False])
+def test_hard_cut_respects_lookback_and_sample_budget_for_any_chunking(cap, with_onset):
+    class MissingOnsetVad(LookbackVad):
+        current_segment = None
+
+    pcm = np.linspace(0.1, 0.9, 512 * 18 + 128, dtype=np.float32)
+    expected = None
+    for chunk in (len(pcm), 512, 1103):
+        decoded = []
+
+        def decode(samples, start, decoded=decoded):
+            assert 0 < len(samples) <= cap
+            np.testing.assert_array_equal(samples, pcm[start : start + len(samples)])
+            assert start == (decoded[-1] if decoded else 0)
+            decoded.append(start + len(samples))
+            return _decode(samples, start)
+
+        vad = LookbackVad() if with_onset else MissingOnsetVad()
+        stream = TranscriptionStream(vad, decode, max_speech_seconds=cap / 16000)
+        for pos in range(0, len(pcm), chunk):
+            stream.accept(pcm[pos : pos + chunk])
+            assert not stream._segment_frames
+        stream.flush()
+        assert decoded[-1] == len(pcm)
+        assert stream.activity.speech_ms == round((len(pcm) - 1024) / 16)
+        if with_onset and cap >= 1536:
+            # 读一次实际起点，尽可能填满上限，不因确认延迟切成两个短句。
+            assert decoded[0] == cap // 512 * 512
+            assert vad.onset_reads == len(decoded)
+        if expected is not None:
+            assert decoded == expected
+        expected = decoded
+
+
+def test_semantic_rollback_then_hard_cut_preserves_absolute_start():
+    class TimedVad(AlwaysSpeechVad):
+        @property
+        def current_segment(self):
+            return SimpleNamespace(start=self._start)
+
+    gate, _ = _make_gate([{"Speech": 0.01, "White noise": 0.9}])
+    pcm = np.linspace(0.1, 0.9, 512 * 8 + 128, dtype=np.float32)
+    decoded = []
+
+    def decode(samples, start):
+        np.testing.assert_array_equal(samples, pcm[start : start + len(samples)])
+        decoded.append((start, start + len(samples)))
+
+    stream = TranscriptionStream(
+        TimedVad(), decode, max_speech_seconds=0.1, semantic_gate=gate
+    )
+    stream.accept(pcm)
+    stream.flush()
+    assert decoded == [(0, 512), (512, 2048), (2048, 3584), (3584, len(pcm))]
+    assert stream.activity.speech_ms == round(len(pcm) / 16)
+
+
+def test_natural_end_clips_lookback_overlap_and_unprocessed_padding():
+    class PaddedVad(AlwaysSpeechVad):
+        def accept_waveform(self, frame):
+            # 每帧独立定稿，后一段带回看，两段均带未来补零。
+            lookback = min(128, self._received)
+            self._queue.append(
+                SimpleNamespace(
+                    start=self._received - lookback,
+                    samples=np.pad(frame, (lookback, 128)),
+                )
+            )
+            self._received += len(frame)
+
+    pcm = np.linspace(0.1, 0.9, 1024, dtype=np.float32)
+    for chunk in (512, 1024):
+        seen = []
+        stream = TranscriptionStream(
+            PaddedVad(), lambda samples, start, seen=seen: seen.append(samples)
+        )
+        for pos in range(0, len(pcm), chunk):
+            stream.accept(pcm[pos : pos + chunk])
+        stream.flush()
+        np.testing.assert_array_equal(np.concatenate(seen), pcm)
