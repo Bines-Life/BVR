@@ -24,6 +24,7 @@ from .fragment_remix import verified_fragment_remix, verified_fragment_triplet
 from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
+from .overlap_complement import recover_complement, retry_quiet_overlap
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
@@ -98,6 +99,8 @@ def _recover_sources(
     if norm < 1e-7:
         return None
     try:
+        if len(old) == 1 and 0.18 <= old_ratio < 0.30:
+            return retry_quiet_overlap(engine, x, old, residual)
         if (
             not usual_retry
             and len(old) < 3
@@ -159,8 +162,13 @@ def _recover_sources(
                     engine, x, accepted[0], old
                 ):
                     return accepted
-        four = recover_four(engine, x, old)
-        return four if four is not None else crowded_dialogue(engine, x, old)
+        multi = recover_four(engine, x, old)
+        if multi is None:
+            multi = crowded_dialogue(engine, x, old)
+        if multi is not None or not views:
+            return multi
+        # 原有的整组替换均失败时，复用已有分离观测，只补一位能独立验证的说话人。
+        return recover_complement(engine, x, old, views)
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None
 
