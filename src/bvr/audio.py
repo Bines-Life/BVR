@@ -84,9 +84,13 @@ def _rms_and_peak(samples: np.ndarray, *, mean: float = 0.0) -> tuple[float, flo
     energy = 0.0
     peak = 0.0
     for start in range(0, len(flat), _STAT_CHUNK_SAMPLES):
-        chunk = np.asarray(flat[start : start + _STAT_CHUNK_SAMPLES], dtype=np.float64)
-        if mean != 0.0:
-            chunk -= mean
+        raw = flat[start : start + _STAT_CHUNK_SAMPLES]
+        # float64 输入可能与调用方共享内存，减均值不能就地改写。
+        chunk = (
+            np.subtract(raw, mean, dtype=np.float64)
+            if mean != 0.0
+            else np.asarray(raw, dtype=np.float64)
+        )
         energy += float(np.dot(chunk, chunk))
         chunk_peak = float(np.max(np.abs(chunk)))
         peak = max(peak, chunk_peak)
@@ -196,6 +200,73 @@ def _read_file(path: Path) -> tuple[np.ndarray, int]:
             ) from decode_error
 
 
+def _sample_rate(rate: int) -> int:
+    if (
+        isinstance(rate, bool)
+        or not isinstance(rate, (int, np.integer))
+        or (isinstance(rate, np.integer) and rate.dtype.kind not in "iu")
+        or rate <= 0
+    ):
+        raise AudioLoadError("音频采样率必须是正整数")
+    return int(rate)
+
+
+def _pcm_float32(data: np.ndarray) -> np.ndarray:
+    """按数组数据类型的满量程解释整数 PCM，保留浮点超幅供下混使用。"""
+    if data.dtype.kind == "f":
+        return np.asarray(data, dtype=np.float32)
+    if data.dtype.kind not in "iu":
+        raise AudioLoadError("PCM 采样必须是浮点数或整数")
+    scale = 1 << (8 * data.itemsize - 1)
+    result = np.empty(data.shape, dtype=np.float32)
+    for start in range(0, len(data), _STAT_CHUNK_SAMPLES):
+        end = start + _STAT_CHUNK_SAMPLES
+        chunk = data[start:end]
+        if data.dtype.kind == "u":
+            # 偏移二进制翻转最高位得到补码。在整数域居中，避免 uint32/64
+            # 的中点附近先转浮点导致安静信号被舍入成零。输出使用本机字节序。
+            chunk = np.bitwise_xor(
+                chunk, data.dtype.type(scale), dtype=data.dtype.type
+            ).view(f"i{data.itemsize}")
+        np.multiply(chunk, 1.0 / scale, out=result[start:end], dtype=np.float32)
+    return result
+
+
+def _decode_channels(source: AudioInput) -> tuple[np.ndarray, int]:
+    """统一取得未裁剪的 (frames, channels) PCM。"""
+    if isinstance(source, AudioData):
+        data, rate = source.samples, source.sample_rate
+        if not (
+            isinstance(data, np.ndarray) and data.ndim == 1 and data.dtype.kind == "f"
+        ):
+            raise AudioLoadError("AudioData 必须包含一维浮点采样")
+    elif (
+        isinstance(source, tuple)
+        and len(source) == 2
+        and isinstance(source[0], np.ndarray)
+    ):
+        data, rate = source
+    elif isinstance(source, np.ndarray):
+        raise AudioLoadError("直接传入数组时必须同时提供采样率：(samples, sample_rate)")
+    elif isinstance(source, bytes):
+        data, rate = _from_bytes(source)
+    elif isinstance(source, (str, Path)):
+        data, rate = _read_file(Path(source).expanduser())
+    else:
+        raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
+
+    rate = _sample_rate(rate)
+    if data.ndim == 1:
+        data = data[:, None]
+    if data.ndim != 2 or data.shape[1] == 0:
+        raise AudioLoadError(
+            "音频数组必须是 (samples,) 或 (samples, channels)，至少一个声道"
+        )
+    if data.shape[0] == 0:
+        raise AudioLoadError("音频为空")
+    return _pcm_float32(data), rate
+
+
 def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
     """把任意输入解码成 ``target_rate`` 下的单声道 float32 PCM。
 
@@ -203,13 +274,14 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
     采样率，所以调用方应该传 ``(array, rate)``喵。失败时统一抛
     :class:`AudioLoadError`，别指望拿到半截数据啦。
     """
-    # 已经是 AudioData：采样率对了就直接复用，否则只重采样并保留来源元信息。
+    data, source_rate = _decode_channels(source)
     if isinstance(source, AudioData):
-        if source.sample_rate == target_rate:
+        # 已预处理的单声道 PCM 保留原始来源和时长记录。
+        target_rate = _sample_rate(target_rate)
+        if source_rate == target_rate and source.samples.dtype == np.float32:
             return source
-        samples = _resample(source.samples, source.sample_rate, target_rate)
         return AudioData(
-            samples=samples,
+            samples=_resample(data[:, 0], source_rate, target_rate),
             sample_rate=target_rate,
             source_sample_rate=source.source_sample_rate,
             source_channels=source.source_channels,
@@ -220,35 +292,11 @@ def load_audio(source: AudioInput, *, target_rate: int = 16000) -> AudioData:
                 else source.source_duration_seconds
             ),
         )
+    return _downmix(data, source_rate, target_rate)
 
-    # 没有显式采样率时无法安全假设，直接丢错比瞎猜 16 kHz 强，哼。
-    if (
-        isinstance(source, tuple)
-        and len(source) == 2
-        and isinstance(source[0], np.ndarray)
-    ):
-        array, rate = source
-        if isinstance(rate, bool) or int(rate) <= 0:
-            raise AudioLoadError("音频采样率必须是正整数")
-        data = np.asarray(array, dtype=np.float32)
-        source_rate = int(rate)
-    elif isinstance(source, np.ndarray):
-        raise AudioLoadError("直接传入数组时必须同时提供采样率：(samples, sample_rate)")
-    elif isinstance(source, bytes):
-        data, source_rate = _from_bytes(source)
-    elif isinstance(source, (str, Path)):
-        path = Path(source).expanduser()
-        data, source_rate = _read_file(path)
-    else:
-        raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
 
-    if data.ndim == 1:
-        data = data[:, None]
-    if data.ndim != 2:
-        raise AudioLoadError("音频数组必须是 (samples,) 或 (samples, channels)")
-    if data.shape[0] == 0:
-        raise AudioLoadError("音频为空")
-
+def _downmix(data: np.ndarray, source_rate: int, target_rate: int) -> AudioData:
+    target_rate = _sample_rate(target_rate)
     source_channels = int(data.shape[1])
     # 分块统计削波比例、混单声道和清洗，长音频不必为中间结果再复制整段数据喵。
     clipping_samples = 0
@@ -287,34 +335,10 @@ def load_master_audio(source: AudioInput, *, clip: bool = True) -> MasterAudio:
     用于时间轴导出这类要按原样保留声道布局的场景。与 :func:`load_audio` 不
     同的是这里会保留多声道二维数组，只做有限性清洗和幅度裁剪喵。
     """
-    if isinstance(source, AudioData):
-        # AudioData 只存了单声道样本，这里补一个轴凑成 (samples, 1)。
-        data = np.asarray(source.samples, dtype=np.float32)[:, None]
-        sample_rate = source.sample_rate
-    elif (
-        isinstance(source, tuple)
-        and len(source) == 2
-        and isinstance(source[0], np.ndarray)
-    ):
-        array, rate = source
-        if isinstance(rate, bool) or int(rate) <= 0:
-            raise AudioLoadError("音频采样率必须是正整数")
-        data = np.asarray(array, dtype=np.float32)
-        if data.ndim == 1:
-            data = data[:, None]
-        if data.ndim != 2 or data.shape[0] == 0:
-            raise AudioLoadError("主音频数组必须是非空的 (samples, channels)")
-        sample_rate = int(rate)
-    elif isinstance(source, np.ndarray):
-        raise AudioLoadError("直接传入数组时必须同时提供采样率：(samples, sample_rate)")
-    elif isinstance(source, bytes):
-        data, sample_rate = _from_bytes(source)
-    elif isinstance(source, (str, Path)):
-        data, sample_rate = _read_file(Path(source).expanduser())
-    else:
-        raise AudioLoadError(f"不支持的音频输入类型：{type(source).__name__}")
-    if data.ndim == 1:
-        data = data[:, None]
+    return _master(*_decode_channels(source), clip=clip)
+
+
+def _master(data: np.ndarray, sample_rate: int, *, clip: bool) -> MasterAudio:
     # 只复制一份 float32 主音频，再分块清理坏值和削波，避免整段布尔掩码和额外副本喵。
     cleaned = np.array(data, dtype=np.float32, order="C", copy=True)
     for start in range(0, len(cleaned), _STAT_CHUNK_SAMPLES):
@@ -341,11 +365,10 @@ def load_audio_pair(
 
     Downmixing the already clipped master is not equivalent for float input with overshoot.
     """
-    if isinstance(source, (str, Path)):
-        source = _read_file(Path(source).expanduser())
-    elif isinstance(source, bytes):
-        source = _from_bytes(source)
-    return load_master_audio(source), load_audio(source, target_rate=target_rate)
+    if isinstance(source, AudioData):
+        return load_master_audio(source), load_audio(source, target_rate=target_rate)
+    data, rate = _decode_channels(source)
+    return _master(data, rate, clip=True), _downmix(data, rate, target_rate)
 
 
 def levels_dbfs(samples: np.ndarray) -> tuple[float | None, float | None]:

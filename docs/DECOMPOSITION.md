@@ -2,6 +2,14 @@
 
 `bvr decompose INPUT --out PROJECT_DIR` 把混合音频转换成一个时间线项目和一组对齐 WAV。
 
+## Python 传入 PCM
+
+`Decomposer.decompose((samples, sample_rate), output_dir)` 与离线转写、声纹分析共用 PCM 读取规则。采样率是正整数，NumPy 数组形状为 `(帧数,)` 或 `(帧数, 声道数)`，两维都必须非空。
+
+- 浮点采样按归一化幅度解释。分析路径先取声道均值再限制到 `[-1, 1]`，母带逐声道限制到该范围。
+- 有符号整数按数据类型满量程缩放，例如 `int16` 的 `8192` 对应 `0.25`。无符号整数先减去中点，例如 `uint8` 的 `128` 对应静音。请保留原 PCM 的位宽，16 位采样直接转存为 `int32` 会改变电平。
+- 布尔、复数、空声道和非整数采样率会触发 `AudioLoadError`。传入已处理的 `AudioData` 时，`samples` 应为一维浮点数组，原始多声道信息无法恢复。
+
 ## 输出项目
 
 ```text
