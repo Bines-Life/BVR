@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import numpy as np
@@ -657,3 +659,121 @@ def test_replaced_master_in_staging_cannot_be_published_or_cleaned(
         engine.decompose(AUDIO, out, progress=substitute)
     assert protected[0].read_bytes() == b"private"
     assert not out.exists() and "跳过清理" in caplog.text
+
+
+@pytest.mark.parametrize("phase", ["prepare", "speech", "write", "done"])
+def test_decompose_rejects_nested_and_concurrent_jobs_without_touching_owner(
+    engine, tmp_path, phase
+):
+    target = tmp_path / "active"
+    unused = tmp_path / "sub" / "rejected"
+    events = []
+    exercised = []
+
+    def report(event):
+        events.append(event)
+        current = "done" if event.fraction == 1 else event.stage
+        if current != phase or exercised:
+            return
+        state = (
+            engine._music_first_state,
+            engine._pending_speech_bus,
+            engine._gallery_snapshot,
+        )
+        music, bus, snapshot = object(), object(), object()
+        engine._music_first_state = music
+        engine._pending_speech_bus = bus
+        engine._gallery_snapshot = snapshot
+        tracker = engine._progress_tracker
+        try:
+            # 用缺失的输入验证抢占任务连路径检查都没有开始。
+            with pytest.raises(BvrError, match="重入"):
+                engine.decompose(tmp_path / "missing.wav", unused)
+            # 持有任务同步等待另一线程返回，不能在锁内排队。
+            for _ in range(2):
+                request = pool.submit(engine.decompose, SILENCE, unused)
+                with pytest.raises(BvrError, match="正在分轨"):
+                    request.result(timeout=3)
+            assert engine._progress_tracker is tracker
+            assert engine._music_first_state is music
+            assert engine._pending_speech_bus is bus
+            assert engine._gallery_snapshot is snapshot
+            exercised.append(True)
+        finally:
+            engine._music_first_state, engine._pending_speech_bus, engine._gallery_snapshot = state
+
+    with ThreadPoolExecutor(1) as pool:
+        result = engine.decompose(AUDIO, target, progress=report)
+        assert exercised and events[0].fraction == 0 and events[-1].fraction == 1
+        assert sum(e.fraction == 1 for e in events) == 1
+        assert not unused.parent.exists()
+        assert json.loads((target / "timeline.json").read_text()) == result.to_dict()
+        # 同一个工作线程之前争抢失败，原持有者结束后也应能正常调用。
+        pool.submit(engine.decompose, SILENCE, unused).result(timeout=3)
+    assert sf.info(unused / "master.wav").frames == 8000
+
+
+def test_separate_instances_can_submit_in_parallel(engine, tmp_path):
+    other = Decomposer(engine.config)
+    other._extract_conventional_speech_tracks = engine._extract_conventional_speech_tracks
+    started = Barrier(2)
+
+    def run(instance, source, name):
+        events = []
+
+        def report(event):
+            if not events:
+                started.wait(timeout=3)
+            events.append(event)
+
+        result = instance.decompose(source, tmp_path / name, source_name=name, progress=report)
+        assert events[0].fraction == 0 and events[-1].fraction == 1
+        return result.source_name
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(run, engine, AUDIO, "first")
+        second = pool.submit(run, other, SILENCE, "second")
+        assert first.result(timeout=5) == "first"
+        assert second.result(timeout=5) == "second"
+    assert sf.info(tmp_path / "first/master.wav").frames == len(AUDIO[0])
+    assert sf.info(tmp_path / "second/master.wav").frames == 8000
+
+
+@pytest.mark.parametrize("phase", ["acquire", "prepare", "write"])
+def test_interrupted_decompose_releases_its_claim(engine, tmp_path, monkeypatch, phase):
+    lock = engine._request_lock
+
+    class InterruptOnAcquire:
+        def acquire(self, **kwargs):
+            assert lock.acquire(**kwargs)
+            raise KeyboardInterrupt
+
+        def release(self):
+            lock.release()
+
+    def stop(event):
+        if event.stage == phase:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if phase == "acquire":
+            patch.setattr(engine, "_request_lock", InterruptOnAcquire())
+        with pytest.raises(KeyboardInterrupt):
+            engine.decompose(AUDIO, tmp_path / "failed", progress=stop)
+    assert not list(tmp_path.iterdir())
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(engine.decompose, SILENCE, tmp_path / "retry").result(timeout=3)
+    engine.decompose(AUDIO, tmp_path / "same-thread")
+
+
+def test_constructor_callback_cannot_start_a_partial_instance(engine, tmp_path):
+    partial = object.__new__(Decomposer)
+    checked = []
+
+    def progress(_):
+        with pytest.raises(BvrError, match="初始化"):
+            partial.decompose(AUDIO, tmp_path / "unfinished")
+        checked.append(True)
+
+    partial.__init__(engine.config, progress=progress)
+    assert checked and not list(tmp_path.iterdir())
