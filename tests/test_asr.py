@@ -22,7 +22,7 @@ from bvr.asr import (
 from bvr.asr.service import _windows
 from bvr.cli import main
 from bvr.config import EngineConfig
-from bvr.errors import BvrError, ModelChecksumError, ModelUnavailableError
+from bvr.errors import BvrError, ModelChecksumError, ModelError, ModelUnavailableError
 from bvr.models import ensure_asr_models
 from bvr.models.manifest import SENSE_VOICE_MODEL
 from bvr.vad import SileroSegmenter, SpeechSegment
@@ -78,6 +78,66 @@ def test_sdk_pcm_and_absolute_token_times(backend):
     assert audio[500] == pytest.approx(0.25, abs=0.001)
     # 没给任何 clip 就不该干活，返回空元组。
     assert Transcriber().transcribe((pcm, 48000), clips=[]) == ()
+
+
+@pytest.mark.parametrize(
+    "text", [".", "。", " … … ", "，！？", "｡､", "；：", "\u200b.\ufeff"]
+)
+def test_discard_only_sentence_punctuation_without_losing_activity(backend, text):
+    result = backend.create_stream.return_value.result
+    result.text, result.tokens = text, [text]
+    engine = Transcriber()
+    samples = np.full(512, 0.25, np.float32)
+    assert engine.transcribe((samples, 16000)) == ()
+
+    stream = engine.open_stream(offset_ms=123)
+    vad = stream._vad
+    vad.is_speech_detected.return_value = True
+    vad.empty.return_value = True
+    assert stream.accept(samples) == ()
+    assert stream.activity.speech_detected
+    vad.front = SimpleNamespace(start=0, samples=samples)
+    vad.empty.side_effect = [False, True]
+    assert stream.flush() == ()
+    assert stream.activity.spans == (SpeechSpan(123, 155),)
+    assert stream.activity.speech_ms == 32
+    assert stream.flush() == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "我！",
+        "I",
+        "え",
+        "네",
+        "唔",
+        "零",
+        "①",
+        "9.8%",
+        "+",
+        "%",
+        "#",
+        "*",
+        "@",
+        "👋",
+        "[笑声]",
+        "Yeah.",
+    ],
+)
+def test_keep_short_utterances_and_symbols_verbatim(backend, text):
+    result = backend.create_stream.return_value.result
+    result.text, result.tokens = text, [text]
+    (row,) = Transcriber().transcribe((np.full(8000, 0.25), 16000), offset_ms=125)
+    assert row.text == row.tokens[0].text == text
+    assert (row.start_ms, row.tokens[0].time_ms, row.end_ms) == (125, 375, 625)
+
+
+def test_punctuation_only_does_not_hide_invalid_model_timestamps(backend):
+    result = backend.create_stream.return_value.result
+    result.text, result.tokens, result.timestamps = "。", ["。"], []
+    with pytest.raises(ModelError, match="时间戳"):
+        Transcriber().transcribe((np.full(8000, 0.25), 16000))
 
 
 def test_transcriber_use_itn_defaults_true_and_can_disable(backend):

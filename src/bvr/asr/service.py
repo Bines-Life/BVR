@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from unicodedata import category
 
 import numpy as np
 import sherpa_onnx
@@ -34,6 +35,8 @@ from .stream import TranscriptionStream
 
 # 支持的语种取值，`auto` 交给模型自己判断。
 LANGUAGES = ("auto", "zh", "en", "yue", "ja", "ko")
+# ITN 有时只给出句读。仅过滤明确的停顿和句末标记，保留 #、%、@ 等可朗读符号。
+_SENTENCE_PUNCTUATION = frozenset(".,!?;:。．，、！？；：…｡､")
 # 识别器统一工作的采样率。
 RATE = 16000
 # 流式转写默认的 VAD 端点参数。离线转写用的 350 ms 静音和 30 秒单段上限
@@ -237,6 +240,12 @@ class Transcriber:
             # 模型给的是相对时间（秒），换算成全局毫秒后夹在句子的起止范围内。
             time_ms = offset_ms + round(1000 * (start_sample / RATE + t))
             tokens.append(TimedToken(token, min(end_ms, max(start_ms, time_ms))))
+        # 先验证模型返回的 token 和时间戳，再忽略没有正文的完整窗口。
+        if all(
+            char in _SENTENCE_PUNCTUATION or char.isspace() or category(char) == "Cf"
+            for char in text
+        ):
+            return None
         # 语种标记形如 `<|zh|>`，去掉两侧装饰符；空串视为未知语种。
         language = result.lang.removeprefix("<|").removesuffix("|>") or None
         return Utterance(
