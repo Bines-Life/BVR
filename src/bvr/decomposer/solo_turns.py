@@ -22,6 +22,17 @@ def _runs(mask: np.ndarray) -> np.ndarray:
     return np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
 
 
+def _frame_power(x: np.ndarray, step: int) -> np.ndarray:
+    """每帧均方值。仅尾帧按补零计算，避免在长录音上复制整条波形。"""
+    stop = len(x) - len(x) % step
+    frames = x[:stop].reshape(-1, step)
+    power = np.einsum("ij,ij->i", frames, frames) / step
+    if stop == len(x):
+        return power
+    tail = x[stop:]
+    return np.append(power, (tail @ tail) / step)
+
+
 def speech_turns(
     x: np.ndarray, segments: list[SpeechSegment], rate: int
 ) -> list[tuple[int, int]]:
@@ -29,7 +40,7 @@ def speech_turns(
     if not segments:
         return []
     step = rate // 100
-    power = np.mean(np.pad(x, (0, -len(x) % step)).reshape(-1, step) ** 2, axis=1)
+    power = _frame_power(x, step)
     live = np.zeros(len(power), bool)
     for s in segments:
         live[s.start_sample // step : (s.end_sample + step - 1) // step] = True
@@ -104,7 +115,13 @@ def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
     return np.asarray([order[k] for k in labels])
 
 
-def _isolated(engine: _DecomposerContext, x: np.ndarray, *, single: bool) -> bool:
+def _isolated(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    original: np.ndarray | None,
+    *,
+    single: bool,
+) -> bool:
     """在聚类前检查原始多人活动，避免相似人的重叠在合并后消失。"""
     diarizer = engine._diarizer
     if diarizer is None:
@@ -112,22 +129,34 @@ def _isolated(engine: _DecomposerContext, x: np.ndarray, *, single: bool) -> boo
     rate = engine.sample_rate
     supported = False
     for start in range(0, len(x), 6 * rate):
-        block = x[start : start + 8 * rate]
+        signals = [x[start : start + 8 * rate]]
+        if original is not None:
+            signals.append(original[start : start + 8 * rate])
         seen = True
+        raw_overlap = []
         for offset in (0, rate):
-            reading = diarizer.local_activity([block], offset)
+            reading = diarizer.local_activity(signals, offset)
             if reading is None:
                 return False
             labels, _, hop = reading
-            if not labels.size or not np.isfinite(labels).all():
+            if (
+                not labels.size
+                or len(labels) != len(signals)
+                or not np.isfinite(labels).all()
+            ):
                 return False
-            seen &= bool(labels.any())
+            seen &= bool(labels[0].any())
             if (labels[0].sum(1) >= 2).sum() * hop >= 0.10:
                 return False
             if single and np.count_nonzero(labels[0].sum(0) * hop >= 0.10) != 1:
                 return False
+            if len(labels) == 2:
+                raw_overlap.append((labels[1].sum(1) >= 2).sum() * hop)
+        # 噪声会触发单次误报。不同窗口位置都在原音检出重叠时，不让增强抹掉弱声。
+        if raw_overlap and min(raw_overlap) >= 0.10:
+            return False
         supported |= seen
-        if start + len(block) == len(x):
+        if start + len(signals[0]) == len(x):
             break
     return supported
 
@@ -139,7 +168,7 @@ def _padded(
     pad = round(padding * rate)
     # 只在找到稳定低谷时扩展保护带；每侧最多扩到原始预算的三倍。
     step = rate // 100
-    power = np.mean(np.pad(x, (0, -len(x) % step)).reshape(-1, step) ** 2, axis=1)
+    power = _frame_power(x, step)
     loud = float(np.quantile(power, 0.9))
     starts = [max(0, a - pad) for a, _ in turns]
     ends = [min(len(x), b + pad) for _, b in turns]
@@ -167,15 +196,9 @@ def _padded(
     return [(a / rate, b / rate) for a, b in zip(starts, ends, strict=True)]
 
 
-def separate_solo_turns(
-    engine: _DecomposerContext,
-    x: np.ndarray,
-    *,
-    original: np.ndarray | None = None,
-) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
-    """证据不全、存在重叠、已指定身份或人数时，沿用常规分离。"""
-    cfg, rate = engine.config, engine.sample_rate
-    if (
+def can_group_turns(engine: _DecomposerContext) -> bool:
+    cfg = engine.config
+    return not (
         cfg.identity_review == "off"
         or cfg.num_speakers != -1
         or cfg.single == "vocal"
@@ -187,8 +210,19 @@ def separate_solo_turns(
         or getattr(engine, "models", None) is None
         or engine._gallery is not None
         or engine._gallery_warning
-        or len(x) < 2 * rate
-    ):
+        or (cfg.identity_review == "auto" and not engine._has_identity_models())
+    )
+
+
+def separate_solo_turns(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    *,
+    original: np.ndarray | None = None,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """证据不全、存在重叠、已指定身份或人数时，沿用常规分离。"""
+    cfg, rate = engine.config, engine.sample_rate
+    if not can_group_turns(engine) or len(x) < 2 * rate:
         return None
     turns = speech_turns(x, engine._segmenter.segments(x, rate), rate)
     if not 1 <= len(turns) <= _MAX_TURNS or any(
@@ -198,7 +232,11 @@ def separate_solo_turns(
     single = len(turns) == 1
     if single and (len(x) > 8 * rate or turns[0][1] - turns[0][0] < 1.8 * rate):
         return None
-    if not _isolated(engine, x, single=single):
+    try:
+        isolated = _isolated(engine, x, original, single=single)
+    except (BvrError, ValueError, RuntimeError, OSError):
+        return None
+    if not isolated:
         return None
     models, _ = engine._identity_models()
     if models is None:

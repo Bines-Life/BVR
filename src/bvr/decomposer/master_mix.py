@@ -30,7 +30,12 @@ def master_tracks(
             continue
         audio = _resample_to_master(item.audio, rate, master)
         if mode != "remix":
-            audio = np.clip(audio, -1.0, 1.0)
+            # 重采样后的数组可以复用。原采样率路径可能仍引用候选音频。
+            if np.shares_memory(audio, item.audio):
+                if audio.max() > 1 or audio.min() < -1:
+                    audio = np.clip(audio, -1.0, 1.0)
+            else:
+                np.clip(audio, -1.0, 1.0, out=audio)
         # all 的伴奏、动物及环境事件是平行视图。remix 只含独立轨。
         if remainder is not None and (
             mode == "remix" or item.kind in (TrackKind.SPEECH, TrackKind.MUSIC_VOCALS)

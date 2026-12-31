@@ -54,7 +54,11 @@ def _engine():
         segments=lambda x, _: [SpeechSegment(0, len(x))]
     )
     engine._diarizer = SimpleNamespace(
-        local_activity=lambda *_: (np.ones((1, 10, 1)), np.arange(10), 0.02)
+        local_activity=lambda layers, _: (
+            np.ones((len(layers), 10, 1)),
+            np.arange(10),
+            0.02,
+        )
     )
 
     def embed(x, _):
@@ -141,3 +145,16 @@ def test_denoising_does_not_erase_identity_evidence_from_the_input():
     (a, b), bg = result
     assert len(a.clips) == len(b.clips) == 2
     np.testing.assert_allclose(a.audio + b.audio + bg, cleaned, atol=2e-7)
+
+
+def test_denoising_cannot_hide_repeated_overlap_in_the_raw_recording():
+    engine, x = _engine(), _dialogue()
+
+    def activity(signals, offset):
+        assert len(signals) == 2
+        labels = np.ones((2, 10, 2))
+        labels[0, :, 1] = 0
+        return labels, np.arange(10), 0.02
+
+    engine._diarizer.local_activity = activity
+    assert separate_solo_turns(engine, x, original=x * 1.1) is None

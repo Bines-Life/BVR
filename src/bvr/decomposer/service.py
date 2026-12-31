@@ -68,6 +68,8 @@ from .mix_stems import remix_tracks
 from .mono_consensus import recover_mono
 from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
+from .noise_reduction import refine_noisy_stems
 from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
@@ -367,17 +369,20 @@ class Decomposer(
             "recipe": "eres2net-wespeaker-turns-v1",
         }
 
-    def _identity_models(self) -> tuple[list[SpeakerEmbedder] | None, dict]:
-        """话轮分组和末端复核共享同一对模型与离线策略。"""
+    def _has_identity_models(self) -> bool:
         from ..models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
 
+        return self._review_embedders is not None or all(
+            (self.models.campplus.parent / m.filename).is_file()
+            for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
+        )
+
+    def _identity_models(self) -> tuple[list[SpeakerEmbedder] | None, dict]:
+        """话轮分组和末端复核共享同一对模型与离线策略。"""
         cfg = self.config
         if self._review_embedders is None:
             root = self.models.campplus.parent
-            if cfg.identity_review == "auto" and not all(
-                (root / m.filename).is_file()
-                for m in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL)
-            ):
+            if cfg.identity_review == "auto" and not self._has_identity_models():
                 return None, {"status": "missing_cached_models"}
             try:
                 paths = ensure_models(
@@ -564,6 +569,13 @@ class Decomposer(
         candidates, residual_scaled = repair_soundtrack(
             self, mixture_scaled, candidates, residual_scaled
         )
+        # 等重叠补人结束再分摊频谱差额，避免提前消耗轻声说话人的残差证据。
+        cleaned, self._pending_speech_bus = self._pending_speech_bus, None
+        if cleaned is not None and refine_noisy_stems(self, cleaned, candidates):
+            residual_scaled = mixture_scaled.copy()
+            for candidate in candidates:
+                candidate.origins = (*candidate.origins, DENOISE_ORIGIN)
+                residual_scaled -= candidate.audio
         self._progress_update("speech", 0.97, "正在渲染语音轨")
         rendered_tracks = self._speech_rendered_tracks(candidates, gain, duration)
         speech_at = time.monotonic()

@@ -47,6 +47,7 @@ class _DecomposerContext:
     _embedder: SpeakerEmbedder
     _segmenter: SileroSegmenter
     _background_denoiser: GtcrnDenoiser | None = None
+    _pending_speech_bus: np.ndarray | None = None
     _semantic: SemanticAssessor | None
     _diarizer: SherpaDiarizer | None
     _extractor: TargetSpeakerExtractor | None

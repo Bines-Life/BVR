@@ -279,7 +279,7 @@ def _resample_to_master(
             audio,
             int(master.sample_rate) // divisor,
             int(source_rate) // divisor,
-        ).astype(np.float32)
+        ).astype(np.float32, copy=False)
     # 不够长就尾部补零，太长就截掉，保证与主音频逐帧对齐
     if len(audio) < master.frame_count:
         audio = np.pad(audio, (0, master.frame_count - len(audio)))

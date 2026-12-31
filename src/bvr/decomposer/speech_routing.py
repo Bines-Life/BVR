@@ -27,8 +27,8 @@ from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
 from .gallery_peers import confirm_remaining_identity
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
-from .noise_reduction import reduce_background, refine_noisy_stems
-from .solo_turns import separate_solo_turns
+from .noise_reduction import reduce_background
+from .solo_turns import can_group_turns, separate_solo_turns
 from .types import _ConventionalState, _SpeechCandidate
 
 
@@ -45,6 +45,7 @@ class SpeechRoutingMixin(_DecomposerContext):
         # 一个 Decomposer 实例在一次评测里可能连续处理多个文件，
         # 上一轮残留的 music-first 上下文必须在这里清掉，绝不能串到下一次调用。
         self._music_first_state = None
+        self._pending_speech_bus = None
         music_first = self._extract_music_first_speech_tracks(mixture_scaled)
         if music_first is not None:
             return music_first
@@ -52,11 +53,13 @@ class SpeechRoutingMixin(_DecomposerContext):
         self._progress_update("speech", 0.08, "正在核对背景和独立话轮")
         # 连续盲分离和声纹库引导需与原始参考使用同一输入。
         cfg = self.config
+        short = len(mixture_scaled) <= 8 * self.sample_rate
         cleaned = (
             reduce_background(self, mixture_scaled)
             if cfg.enable_background_reduction
             and not cfg.continuous_sepformer_stems
             and not cfg.gallery_guided
+            and (short or can_group_turns(self))
             else None
         )
         turns = (
@@ -70,12 +73,13 @@ class SpeechRoutingMixin(_DecomposerContext):
         else:
             self._progress_update("speech", 0.08, "正在执行常规语音分轨")
             # 重叠语音的弱声与空间信息可能被增强模型破坏，先分离原始信号。
+            if short:
+                self._pending_speech_bus = cleaned
+            cleaned = None
             previous, residual, warnings = self._extract_conventional_speech_tracks(
                 mixture_scaled
             )
-        if cleaned is not None and (
-            turns is not None or refine_noisy_stems(self, cleaned, previous)
-        ):
+        if cleaned is not None:
             residual = mixture_scaled.copy()
             for candidate in previous:
                 candidate.origins = (*candidate.origins, DENOISE_ORIGIN)

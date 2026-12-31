@@ -144,3 +144,32 @@ def test_refinement_never_fills_silent_intervals_or_assigns_a_missing_voice():
     assert np.linalg.norm(cleaned - tracks[0].audio - tracks[1].audio) < np.linalg.norm(
         cleaned - a - b
     )
+
+
+def test_overlap_uses_original_and_never_reuses_the_previous_enhanced_mix(monkeypatch):
+    from dataclasses import replace
+
+    from bvr import Decomposer
+    from bvr.decomposer import speech_routing
+
+    ctx = object.__new__(Decomposer)
+    ctx.config = DecompositionConfig(auto_download=False, identity_review="off")
+    ctx._progress_update = lambda *_: None
+    ctx._extract_music_first_speech_tracks = lambda x: None
+    calls = []
+    ctx._extract_conventional_speech_tracks = lambda x: (calls.append(x) or [], x, [])
+    original = np.random.default_rng(3).normal(size=32000).astype("float32")
+    clean = original / 2
+    monkeypatch.setattr(speech_routing, "reduce_background", lambda *_: clean)
+    ctx._extract_speech_tracks(original)
+    assert calls[0] is original and ctx._pending_speech_bus is clean
+
+    def unexpected(*args):
+        pytest.fail("enhancement cannot be applied on this path")
+
+    monkeypatch.setattr(speech_routing, "reduce_background", unexpected)
+    ctx._extract_speech_tracks(np.tile(original, 6))
+    assert ctx._pending_speech_bus is None
+    ctx.config = replace(ctx.config, enable_background_reduction=False)
+    ctx._extract_speech_tracks(original)
+    assert len(calls) == 3 and ctx._pending_speech_bus is None
