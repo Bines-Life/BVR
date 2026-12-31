@@ -29,18 +29,23 @@ def _remove_temp(stage: Path, identity: os.stat_result) -> None:
         logging.getLogger(__name__).warning("无法清理输出暂存文件 %s：%s", stage, exc)
 
 
+def output_paths(path: str | Path) -> tuple[Path, Path]:
+    """先校验原始末段，再返回绝对路径及已绑定父目录的输出路径。"""
+    if os.path.basename(path) in ("", ".", "..") or "\0" in os.fspath(path):
+        raise ValueError("输出路径必须指向文件")
+    try:
+        requested = Path(path).expanduser().absolute()
+    except RuntimeError as exc:
+        raise ValueError(f"无法解析输出路径：{path}") from exc
+    return requested, _directory(requested.parent) / requested.name
+
+
 class NewOutput:
     """保留用户指定的目录别名，发布时验证它仍指向同一个目录。"""
 
     def __init__(self, path: str | Path) -> None:
-        if os.path.basename(path) in ("", ".", "..") or "\0" in os.fspath(path):
-            raise ValueError("输出路径必须指向新文件")
-        try:
-            self._requested = Path(path).expanduser().absolute()
-        except RuntimeError as exc:
-            raise ValueError(f"无法解析输出路径：{path}") from exc
-        parent = _directory(self._requested.parent)
-        self._target = parent / self._requested.name
+        self._requested, self._target = output_paths(path)
+        parent = self._target.parent
         try:
             self._target.lstat()
         except FileNotFoundError:

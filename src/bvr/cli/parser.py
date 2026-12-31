@@ -319,7 +319,7 @@ def build_parser() -> argparse.ArgumentParser:
     stems = evaluate_sub.add_parser("stems", help="用对齐的干声参考检查已有工程的分轨")
     stems.add_argument("project", help="含 timeline.json 的工程目录")
     stems.add_argument("--references", required=True, nargs="+", metavar="AUDIO")
-    stems.add_argument("--out", metavar="JSON")
+    stems.add_argument("--out", metavar="JSON", help="新建评测报告，不覆盖已有文件")
     stems.set_defaults(func=_cmd_evaluate_stems)
     wsj = evaluate_sub.add_parser(
         "wsj0mix", help="用固定人数的 WSJ0-Mix 基准模型导出匿名分轨"
@@ -346,7 +346,9 @@ def build_parser() -> argparse.ArgumentParser:
     separation.add_argument("--models-dir", metavar="DIR")
     separation.add_argument("--offline", action="store_true")
     separation.add_argument("--threads", type=int, default=None)
-    separation.add_argument("--out", metavar="JSON")
+    separation.add_argument(
+        "--out", metavar="JSON", help="新建评测报告，不覆盖已有文件"
+    )
     separation.add_argument("--json", action="store_true")
     separation.set_defaults(func=_cmd_evaluate_separation)
 
@@ -376,7 +378,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="跳过门控拒绝的语音及涉及它们的 trial，并在报告记录覆盖率",
     )
-    speaker_eval.add_argument("--out", metavar="JSON")
+    speaker_eval.add_argument(
+        "--out", metavar="JSON", help="新建评测报告，不覆盖已有文件"
+    )
     speaker_eval.add_argument("--json", action="store_true")
     speaker_eval.set_defaults(func=_cmd_evaluate_speaker)
 
@@ -390,7 +394,9 @@ def build_parser() -> argparse.ArgumentParser:
     diarization.add_argument("--step", type=float, default=0.01)
     diarization.add_argument("--collar", type=float, default=0.0)
     diarization.add_argument("--ignore-overlap", action="store_true")
-    diarization.add_argument("--out", metavar="JSON")
+    diarization.add_argument(
+        "--out", metavar="JSON", help="新建评测报告，不覆盖已有文件"
+    )
     diarization.add_argument("--json", action="store_true")
     diarization.set_defaults(func=_cmd_evaluate_diarization)
 
