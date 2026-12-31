@@ -412,3 +412,136 @@ def test_filesystem_without_hardlinks(engine, project, monkeypatch):
         json.loads((project / "timeline.asr.json").read_text(encoding="utf-8"))
         == result
     )
+
+
+def _link(path, target, *, directory=False):
+    try:
+        path.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+@pytest.mark.parametrize("entry", ["manifest", "speech"])
+@pytest.mark.parametrize("kind", ["missing", "file", "indirect", "slash", "dot", "nul"])
+def test_invalid_components_cannot_select_nearby_inputs(engine, project, entry, kind):
+    name = "timeline.json" if entry == "manifest" else "音频.wav"
+    (project / "regular").write_text("ordinary", encoding="utf-8")
+    bad = {
+        "missing": f"missing/../{name}",
+        "file": f"regular/../{name}",
+        "indirect": "dangling",
+        "slash": name + "/",
+        "dot": name + "/.",
+        "nul": name + "\0",
+    }[kind]
+    if kind == "indirect":
+        _link(project / bad, f"regular/../{name}")
+    incoming = f"{project}/{bad}"
+    if entry == "speech":
+        update(project, lambda d: d["tracks"][1].update(file=bad))
+        incoming = str(project)
+    sidecar = project / "timeline.asr.json"
+    sidecar.write_bytes(b"{}")
+    for write in (False, True):
+        with pytest.raises(BvrError):
+            engine.transcribe_project(incoming, write=write)
+    engine.transcribe.assert_not_called()
+    assert sidecar.read_bytes() == b"{}"
+
+
+def test_empty_project_name_never_selects_cwd(engine, project, monkeypatch):
+    monkeypatch.chdir(project)
+    with pytest.raises(BvrError):
+        engine.transcribe_project("")
+    engine.transcribe.assert_not_called()
+    assert engine.transcribe_project(".", write=False)["future"] == {"value": 1}
+
+
+def test_project_and_audio_aliases_keep_real_parent_across_chdir(
+    engine, project, monkeypatch
+):
+    child = project / "nested"
+    child.mkdir()
+    _link(project.parent / "alias", child, directory=True)
+    sub = project / "实际"
+    leaf = sub / "子"
+    leaf.mkdir(parents=True)
+    other = sub / "音频.wav"
+    other.write_bytes((project / other.name).read_bytes())
+    _link(project / "音轨", leaf, directory=True)
+    update(project, lambda d: d["tracks"][0].update(file="音轨/../音频.wav"))
+    monkeypatch.chdir(project.parent)
+    engine._tracker = Mock()
+    engine._tracker.start.side_effect = lambda *a, **kw: monkeypatch.chdir(child)
+    result = engine.transcribe_project("alias/../timeline.json")
+    assert engine.transcribe.call_args_list[0].args[0].samefile(other)
+    assert result == json.loads((project / "timeline.asr.json").read_text("utf-8"))
+    assert not (project.parent / "timeline.asr.json").exists()
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("manifest", [False, True])
+@pytest.mark.parametrize("stage", ["start", "update"])
+def test_changed_project_alias_aborts_before_accessing_another_root(
+    engine, project, write, manifest, stage
+):
+    alias = project.parent / "active"
+    _link(alias, project, directory=True)
+    other = project.parent / "other"
+    other.mkdir()
+    previous = project / "timeline.asr.json"
+    previous.write_bytes(b"{}")
+
+    def redirect(*args, **kwargs):
+        alias.unlink()
+        _link(alias, other, directory=True)
+
+    engine._tracker = Mock()
+    getattr(engine._tracker, stage).side_effect = redirect
+    with pytest.raises(BvrError, match="工程目录已更改"):
+        engine.transcribe_project(
+            alias / "timeline.json" if manifest else alias, write=write
+        )
+    assert engine.transcribe.call_count == (0 if stage == "start" else 1)
+    assert previous.read_bytes() == b"{}" and not list(other.iterdir())
+    assert not list(project.glob("*.tmp"))
+
+
+def test_replaced_directory_rejected_even_with_same_input_files(engine, project):
+    # 硬链接在绑定前建立，文件版本不会因目录更换而改变。
+    replacement = project.parent / "swap"
+    replacement.mkdir()
+    for name in ("音频.wav", "timeline.json"):
+        (replacement / name).hardlink_to(project / name)
+
+    def switch(*args, **kwargs):
+        project.rename(project.parent / "old")
+        replacement.rename(project)
+
+    engine._tracker = Mock()
+    engine._tracker.start.side_effect = switch
+    with pytest.raises(BvrError, match="工程目录已更改"):
+        engine.transcribe_project(project)
+    engine.transcribe.assert_not_called()
+    assert not (project / "timeline.asr.json").exists()
+
+
+def test_project_alias_changed_while_serializing_keeps_old_subtitles(
+    engine, project, monkeypatch
+):
+    alias = project.parent / "active"
+    _link(alias, project, directory=True)
+    previous = project / "timeline.asr.json"
+    previous.write_bytes(b"{}")
+    dump = json.dump
+
+    def redirect(*args, **kwargs):
+        dump(*args, **kwargs)
+        alias.unlink()
+        _link(alias, project.parent, directory=True)
+
+    monkeypatch.setattr(json, "dump", redirect)
+    with pytest.raises(BvrError, match="工程目录已更改"):
+        engine.transcribe_project(alias)
+    assert previous.read_bytes() == b"{}" and not list(project.glob("*.tmp"))
+    assert not (project.parent / previous.name).exists()
