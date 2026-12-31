@@ -580,3 +580,96 @@ def test_one_wet_model_can_veto_even_when_joint_grouping_and_halves_agree(
     assert separate_solo_turns(engine, pair) is not None
     model.embed = similar_wet
     assert separate_solo_turns(engine, pair) is None
+
+
+@pytest.mark.parametrize("tail", [0, 1, 317, 639])
+@pytest.mark.parametrize("frames", [1, 2, 3])
+def test_fixed_pair_end_window_counts_overlapping_samples_once(
+    verified_pair, monkeypatch, tail, frames
+):
+    engine, _ = verified_pair
+    size = 640
+    a, b = np.random.default_rng(2718).normal(0, 0.05, (2, 4 * RATE + tail))
+    # 一个强插话必须在最后完整的 40ms 被检出。较轻的插话则仍需
+    # 三个完整窗的共同覆盖，结尾回看时不能重复计算已覆盖的采样点。
+    if frames == 1:
+        b[:-size] = 0
+        b *= 0.32
+    else:
+        a[:size] *= 5
+        b[: -(size * frames + tail)] = 0
+        b *= 0.2
+    view = np.stack([a, b, np.zeros_like(a)])
+    views = [np.roll(view, k, axis=0) for k in range(3)]
+    monkeypatch.setattr(solo_turns, "separation_views", lambda *_: views)
+    assert solo_turns._no_concurrent_image(engine, a + b) == (frames == 2)
+
+
+@pytest.mark.parametrize("container", [True, False])
+def test_fixed_pair_does_not_use_masked_separator_rows(verified_pair, container):
+    engine, wet = verified_pair
+
+    def separate(x):
+        rows = [x, np.zeros_like(x), np.zeros_like(x)]
+        if container:
+            return np.ma.array(
+                rows, mask=np.broadcast_to([True, False, False], (len(x), 3)).T
+            )
+        rows[0] = np.ma.array(x, mask=True)
+        return rows
+
+    engine._blind_separator.separate = separate
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize(
+    "confidence", [np.nan, np.inf, -np.inf, 1.01, True, "1.0", np.ma.masked]
+)
+def test_fixed_pair_declines_invalid_confidence(verified_pair, confidence):
+    engine, wet = verified_pair
+    engine._speech_probability = lambda _: confidence
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize(
+    "embedding",
+    [
+        None,
+        np.zeros(2),
+        np.array([np.nan, 1.0]),
+        np.array([np.inf, 0.0]),
+        np.ones(3),
+        np.ones((1, 2)),
+        np.ma.array([1.0, 2.0], mask=[0, 1]),
+        np.array(["s", "t"]),
+    ],
+)
+def test_fixed_pair_declines_invalid_final_vector(verified_pair, embedding):
+    engine, wet = verified_pair
+    engine._embedder = SimpleNamespace(dim=2)
+    engine._embed_track = lambda *_: embedding
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize("dbfs, minimum", [(-35, -40), (-48, -40), (-56, -60)])
+@pytest.mark.parametrize("position", ["gap", "end"])
+def test_fixed_pair_keeps_unassigned_brief_sounds_out_of_fallback_background(
+    verified_pair, dbfs, minimum, position
+):
+    engine, wet = verified_pair
+    engine.config = replace(engine.config, min_track_rms_dbfs=minimum)
+    # VAD 忽略小于 80ms 的孤立语音。模拟 40ms 音节，整段能量比仍远低于 12%。
+    start = round(2.18 * RATE) if position == "gap" else len(wet) - 640
+    tone = np.sin(2 * np.pi * np.arange(640) * 700 / RATE)
+    extra = 10 ** (dbfs / 20) * tone / np.std(tone)
+    assert np.linalg.norm(extra) < 0.12 * np.linalg.norm(wet)
+    wet[start : start + 640] = extra
+    assert separate_solo_turns(engine, wet) is None
+
+
+def test_unassigned_activity_checks_short_onset_on_speech_turn_clock():
+    x = np.ones(5 * RATE, np.float32) * 0.1
+    x[2 * RATE :] = 0
+    # 一帧约为主讲的 -28 dB，若和相邻静音作 40 ms 均值就会低于 -30 dB。
+    x[-160:] = 0.004
+    assert solo_turns._unassigned_activity(x, [(0.0, 2.0)], RATE, -40)

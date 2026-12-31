@@ -30,10 +30,12 @@ def separation_views(engine: _DecomposerContext, x: np.ndarray) -> list[np.ndarr
         streams = sep.separate(context)
         if (
             not isinstance(streams, (tuple, list, np.ndarray))
+            or np.ma.isMaskedArray(streams)
             or (isinstance(streams, np.ndarray) and streams.ndim != 2)
             or len(streams) != 3
             or any(
                 not isinstance(s, np.ndarray)
+                or np.ma.isMaskedArray(s)
                 or s.shape != context.shape
                 or s.dtype.kind not in "fi"
                 for s in streams

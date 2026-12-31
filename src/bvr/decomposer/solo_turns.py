@@ -9,6 +9,7 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 
+from .._audio_clock import finite_real
 from ..audio import normalize_level, rms_dbfs
 from ..errors import BvrError
 from ..separation.pair_activity import valid_pair_activity
@@ -212,6 +213,27 @@ class _ReflectedTurn(NamedTuple):
     indices: range
 
 
+def _unassigned_activity(
+    x: np.ndarray, spans: list[tuple[float, float]], rate: int, minimum_dbfs: float
+) -> bool:
+    """保留整条录音及首尾时钟。淡化属于已分配话轮，只核查裁切之外的声音。"""
+    gaps = x.copy()
+    for a, b in spans:
+        gaps[round(a * rate) : round(b * rate)] = 0
+    # 与 speech_turns 使用相同的 10 ms 功率尺度，并补查结尾的完整窗。
+    # 短词在整段残差中占比极低，VAD 也可能漏掉。
+    step = rate // 100
+    peak = max(
+        float(_frame_power(gaps, step).max()),
+        float(np.mean(gaps[-step:] ** 2)),
+    )
+    if peak == 0:
+        return False
+    # 复用 speech_turns 的相对发音门槛和用户设置的最小成轨电平。
+    reference = float(np.quantile(_frame_power(x, step), 0.90))
+    return peak >= 1e-3 * reference or bool(10 * np.log10(peak) >= minimum_dbfs)
+
+
 def _reflection_blocks(
     engine: _DecomposerContext, x: np.ndarray, turns: list[tuple[int, int]]
 ) -> list[_ReflectedTurn] | None:
@@ -243,6 +265,10 @@ def _reflection_blocks(
     edges.append((len(x), len(turns)))
     blocks = []
     spans = _padded(turns, x, rate, engine.config.diarization_boundary_padding_seconds)
+    if engine.config.num_speakers == 2 and _unassigned_activity(
+        x, spans, rate, engine.config.min_track_rms_dbfs
+    ):
+        return None
     for (start, i), (end, j) in pairwise(edges):
         if not 2 * rate <= end - start <= 8 * rate:
             return None
@@ -337,9 +363,15 @@ def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
         return False
     size = round(0.04 * engine.sample_rate)
     stop = len(dry) // size * size
-    peak = float(_frame_power(dry[:stop], size).max()) * size
-    common = np.ones(stop // size, dtype=bool)
-    strong = common.copy() if engine.config.num_speakers == 2 else None
+    if not stop:
+        return False
+    pair = engine.config.num_speakers == 2
+    tail = len(dry) - stop if pair else 0
+    # 末尾不足一帧时再回看一个完整窗。仅检测用这个网格，不改变波形。
+    windows = np.r_[dry[:stop], dry[-size:]] if tail else dry[:stop]
+    peak = float(_frame_power(windows, size).max()) * size
+    common = np.ones(len(windows) // size, dtype=bool)
+    strong = common.copy() if pair else None
     for view in views:
         # 分离器需能解释本段的主要能量，不能将空估计当作单人证据。
         if (
@@ -356,22 +388,24 @@ def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
         # 都能定位到同一时段的并发声源，累计 120 ms 就不能按单人通过。
         concurrent = np.zeros_like(common)
         loud = np.zeros_like(common) if strong is not None else None
-        for a, b in combinations(view, 2):
+        rows = np.c_[view[:, :stop], view[:, -size:]] if tail else view
+        for a, b in combinations(rows, 2):
             both = simultaneous_frames(a, b, engine.sample_rate, peak=peak)
             concurrent |= both
             if loud is not None and both.any():
                 # 与 simultaneous_frames 相同的活跃门槛。两路都达到混音
                 # 峰值功率的 0.6% 时，三视图同帧的短插话也不能被覆盖。
-                weaker = np.minimum(
-                    _frame_power(a[:stop], size), _frame_power(b[:stop], size)
-                )
+                weaker = np.minimum(_frame_power(a, size), _frame_power(b, size))
                 loud |= both & (weaker * size > 0.006 * peak)
         common &= concurrent
         if strong is not None and loud is not None:
             strong &= loud
     if strong is not None and strong.any():
         return False
-    return bool(common.sum() * size < 0.12 * engine.sample_rate)
+    covered = int(common.sum()) * size
+    if tail and common[-2:].all():
+        covered -= size - tail
+    return covered < 0.12 * engine.sample_rate
 
 
 def _padded(
@@ -478,7 +512,12 @@ def separate_solo_turns(
                 return None
     except (BvrError, ValueError, RuntimeError, OSError, np.linalg.LinAlgError):
         return None
-    models, _ = engine._identity_models()
+    try:
+        models, _ = engine._identity_models()
+    except (BvrError, ValueError, RuntimeError, OSError):
+        if pair:
+            return None
+        raise
     if models is None or (
         pair
         and (
@@ -546,13 +585,30 @@ def separate_solo_turns(
             if level is None or level < cfg.min_track_rms_dbfs:
                 return None
             speech = engine._speech_probability(normalize_level(excerpt[: 5 * rate]))
+            if pair:
+                speech = finite_real(speech, "speech_probability")
+                if not 0 <= speech <= 1:
+                    return None
             if speech is None or speech < cfg.semantic_speech_threshold:
                 return None
+            embedding = engine._embed_track(signal, intervals)
+            if pair:
+                dim = getattr(getattr(engine, "_embedder", None), "dim", None)
+                if (
+                    not isinstance(embedding, np.ndarray)
+                    or np.ma.isMaskedArray(embedding)
+                    or embedding.ndim != 1
+                    or (dim is not None and embedding.size != dim)
+                    or embedding.dtype.kind not in "fiu"
+                    or not np.isfinite(embedding).all()
+                    or not 1e-5 <= np.linalg.norm(embedding) < np.inf
+                ):
+                    return None
             candidates.append(
                 _SpeechCandidate(
                     audio=signal,
                     clips=tuple((a, b, speech) for a, b in intervals),
-                    embedding=engine._embed_track(signal, intervals),
+                    embedding=embedding,
                     confidence=speech,
                     origins=(ORIGIN,) if blocks is None else (ORIGIN, ECHO_TURN_ORIGIN),
                     cluster_id=label,
