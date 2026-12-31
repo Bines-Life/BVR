@@ -465,7 +465,7 @@ def test_stream_force_cuts_continuous_speech_at_max_segment():
     # 强制收口会结束当前语音段；后续帧重新开始累计下一段。
     assert stream.activity.speech_detected is True
     assert stream.activity.started_ms == 8000
-    # 9 秒里只有 281 个完整 512 点帧，剩下 64 点留在尾巴里等 flush。
+    # 9 秒里只有 281 个完整 512 点帧，剩下 128 点留在尾巴里等 flush。
     assert stream.activity.active_ms == 992
     assert stream.activity.spans == ()
     assert stream.activity.speech_ms == 8992
@@ -477,7 +477,8 @@ def test_stream_force_cuts_continuous_speech_at_max_segment():
     assert stream.activity.started_ms is None
     assert stream.activity.active_ms == 0
     assert stream.activity.spans == (SpeechSpan(8000, 9000),)
-    assert stream.activity.speech_ms == 8992
+    # 尾帧补齐检测，只有真实的 128 个采样计入活动时长。
+    assert stream.activity.speech_ms == 9000
 
 
 def test_silero_segmenter_new_detector_accepts_stream_config(monkeypatch, tmp_path):

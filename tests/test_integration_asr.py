@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from bvr.asr import Transcriber
+from bvr.asr import SpeechSpan, Transcriber
 from bvr.models import ensure_asr_models, file_sha256
 from bvr.models.manifest import SENSE_VOICE_MODEL
 
@@ -60,3 +60,23 @@ def test_real_sensevoice_file_pcm_and_endpoints(tmp_path):
     # 尾部时间戳不能超过偏移 1000 ms 加上 3.008 秒音频。
     assert final and final[-1].end_ms <= 4008 and tail.flush() == ()
     assert engine.transcribe((np.zeros(16001, np.float32), 16000)) == ()
+
+    # VAD 的起音可能回看几百毫秒。首句从真实解码起点起算，不得超过上限。
+    limited = engine.open_stream(offset_ms=10000, max_speech_seconds=3.2)
+    first, second = limited.accept(x) + limited.flush()
+    assert first.start_ms == live[0].start_ms
+    assert first.end_ms == second.start_ms
+    assert second.end_ms == live[-1].end_ms
+    for row in (first, second):
+        assert 0 < row.end_ms - row.start_ms <= 3200
+        assert all(row.start_ms <= t.time_ms <= row.end_ms for t in row.tokens)
+    # 去除句末标点后，固定样本中的时间短语不能因硬切重复或丢字。
+    assert "早上9点至下午5点" in first.text.rstrip("。，,.") + second.text
+
+    # 该样本到 1040 ms 时恰在残留半帧确认语音。
+    partial = engine.open_stream(offset_ms=1000)
+    assert partial.accept(x[: 1040 * 16]) == ()
+    assert not partial.activity.contains_speech
+    assert partial.flush()
+    assert partial.activity.spans == (SpeechSpan(2024, 2040),)
+    assert partial.activity.speech_ms == 16
