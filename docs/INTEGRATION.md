@@ -85,7 +85,7 @@ bvr transcribe /data/project --models-dir /opt/bvr/models --offline
 ```
 
 - 模型目录保持相对结构整体复制，运行时用 `--models-dir` 或环境变量 `BVR_MODELS_DIR` 指向它。
-- `BVRPipeline`、`Decomposer` 和 `Transcriber` 在构造时绑定模型目录，分轨器同时绑定声纹库路径。宿主之后切换工作目录或修改环境变量不会改变这些路径。请保持实际目录及其文件可用，部分模型会在首次使用时加载。
+- `BVRPipeline`、`Decomposer`、`Transcriber` 和 `VoiceprintEngine` 在构造时绑定模型目录，分轨器和声纹引擎同时绑定声纹库路径。宿主之后切换工作目录或修改环境变量不会改变这些路径。请保持实际目录及其文件可用，部分模型会在首次使用时加载。
 - `--offline`（CLI）或 `auto_download=False`（Python）禁止联网补下载。
 - 启动自检：`bvr models status --models-dir /opt/bvr/models --json`。每项含 `key`、`path`、`present`、`valid`、`size`、`sha256`，`valid=true` 表示大小和 SHA-256 均匹配。
 - 声纹库用 `--gallery /data/bvr/voices.sqlite3` 或 `BVR_DATA_DIR` 指定，只保存聚合向量、模型指纹和质量元数据。
@@ -215,6 +215,8 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 - `stream.activity` 在每次 `accept()`/`flush()` 后更新：`contains_speech` 表示本块内是否检测到语音，`speech_detected` 表示当前是否在语音中，`started_ms`/`active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束的语音段，`speech_ms` 是累计语音时长。持续背景声下宿主可在字幕定稿前用这个快照触发下游推理。
 - `open_stream` 默认用更短的流式端点参数（静音 200 ms、单段最长 8 秒），持续背景声不会让一条流无限期占在同一段里。AudioSet 标签模型可用时，语义门控每 0.5 秒检查最近 1 秒窗口，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，新起音不会丢。说话、歌声和模糊内容继续收集；可用 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy` 覆盖，或用 `Transcriber(stream_semantic=False)` 关闭。离线模式缺少标签模型时会自动退回 VAD 加单段上限。
 - `VoiceprintEngine` 共享的 ONNX 推理对象内部用锁串行化。声纹库每次操作使用独立 SQLite 连接，开启 WAL 和 30 秒 busy timeout，多进程共享同一个 `--gallery` 文件是设计内用法。
+- `VoiceprintEngine` 在首次使用声纹库时才打开 SQLite。新库可延迟创建。无效的库路径不会影响单独调用 `analyze`，访问库时会抛出 `GalleryError`。引擎和直接构造的 `Gallery` 都会固定已有符号链接的实际目标。已绑定的库丢失或被其他文件替换时，原实例会拒绝访问，已取出的内存快照仍可使用。
+- 迁移或恢复数据库前请关闭使用该库的实例，完成后创建新实例。使用期间请勿直接移动或改写 SQLite 文件及其日志。文件身份和模型检查不能识别同一文件内用相同模型覆盖的全部情况。
 - `Decomposer` 持有多个模型，建议在一个 worker 中顺序复用。并行处理多段音频时启动多个进程。
 
 ### 覆盖与失败恢复

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._paths import resolve_directory
 from .config import EngineConfig
 from .embedding import l2_normalize, mean_cosines_to_others
 from .errors import (
@@ -223,6 +226,49 @@ class GallerySearchSnapshot:
         ]
 
 
+@dataclass(frozen=True)
+class _GalleryFile:
+    """固定首次选择的实际库文件，允许新库延迟创建。"""
+
+    path: Path
+    identity: os.stat_result | None
+
+    @classmethod
+    def bind(cls, path: Path | str) -> _GalleryFile:
+        try:
+            requested = Path(path).expanduser()
+            if not requested.name or requested.name == "..":
+                raise IsADirectoryError(requested)
+            target = resolve_directory(requested.parent) / requested.name
+            if target.is_symlink():
+                target = target.resolve(strict=True)
+            try:
+                identity = target.lstat()
+            except FileNotFoundError:
+                return cls(target, None)
+            if not stat.S_ISREG(identity.st_mode):
+                raise GalleryError(f"声纹库不是普通文件：{target}")
+            return cls(target, identity)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise GalleryError(f"无法解析声纹库路径：{exc}") from exc
+
+    def checked(self, *, allow_missing: bool = False) -> _GalleryFile:
+        if self.identity is None:
+            # 另一实例可能已在同一位置建好库，但不能跟随迟来的链接。
+            current = self.bind(self.path)
+            if current.path == self.path and (
+                allow_missing or current.identity is not None
+            ):
+                return current
+        else:
+            try:
+                if os.path.samestat(self.identity, self.path.lstat()):
+                    return self
+            except OSError as exc:
+                raise GalleryError(f"声纹库不可用：{self.path}") from exc
+        raise GalleryError(f"声纹库文件已丢失或更改，请重新打开：{self.path}")
+
+
 class Gallery:
     """绑定到单个 embedding 模型指纹的持久化说话人声纹库喵。"""
 
@@ -236,7 +282,7 @@ class Gallery:
         用只读 URI 打开数据库，所以不会顺手创建或改动文件。
         """
         try:
-            uri = path.resolve().as_uri() + "?mode=ro"
+            uri = _GalleryFile.bind(path).path.as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 if not db.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'"
@@ -260,8 +306,13 @@ class Gallery:
         embedding_dim: int,
     ):
         """打开或初始化声纹库，并校验其模型指纹与当前配置一致喵。"""
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = _GalleryFile.bind(path)
+        self.path = self._file.path
+        if self._file.identity is None:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise GalleryError(f"无法创建声纹库目录：{self.path.parent}") from exc
         self.model_id = model_id
         self.model_sha256 = model_sha256
         self.embedding_dim = int(embedding_dim)
@@ -271,118 +322,142 @@ class Gallery:
         self._initialize()
 
     @contextmanager
-    def _connection(self, *, write: bool = False):
-        """提供一个自动收尾的 SQLite 连接；``write=True`` 时包一层立即事务喵。
-
-        写事务用 ``BEGIN IMMEDIATE`` 提前拿写锁，避免并发下升级锁失败；异常时
-        回滚（回滚失败也吞掉，保留原始异常），最后一定关闭连接。
-        """
-        connection = sqlite3.connect(
-            self.path,
-            timeout=30.0,
-            isolation_level=None,
-            check_same_thread=False,
-        )
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=30000")
+    def _connection(self, *, write: bool = False, initialize: bool = False):
+        """每次打开同一文件，在同一事务里校验模型并访问档案。"""
+        target = self._file.checked(allow_missing=initialize)
+        mode = "rwc" if target.identity is None else "rw"
+        uri = target.path.as_uri() + "?mode=" + mode
         try:
-            if write:
-                connection.execute("BEGIN IMMEDIATE")
-            yield connection
-            if write:
-                connection.execute("COMMIT")
-        except BaseException:
-            if write:
-                try:
-                    connection.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-            raise
-        finally:
-            connection.close()
+            with (
+                closing(
+                    sqlite3.connect(uri, uri=True, timeout=30.0, isolation_level=None)
+                ) as connection,
+                connection,
+            ):
+                opened = target.checked()
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA foreign_keys=ON")
+                if initialize:
+                    self._file = opened
+                    # 不为已绑定其他模型的库修改日志模式。
+                    if (
+                        connection.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'"
+                        ).fetchone()
+                        and connection.execute("SELECT 1 FROM metadata").fetchone()
+                    ):
+                        self._check_metadata(connection)
+                    self._enable_wal(connection)
+                connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                if write:
+                    opened.checked()
+                if not initialize:
+                    self._check_metadata(connection)
+                yield connection
+                if write:
+                    opened.checked()
+        except sqlite3.Error as exc:
+            raise GalleryError(f"无法访问声纹库 {target.path}：{exc}") from exc
+
+    def _enable_wal(self, connection: sqlite3.Connection) -> None:
+        # 并发首次建库时，SQLite 从读锁升级写锁可能不等待 busy timeout。
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                connection.execute("PRAGMA journal_mode=WAL").fetchone()
+                return
+            except sqlite3.OperationalError as exc:
+                if (
+                    getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY
+                    or time.monotonic() >= deadline
+                ):
+                    raise
+                time.sleep(0.01)
+                self._file.checked()
 
     def _initialize(self) -> None:
-        """建表、开启 WAL，并校验 metadata 里的 schema 与模型指纹喵。"""
-        with self._schema_lock:
-            try:
-                with sqlite3.connect(self.path, timeout=30.0) as setup:
-                    setup.execute("PRAGMA journal_mode=WAL")
-                with self._connection(write=True) as connection:
-                    statements = (
-                        """
-                        CREATE TABLE IF NOT EXISTS metadata (
-                            key TEXT PRIMARY KEY,
-                            value TEXT NOT NULL
+        """初始化新库或校验已有库的结构和模型。"""
+        with (
+            self._schema_lock,
+            self._connection(write=True, initialize=True) as connection,
+        ):
+            statements = (
+                """
+                CREATE TABLE IF NOT EXISTS metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS profiles (
+                    id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    embedding BLOB NOT NULL,
+                    dim INTEGER NOT NULL,
+                    model_id TEXT NOT NULL,
+                    model_sha256 TEXT NOT NULL,
+                    threshold REAL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    metadata TEXT NOT NULL DEFAULT '{}'
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS enrollments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                    embedding BLOB NOT NULL,
+                    duration_seconds REAL NOT NULL,
+                    quality_score REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE INDEX IF NOT EXISTS idx_enrollments_profile
+                    ON enrollments(profile_id)
+                """,
+            )
+            for statement in statements:
+                connection.execute(statement)
+            self._check_metadata(connection, initialize=True)
+
+    def _check_metadata(
+        self, connection: sqlite3.Connection, *, initialize: bool = False
+    ) -> None:
+        # metadata 记录当前库应有的 schema 版本、模型标识、权重摘要和维度。
+        expected = {
+            "schema_version": self.SCHEMA_VERSION,
+            "model_id": self.model_id,
+            "model_sha256": self.model_sha256,
+            "embedding_dim": str(self.embedding_dim),
+        }
+        existing = {
+            row["key"]: row["value"]
+            for row in connection.execute(
+                "SELECT key, value FROM metadata WHERE key IN (?, ?, ?, ?)",
+                tuple(expected),
+            )
+        }
+        # 全新库（metadata 为空）直接把期望值写进去。
+        if initialize and not existing:
+            connection.executemany(
+                "INSERT INTO metadata(key, value) VALUES(?, ?)",
+                expected.items(),
+            )
+        else:
+            for key, value in expected.items():
+                actual = existing.get(key)
+                if actual != value:
+                    # 特判旧版整段原声配方的库，给一句可操作的迁移提示。
+                    if key == "model_id" and value == f"{actual}:gated-enhancement":
+                        raise ModelMismatchError(
+                            "此库使用旧版整段原声配方。使用 --legacy-raw-context "
+                            "（Python: legacy_raw_context=True）读取，或在新库重新注册。"
                         )
-                        """,
-                        """
-                        CREATE TABLE IF NOT EXISTS profiles (
-                            id TEXT PRIMARY KEY,
-                            display_name TEXT NOT NULL,
-                            embedding BLOB NOT NULL,
-                            dim INTEGER NOT NULL,
-                            model_id TEXT NOT NULL,
-                            model_sha256 TEXT NOT NULL,
-                            threshold REAL,
-                            created_at TEXT NOT NULL,
-                            updated_at TEXT NOT NULL,
-                            metadata TEXT NOT NULL DEFAULT '{}'
-                        )
-                        """,
-                        """
-                        CREATE TABLE IF NOT EXISTS enrollments (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-                            embedding BLOB NOT NULL,
-                            duration_seconds REAL NOT NULL,
-                            quality_score REAL NOT NULL,
-                            created_at TEXT NOT NULL
-                        )
-                        """,
-                        """
-                        CREATE INDEX IF NOT EXISTS idx_enrollments_profile
-                            ON enrollments(profile_id)
-                        """,
+                    raise ModelMismatchError(
+                        f"声纹库与当前模型不兼容：{key} 期望 {value!r}，实际 {actual!r}。"
+                        "请使用新声纹库重新注册说话人。"
                     )
-                    for statement in statements:
-                        connection.execute(statement)
-                    # metadata 记录当前库应有的 schema 版本、模型标识、权重摘要和维度。
-                    expected = {
-                        "schema_version": self.SCHEMA_VERSION,
-                        "model_id": self.model_id,
-                        "model_sha256": self.model_sha256,
-                        "embedding_dim": str(self.embedding_dim),
-                    }
-                    existing = {
-                        row["key"]: row["value"]
-                        for row in connection.execute("SELECT key, value FROM metadata")
-                    }
-                    # 全新库（metadata 为空）直接把期望值写进去。
-                    if not existing:
-                        connection.executemany(
-                            "INSERT INTO metadata(key, value) VALUES(?, ?)",
-                            expected.items(),
-                        )
-                    else:
-                        for key, value in expected.items():
-                            actual = existing.get(key)
-                            if actual != value:
-                                # 特判旧版整段原声配方的库，给一句可操作的迁移提示。
-                                if (
-                                    key == "model_id"
-                                    and value == f"{actual}:gated-enhancement"
-                                ):
-                                    raise ModelMismatchError(
-                                        "此库使用旧版整段原声配方。使用 --legacy-raw-context "
-                                        "（Python: legacy_raw_context=True）读取，或在新库重新注册。"
-                                    )
-                                raise ModelMismatchError(
-                                    f"声纹库与当前模型不兼容：{key} 期望 {value!r}，实际 {actual!r}。"
-                                    "请使用新声纹库重新注册说话人。"
-                                )
-            except sqlite3.DatabaseError as exc:
-                raise GalleryError(f"无法打开声纹库 {self.path}：{exc}") from exc
 
     @staticmethod
     def _validate_id(speaker_id: str) -> str:
@@ -598,9 +673,6 @@ class Gallery:
         if not 0 <= minimum <= 1 or not 0 <= target_far <= 1:
             raise ValueError("minimum 与 target_far 必须在 0 到 1 之间")
         with self._connection(write=apply) as db:
-            if not apply:
-                # 只读场景下开一个只读事务，保证原型和注册样本来自同一快照。
-                db.execute("BEGIN")
             profiles = {}
             for row in db.execute("SELECT id, embedding FROM profiles"):
                 vector = _blob_to_embedding(row["embedding"], self.embedding_dim)
@@ -675,9 +747,6 @@ class Gallery:
         旧库里未归一化或零向量原型会被跳过。
         """
         with self._connection() as connection:
-            if include_enrollments:
-                # 需要同时读两张表时开事务，保证两边数据来自同一时刻。
-                connection.execute("BEGIN")
             rows = connection.execute(
                 """SELECT id, display_name, embedding, threshold, metadata,
                        (SELECT CAST(value AS REAL) FROM metadata WHERE key='match_threshold') AS gallery_threshold
@@ -725,10 +794,16 @@ def profile_db_is_locked(path: Path | str, timeout: float = 0.0) -> bool:
 
     会最多轮询 ``timeout`` 秒；能拿到并立刻回滚 ``BEGIN IMMEDIATE`` 就说明没锁。
     """
+    target = _GalleryFile.bind(path)
+    if target.identity is None:
+        return False
+    uri = target.path.as_uri() + "?mode=rw"
     end = time.monotonic() + max(0.0, timeout)
     while True:
         try:
-            with sqlite3.connect(Path(path), timeout=0.05) as connection:
+            target.checked()
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as connection:
+                target.checked()
                 connection.execute("BEGIN IMMEDIATE")
                 connection.execute("ROLLBACK")
             return False
