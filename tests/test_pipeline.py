@@ -265,12 +265,17 @@ def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(tmp_path)
         )
     )
     expected = None
-    for i, source in enumerate((wav, sf.read(wav, dtype="float32"), wav.read_bytes())):
+    samples, rate = sf.read(wav, dtype="float32")
+    sources = (wav, (samples, rate), sf.read(wav, dtype="int16"), wav.read_bytes())
+    for i, source in enumerate(sources):
         output = tmp_path / f"run-{i}"
         result = pipeline.process(source, output)
         assert result == json.loads((output / "timeline.asr.json").read_text("utf-8"))
         assert ".bvr-" not in json.dumps(result)
         assert all((output / t["file"]).is_file() for t in result["tracks"])
+        master, master_rate = sf.read(output / "master.wav", dtype="float32")
+        assert master_rate == rate
+        np.testing.assert_array_equal(master, samples)
         (speech,) = [t for t in result["tracks"] if t["kind"] == "speech"]
         rows = speech["utterances"]
         assert "早上9点至下午5点" in "".join(r["text"] for r in rows)
