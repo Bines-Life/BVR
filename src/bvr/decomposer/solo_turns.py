@@ -332,11 +332,13 @@ def _padded(
     return [(a / rate, b / rate) for a, b in zip(starts, ends, strict=True)]
 
 
-def can_group_turns(engine: _DecomposerContext) -> bool:
+def can_group_turns(engine: _DecomposerContext, *, explicit_pair: bool = False) -> bool:
+    """只有另行核验未聚类活动的调用方，才可在明确两人时使用已缓存的声纹模型。"""
     cfg = engine.config
+    pair = explicit_pair and cfg.num_speakers == 2 and cfg.identity_review == "auto"
     return not (
         cfg.identity_review == "off"
-        or cfg.num_speakers != -1
+        or (cfg.num_speakers != -1 and not pair)
         or cfg.single == "vocal"
         or cfg.speaker_count_mode != "adaptive"
         or cfg.continuous_sepformer_stems
