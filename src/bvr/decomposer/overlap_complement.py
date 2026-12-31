@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..audio import normalize_level
+from ..models.sync import wideband_checkpoint
 from .context import _DecomposerContext
 from .independent_speech import ORIGIN
-from .shift_consensus import separation_views
+from .shift_consensus import separation_views, tile_evidence
 from .speech_projection import project_speech
 from .stereo_recovery import _restore_turn_edges
 from .stereo_validation import _simultaneous
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
+
+# 用宽带模型独立复核没有占据大部分残差的第二人。
+WEAK_ORIGIN = "convtasnet:verified_overlap"
 
 
 def retry_quiet_overlap(
@@ -64,6 +69,131 @@ def _unassigned_image(
     return np.mean(images, axis=0), matches
 
 
+def _corroborated_image(
+    views: list[np.ndarray], primary: np.ndarray, residual: np.ndarray
+) -> np.ndarray | None:
+    """在三个错位视图中查找唯一的独立语音波形，不能用全段残差做新轨。"""
+    if len(views) < 3:
+        return None
+    level = np.linalg.norm(primary)
+    images = []
+    for first in views[0]:
+        # 主轨的同时拷贝、能量过低或几乎不解释剩余信号的流无需再校验。
+        if (
+            not 0.12 * level <= np.linalg.norm(first) <= 0.60 * level
+            or abs(correlation(first, primary)) > 0.15
+            or correlation(first, residual) < 0.40
+        ):
+            continue
+        group = [first]
+        for view in views[1:]:
+            best = max(view, key=lambda z: correlation(first, z))
+            if any(correlation(best, z) < 0.90 for z in group):
+                break
+            group.append(best)
+        if len(group) == len(views):
+            images.append(np.mean(group, axis=0))
+    return images[0] if len(images) == 1 else None
+
+
+def _aligned_overlap(
+    engine: _DecomposerContext, mix: np.ndarray, first: np.ndarray, second: np.ndarray
+) -> bool:
+    """只有原混音和两条人声相加后都能在相同时段检出重叠，才能补轨。"""
+    diarizer = engine._diarizer
+    if diarizer is None:
+        return False
+    rate = engine.sample_rate
+    pair = np.stack([first, second])
+    clips = [normalize_level(x) for x in (mix, first + second)]
+    for offset in (0, round(0.8 * rate)):
+        activity = diarizer.local_activity(clips, offset)
+        if activity is None:
+            return False
+        labels, centers, hop = activity
+        if labels.shape[:2] != (2, len(centers)) or not len(centers):
+            return False
+        # 限定在两条导出语音都有能量的时刻，排除标签拖尾或不相关的片段。
+        pos = np.clip(
+            centers[:, None] + np.arange(-rate // 40, rate // 40, 4), 0, len(mix) - 1
+        )
+        power = np.mean(pair[:, pos] ** 2, axis=-1)
+        both = (power > 0.01 * power.max(axis=1, keepdims=True)).all(axis=0)
+        evidence = both & (labels.sum(axis=-1) >= 2).all(axis=0)
+        if evidence.sum() * hop < 0.32 or evidence.sum() < 0.5 * both.sum():
+            return False
+    return True
+
+
+def _recover_weak_voice(
+    engine: _DecomposerContext,
+    mix: np.ndarray,
+    guide: _SpeechCandidate,
+    residual: np.ndarray,
+    views: list[np.ndarray],
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """短单声道对白中，独立复核与回声、底噪共存的较弱人声。"""
+    rate = engine.sample_rate
+    witness = getattr(engine, "_wideband", None)
+    diarizer = getattr(engine, "_diarizer", None)
+    if (
+        witness is None
+        or not witness.available
+        or diarizer is None
+        or not 2 * rate <= len(mix) <= 8 * rate
+        or engine.config.num_speakers != -1
+        or engine.config.gallery_guided
+        or bool(getattr(engine, "_gallery_warning", ""))
+        or engine._pending_speech_bus is not None
+    ):
+        return None
+    primary = guide.audio
+    image = _corroborated_image(views, primary, residual)
+    if image is None or not _simultaneous(primary, image, rate):
+        return None
+    # 这条可选恢复路径只使用本地校验通过的权重，缺失或损坏时保留原轨。
+    if wideband_checkpoint(witness.root, download=False, asset=witness.asset) is None:
+        return None
+    wide = witness.separate(mix)
+    if wide is None:
+        return None
+    other = max(wide, key=lambda z: correlation(image, z))
+    # 短促的高能量交叠不足以证明整段同源。再按与分离一致性检查相同的
+    # 320 ms 窗统计争议片段，要求至少三个有声窗一致且分歧能量占比低。
+    active, bad, power = tile_evidence(image[None, :], other[None, :], rate)
+    estimate = (image + other) * 0.5
+    if (
+        correlation(image, other) < 0.85
+        or not 0.65 <= np.linalg.norm(other) / np.linalg.norm(image) <= 1.5
+        or np.count_nonzero(active & ~bad) < 3
+        or power[bad].sum() > 0.10 * power.sum()
+        or not consistent_role(engine, image, "speech")
+        or not consistent_role(engine, estimate, "speech")
+    ):
+        return None
+    candidate = engine._analyze_candidate(estimate, ORIGIN)
+    if candidate is None or candidate.duration < 1.2 or candidate.confidence < 0.80:
+        return None
+    candidate = _restore_turn_edges(candidate, estimate, rate, engine.config.fade_ms)
+    y = candidate.audio
+    remaining = residual - y
+    if (
+        candidate.embedding @ guide.embedding >= engine._engine_config.match_threshold
+        or not _simultaneous(y, primary, rate)
+        or abs(correlation(y, primary)) > 0.15
+        or engine._lagged_waveform_correlation(
+            y, primary, rate, min_lag_seconds=0.0, max_lag_seconds=len(y) / rate
+        )
+        >= 0.18
+        or np.linalg.norm(remaining) > 0.90 * np.linalg.norm(residual)
+        or abs(correlation(remaining, y)) > 0.15
+        or not _aligned_overlap(engine, mix, primary, y)
+    ):
+        return None
+    candidate.origins = (*candidate.origins, WEAK_ORIGIN)
+    return [guide, candidate], remaining
+
+
 def recover_complement(
     engine: _DecomposerContext,
     mix: np.ndarray,
@@ -83,6 +213,8 @@ def recover_complement(
         residual -= guide.audio
     matched = _unassigned_image(residual, views)
     if matched is None:
+        if len(old) == 1:
+            return _recover_weak_voice(engine, mix, old[0], residual, views)
         return None
     image, indices = matched
     if np.linalg.norm(image) < 0.18 * np.linalg.norm(mix):

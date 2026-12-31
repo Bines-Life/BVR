@@ -57,6 +57,13 @@ def _groups(raw: np.ndarray, count: int, reference_norm: float) -> list[np.ndarr
 
 def disputed_tiles(a: np.ndarray, b: np.ndarray, rate: int) -> np.ndarray:
     """按 0.32 秒小块比较两组估计，返回形状为 [路数, 块数] 的争议掩码喵。"""
+    return tile_evidence(a, b, rate)[1]
+
+
+def tile_evidence(
+    a: np.ndarray, b: np.ndarray, rate: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """返回同一套分块下的有声掩码、争议掩码及两种估计的较大能量。"""
     # 整段 clip 相关性很好，也可能藏着丢字或串词，所以要逐块查。
     size = max(1, round(0.32 * rate))
     n = a.shape[1]
@@ -69,7 +76,7 @@ def disputed_tiles(a: np.ndarray, b: np.ndarray, rate: int) -> np.ndarray:
     cross = (x * y).sum(axis=-1)
     # 两种不合格：相关性太差，或一边能量不到另一边的 14%。
     bad = (cross < 0.65 * np.sqrt(ex * ey)) | (np.minimum(ex, ey) < 0.14 * energy)
-    return active & bad
+    return active, active & bad, energy
 
 
 def _local_agreement(a: np.ndarray, b: np.ndarray, rate: int) -> bool:
