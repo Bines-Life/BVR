@@ -7,7 +7,7 @@ from collections.abc import Iterable
 import numpy as np
 
 from ..audio import AudioInput
-from ..calibration import compute_calibration
+from ..calibration import TrialLabel, _same_speaker, _target_far, compute_calibration
 from ..config import SPEAKER_MODEL_MATCH_THRESHOLDS
 from ..embedding import l2_normalize
 from ..errors import EnrollmentError
@@ -359,14 +359,16 @@ class _EngineMatchingMixin(_EngineState):
 
     def calibrate(
         self,
-        pairs: Iterable[tuple[AudioInput, AudioInput, bool]],
+        pairs: Iterable[tuple[AudioInput, AudioInput, TrialLabel]],
         *,
         target_far: float = 0.01,
     ) -> CalibrationReport:
         """把带标签的音频配对逐对打分，再交给 `compute_calibration` 出校准报告喵。"""
+        target_far = _target_far(target_far)
         scores: list[float] = []
         labels: list[bool] = []
+        # pairs 可以是逐条提供 PCM 的生成器，先检查本对标签，不保留整批录音。
         for left, right, same_speaker in pairs:
+            labels.append(_same_speaker(same_speaker))
             scores.append(self.pair_similarity(left, right))
-            labels.append(bool(same_speaker))
         return compute_calibration(scores, labels, target_far=target_far)
