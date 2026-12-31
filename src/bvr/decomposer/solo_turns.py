@@ -11,6 +11,7 @@ from scipy.spatial.distance import squareform
 
 from ..audio import normalize_level, rms_dbfs
 from ..errors import BvrError
+from ..separation.pair_activity import valid_pair_activity
 from ..vad import SpeechSegment
 from .audio_ops import _fade_regions
 from .context import _DecomposerContext
@@ -72,8 +73,15 @@ def speech_turns(
     return parts
 
 
-def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
+def group_turns(
+    rows: np.ndarray, durations: np.ndarray, *, model: int | None = None
+) -> np.ndarray | None:
     """先聚合强同人证据，再让短句与孤立发言在多个模板之间竞争。"""
+    # 单模型复核沿用该模型自身的余弦门槛，同样不向聚类器指定人数。
+    axes = slice(None)
+    if model is not None:
+        axes = slice(model, model + 1)
+        rows = rows[:, axes]
     norms = np.linalg.norm(rows, axis=-1, keepdims=True)
     if not np.isfinite(norms).all() or np.any(norms < 1e-5):
         return None
@@ -82,7 +90,7 @@ def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
         return np.zeros(len(vectors), dtype=int)
     # 各自空间内算余弦。任一模型偏低时惩罚均分，降低相似声线间的误并。
     pairs = np.einsum("imd,jmd->ijm", vectors, vectors)
-    scores = pairs.mean(2) - np.maximum(0, (0.48, 0.33) - pairs).max(axis=2)
+    scores = pairs.mean(2) - np.maximum(0, (0.48, 0.33)[axes] - pairs).max(axis=2)
     distance = squareform(np.maximum(1 - scores, 0), checks=False)
     labels = fcluster(linkage(distance, method="average"), 0.46, criterion="distance")
     weights = np.minimum(durations, 3.0)
@@ -101,10 +109,10 @@ def group_turns(rows: np.ndarray, durations: np.ndarray) -> np.ndarray | None:
             lead = score - np.delete(strength[i], j).max()
             if lead < (0.04 if short else 0.07):
                 continue
-            if short and np.any(cosines[i, j] < (0.22, 0.10)):
+            if short and np.any(cosines[i, j] < (0.22, 0.10)[axes]):
                 continue
             if not short:
-                if np.any(cosines[i, j] < (0.37, 0.22)):
+                if np.any(cosines[i, j] < (0.37, 0.22)[axes]):
                     continue
                 # 两个都未复现的完整发言须互选。已有多轮支持的组不能
                 # 倒过来强拉一个本身更像其他人的孤立片段。
@@ -134,6 +142,9 @@ def _isolated(
     if diarizer is None:
         return None
     rate = engine.sample_rate
+    pair = engine.config.num_speakers == 2
+    read = diarizer.pair_activity if pair else diarizer.local_activity
+    had_overlap = False
     supported = False
     for start in range(0, len(x), 6 * rate):
         signals = [x[start : start + 8 * rate]]
@@ -142,11 +153,17 @@ def _isolated(
         seen = True
         overlap = False
         raw_overlap = []
+        common = np.ones(len(signals[0]), bool) if pair and single else None
         for offset in (0, rate):
-            reading = diarizer.local_activity(signals, offset)
-            if reading is None:
+            reading = read(signals, offset)
+            if reading is None or (
+                pair
+                and not valid_pair_activity(
+                    reading, len(signals), len(signals[0]), offset
+                )
+            ):
                 return None
-            labels, _, hop = reading
+            labels, centers, hop = reading
             if (
                 not isinstance(labels, np.ndarray)
                 or labels.ndim != 3
@@ -157,21 +174,36 @@ def _isolated(
             ):
                 return None
             seen &= bool(labels[0].any())
+            if pair and not seen:
+                return None
+            # 去反射后只允许一个槽。按采样时钟求交集，避免把两次
+            # 观测各自独有的发言算成共同活动。
+            if common is not None:
+                if np.count_nonzero(labels[0].any(axis=0)) != 1:
+                    return False
+                active = np.zeros_like(common)
+                half = round(rate * hop) // 2
+                for center in centers[labels[0].any(axis=1)]:
+                    active[max(0, int(center) - half) : int(center) + half] = True
+                common &= active
             if (labels[0].sum(1) >= 2).sum() * hop >= 0.10:
                 overlap = True
             if single and np.count_nonzero(labels[0].sum(0) * hop >= 0.10) != 1:
                 return False
             if len(labels) == 2:
                 raw_overlap.append((labels[1].sum(1) >= 2).sum() * hop)
-        if overlap:
+        if overlap and not pair:
             return False if seen else None
+        if common is not None and common.sum() * 2 < len(common):
+            return False
+        had_overlap |= overlap
         # 噪声会触发单次误报。不同窗口位置都在原音检出重叠时，不让增强抹掉弱声。
         if raw_overlap and min(raw_overlap) >= 0.10:
             return False
         supported |= seen
         if start + len(signals[0]) == len(x):
             break
-    return True if supported else None
+    return not had_overlap if supported else None
 
 
 class _ReflectedTurn(NamedTuple):
@@ -245,6 +277,8 @@ def _agree_on_turns(
     labels: np.ndarray,
     nets: list,
     rate: int,
+    *,
+    pair_turns: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> bool:
     """原声整轮和去反射后的前后半轮，必须独立得到相同的身份分组。"""
     if labels.max() < 1:
@@ -260,8 +294,37 @@ def _agree_on_turns(
             expected.append(labels[indices.start])
             vectors.append(model_vectors(nets, normalize_level(part), rate))
             durations.append(len(part) / rate)
-    actual = group_turns(np.stack(vectors), np.asarray(durations))
-    return actual is not None and np.array_equal(expected, actual)
+    rows, weights = np.stack(vectors), np.asarray(durations)
+    actual = group_turns(rows, weights)
+    if actual is None or not np.array_equal(expected, actual):
+        return False
+    if pair_turns is None:
+        return True
+    raw, durations_raw = pair_turns
+    for model in (0, 1):
+        for inputs, lengths, target in (
+            (raw, durations_raw, labels),
+            (rows, weights, actual),
+        ):
+            vote = group_turns(inputs, lengths, model=model)
+            if vote is None or not np.array_equal(vote, target):
+                return False
+    # 以去反射半轮作模板。两套声纹都须独立支持每个原声话轮的归属，
+    # 并通过 identity_review.split_labels 的留一复核，半轮不能给自己投票。
+    probes = np.concatenate((rows, raw))
+    for i, (row, label) in enumerate(zip(probes, np.r_[actual, labels], strict=True)):
+        same = actual == label
+        if i < len(actual):
+            same[i] = False
+        other = actual != label
+        if not same.any() or not other.any():
+            return False
+        unit = row / np.linalg.norm(row, axis=-1, keepdims=True)
+        own = (profile(rows[same], weights[same]).center * unit).sum(axis=1)
+        rival = (profile(rows[other], weights[other]).center * unit).sum(axis=1)
+        if not np.all((own >= (0.50, 0.36)) & (own - rival >= 0.12)):
+            return False
+    return True
 
 
 def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
@@ -276,6 +339,7 @@ def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
     stop = len(dry) // size * size
     peak = float(_frame_power(dry[:stop], size).max()) * size
     common = np.ones(stop // size, dtype=bool)
+    strong = common.copy() if engine.config.num_speakers == 2 else None
     for view in views:
         # 分离器需能解释本段的主要能量，不能将空估计当作单人证据。
         if (
@@ -291,9 +355,22 @@ def _no_concurrent_image(engine: _DecomposerContext, dry: np.ndarray) -> bool:
         # 短插话在整段中占比极低。检查每一对输出，在三个不同起点下
         # 都能定位到同一时段的并发声源，累计 120 ms 就不能按单人通过。
         concurrent = np.zeros_like(common)
+        loud = np.zeros_like(common) if strong is not None else None
         for a, b in combinations(view, 2):
-            concurrent |= simultaneous_frames(a, b, engine.sample_rate, peak=peak)
+            both = simultaneous_frames(a, b, engine.sample_rate, peak=peak)
+            concurrent |= both
+            if loud is not None and both.any():
+                # 与 simultaneous_frames 相同的活跃门槛。两路都达到混音
+                # 峰值功率的 0.6% 时，三视图同帧的短插话也不能被覆盖。
+                weaker = np.minimum(
+                    _frame_power(a[:stop], size), _frame_power(b[:stop], size)
+                )
+                loud |= both & (weaker * size > 0.006 * peak)
         common &= concurrent
+        if strong is not None and loud is not None:
+            strong &= loud
+    if strong is not None and strong.any():
+        return False
     return bool(common.sum() * size < 0.12 * engine.sample_rate)
 
 
@@ -358,11 +435,29 @@ def separate_solo_turns(
     *,
     original: np.ndarray | None = None,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
-    """证据不全、存在重叠、已指定身份或人数时，沿用常规分离。"""
+    """自动分组。已知两人时只核验深停顿分开的稳定反射话轮。"""
     cfg, rate = engine.config, engine.sample_rate
-    if not can_group_turns(engine) or len(x) < 2 * rate:
+    pair = cfg.num_speakers == 2
+    if pair and (
+        not 4 * rate <= len(x) <= 64 * rate
+        or original is not None
+        or cfg.single not in ("all", "speech")
+        or not cfg.enable_blind_speaker_separation
+        or not cfg.enable_target_extraction
+        or cfg.gallery_guided
+        or cfg.cinematic_vocals
+        or cfg.refine_crowded_speech
+        or cfg.recover_dialogue_gaps
+        or cfg.legacy_raw_context
+        or getattr(engine, "_blind_separator", None) is None
+        or not callable(getattr(engine._diarizer, "pair_activity", None))
+    ):
+        return None
+    if not can_group_turns(engine, explicit_pair=pair) or len(x) < 2 * rate:
         return None
     turns = speech_turns(x, engine._segmenter.segments(x, rate), rate)
+    if pair and not 2 <= len(turns) <= 32:
+        return None
     if not 1 <= len(turns) <= _MAX_TURNS or any(
         not 0.30 * rate <= b - a <= 8 * rate for a, b in turns
     ):
@@ -373,6 +468,8 @@ def separate_solo_turns(
     try:
         blocks = None
         isolated = _isolated(engine, x, original, single=single)
+        if pair and isolated:
+            return None
         if not isolated:
             if isolated is None or single or original is not None or cfg.gallery_guided:
                 return None
@@ -382,12 +479,20 @@ def separate_solo_turns(
     except (BvrError, ValueError, RuntimeError, OSError, np.linalg.LinAlgError):
         return None
     models, _ = engine._identity_models()
-    if models is None:
+    if models is None or (
+        pair
+        and (
+            len(models) != 2
+            or models[0] is models[1]
+            or not all(callable(getattr(m, "embed", None)) for m in models)
+        )
+    ):
         return None
     nets = [m.embed for m in models]
     durations = np.asarray([(b - a) / rate for a, b in turns])
     try:
         labels: np.ndarray | None
+        pair_turns = None
         if single:
             # 连续发言缺少跨轮证据。只有前后半段都指向同一声纹，才保留原声。
             a, b = turns[0]
@@ -412,10 +517,16 @@ def separate_solo_turns(
                 )
                 rows = 0.75 * raw + 0.25 * rows
             labels = group_turns(rows, durations)
-        if labels is None or labels.max() >= cfg.max_speakers:
+            if pair:
+                pair_turns = rows, durations
+        if (
+            labels is None
+            or labels.max() >= cfg.max_speakers
+            or (pair and labels.max() != 1)
+        ):
             return None
         if blocks is not None and (
-            not _agree_on_turns(blocks, labels, nets, rate)
+            not _agree_on_turns(blocks, labels, nets, rate, pair_turns=pair_turns)
             or not all(_no_concurrent_image(engine, block.dry) for block in blocks)
         ):
             return None

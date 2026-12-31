@@ -29,6 +29,7 @@ def model_vectors(nets, audio, rate):
     vectors = [net(audio, rate) for net in nets]
     if not vectors or any(
         not isinstance(v, np.ndarray)
+        or np.ma.isMaskedArray(v)
         or v.ndim != 1
         or v.size == 0
         or v.dtype.kind not in "fiu"

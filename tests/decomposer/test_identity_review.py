@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from bvr import Decomposer, DecompositionConfig
-from bvr.decomposer.identity_review import passes_pair, review_tracks
+from bvr.decomposer.identity_review import model_vectors, passes_pair, review_tracks
 from bvr.decomposer.types import _RenderedTrack
 from bvr.timeline import RenderMode, TimelineClip, TrackKind
 
@@ -122,3 +122,9 @@ def test_service_guards_do_not_load_or_download_models(tmp_path, cfg, reason):
 def test_invalid_mode():
     with pytest.raises(ValueError, match="identity_review"):
         DecompositionConfig(identity_review="unsafe")
+
+
+def test_masked_embeddings_are_not_evidence_after_dimension_padding():
+    masked = np.ma.array([0.5, 0.8], mask=[False, True])
+    with pytest.raises(ValueError, match="一维声纹"):
+        model_vectors([lambda *_: masked, lambda *_: np.ones(3)], np.zeros(RATE), RATE)

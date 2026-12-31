@@ -317,3 +317,266 @@ def test_short_quiet_concurrent_speaker_can_veto_a_whole_turn(reflected, monkeyp
     monkeypatch.setattr(solo_turns, "separation_views", lambda *args: views)
     # 整段平均与 320 ms 重叠门槛都会漏掉这个插话。三个视图的同帧证据一致。
     assert not solo_turns._no_concurrent_image(engine, strong + weak)
+
+
+@pytest.fixture
+def verified_pair(reflected):
+    engine, wet = reflected
+    engine.config = replace(engine.config, num_speakers=2)
+    engine._review_embedders = [
+        SimpleNamespace(embed=m.embed) for m in engine._review_embedders
+    ]
+
+    def pair(signals, offset):
+        size = len(signals[0])
+        centers = np.arange(589) * 270 + 495 - offset
+        centers = centers[(0 <= centers) & (centers < size)]
+        labels = np.zeros((1, len(centers), 3), dtype=np.uint8)
+        labels[0, :, : (2 if size > 3 * RATE else 1)] = 1
+        return labels, centers, 270 / RATE
+
+    engine._diarizer = SimpleNamespace(
+        pair_activity=pair,
+        local_activity=lambda *_: pytest.fail("fixed-count output is not evidence"),
+    )
+    return engine, wet
+
+
+@pytest.mark.parametrize("limit", [2, 8])
+def test_fixed_pair_requires_unconstrained_evidence_and_preserves_echo(
+    verified_pair, limit
+):
+    engine, wet = verified_pair
+    engine.config = replace(engine.config, max_speakers=limit)
+    assert not solo_turns.can_group_turns(engine)
+    assert solo_turns.can_group_turns(engine, explicit_pair=True)
+    (a, b), residual = separate_solo_turns(engine, wet)
+    assert a.origins == b.origins == (ORIGIN, ECHO_TURN_ORIGIN)
+    assert [len(a.clips), len(b.clips)] == [2, 2]
+    assert not np.any(a.audio * b.audio)
+    np.testing.assert_allclose(a.audio + b.audio + residual, wet, atol=1e-7)
+    np.testing.assert_array_equal(
+        a.audio[2 * RATE : 2 * RATE + 900], wet[2 * RATE : 2 * RATE + 900]
+    )
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"num_speakers": 1},
+        {"num_speakers": 3},
+        {"identity_review": "off"},
+        {"identity_review": "on", "auto_download": True},
+        {"speaker_count_mode": "threshold"},
+        {"gallery_guided": True},
+        {"enable_target_extraction": False},
+        {"enable_blind_speaker_separation": False},
+        {"enable_diarization": False},
+        {"enable_blind_speaker_discovery": False},
+        {"continuous_sepformer_stems": True},
+        {"cinematic_vocals": True},
+        {"recover_dialogue_gaps": True},
+        {"refine_crowded_speech": True},
+        {"legacy_raw_context": True},
+    ],
+)
+def test_pair_opt_in_never_enables_other_modes(verified_pair, cfg):
+    engine, wet = verified_pair
+    engine.config = replace(engine.config, **cfg)
+    engine._segmenter.segments = lambda *_: pytest.fail("unexpected VAD")
+    engine._identity_models = lambda: pytest.fail("unexpected model access")
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "long",
+        "short",
+        "gallery",
+        "missing-gallery",
+        "no-models",
+        "cleaned",
+        "no-blind",
+        "no-activity",
+    ],
+)
+def test_pair_can_decline_before_scanning_or_loading_models(verified_pair, reason):
+    engine, wet = verified_pair
+    if reason == "long":
+        wet = np.zeros(64 * RATE + 1, np.float32)
+    if reason == "short":
+        wet = wet[: 4 * RATE - 1]
+    if reason == "gallery":
+        engine._gallery = object()
+    if reason == "missing-gallery":
+        engine._gallery_warning = "unavailable"
+    if reason == "no-models":
+        engine._has_identity_models = lambda: False
+    if reason == "no-blind":
+        engine._blind_separator = None
+    if reason == "no-activity":
+        del engine._diarizer.pair_activity
+    engine._segmenter.segments = lambda *_: pytest.fail("unexpected VAD")
+    engine._identity_models = lambda: pytest.fail("unexpected model access")
+    assert (
+        separate_solo_turns(engine, wet, original=wet if reason == "cleaned" else None)
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "none",
+        "last",
+        "shift",
+        "short",
+        "hidden",
+        "silence",
+        "weak",
+        "disjoint",
+        "switch",
+        "no-overlap",
+    ],
+)
+def test_pair_checks_every_original_and_dry_window(verified_pair, reason):
+    engine, wet = verified_pair
+    read = engine._diarizer.pair_activity
+
+    def faulty(signals, offset):
+        labels, centers, hop = read(signals, offset)
+        length = len(signals[0])
+        if reason == "no-overlap":
+            labels[:, :, 1:] = 0
+        if reason == "last" and offset and 3 * RATE < length < 8 * RATE:
+            return None
+        if reason == "disjoint" and length < 3 * RATE:
+            # 两个网格各有六成活动，但共同有声时段只有两成。
+            fifth = len(centers) // 5
+            if offset:
+                labels[:, : 2 * fifth, :] = 0
+            else:
+                labels[:, -2 * fifth :, :] = 0
+        if offset and length < 3 * RATE:
+            if reason == "none":
+                return None
+            if reason == "shift":
+                centers += 1
+            if reason == "short":
+                return labels[:, :-1], centers[:-1], hop
+            if reason == "hidden":
+                labels[:, 0, 1] = 1
+            if reason == "silence":
+                labels.fill(0)
+            if reason == "weak":
+                labels[:, 1:, :] = 0
+            if reason == "switch":
+                labels[:, -1, :] = [0, 1, 0]
+        return labels, centers, hop
+
+    engine._diarizer.pair_activity = faulty
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_pair_rejects_unknown_or_conflicting_models(verified_pair, count):
+    engine, wet = verified_pair
+    models = engine._review_embedders
+    engine._review_embedders = [models[0]] + [
+        SimpleNamespace(embed=lambda *_: np.ones(2)) for _ in range(count - 1)
+    ]
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize("labels", [[0, 0, 0, 0], [0, 1, 2, 1]])
+def test_fixed_pair_needs_exactly_two_people_in_the_unconstrained_groups(
+    verified_pair, monkeypatch, labels
+):
+    engine, wet = verified_pair
+    monkeypatch.setattr(solo_turns, "group_turns", lambda *_: np.array(labels))
+    assert separate_solo_turns(engine, wet) is None
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "missing", "wet-only", "dry-only"])
+def test_both_models_must_confirm_wet_and_dry_identities(verified_pair, fault):
+    engine, wet = verified_pair
+    models = engine._review_embedders
+    if fault == "duplicate":
+        models[1] = models[0]
+    elif fault == "missing":
+        models[1] = None
+    else:
+        embed = models[1].embed
+
+        def disputed(x, rate):
+            # 原轮约 2 秒，半轮约 1 秒。任一视角中第二套模型给出反向身份。
+            v = embed(x, rate)
+            return v[::-1] if (len(x) > 1.5 * RATE) == (fault == "wet-only") else v
+
+        models[1].embed = disputed
+    assert separate_solo_turns(engine, wet) is None
+
+
+def test_pair_never_downloads_missing_or_damaged_review_models(
+    verified_pair, tmp_path, monkeypatch
+):
+    from bvr.decomposer import service
+    from bvr.errors import ModelError
+    from bvr.models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
+
+    engine, wet = verified_pair
+    engine.config = replace(engine.config, auto_download=True)
+    engine.models = SimpleNamespace(campplus=tmp_path / "campplus")
+    engine._review_embedders = None
+    requests = []
+
+    def unavailable(*args, **kwargs):
+        requests.append(kwargs["download"])
+        raise ModelError("damaged")
+
+    monkeypatch.setattr(service, "ensure_models", unavailable)
+    assert separate_solo_turns(engine, wet) is None
+    assert requests == []
+    for asset in (ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL):
+        (tmp_path / asset.filename).write_bytes(b"broken")
+    assert separate_solo_turns(engine, wet) is None
+    assert requests == [False]
+
+
+def test_fixed_pair_rejects_short_but_strong_three_view_interruption(
+    verified_pair, monkeypatch
+):
+    engine, _ = verified_pair
+    a, b = np.random.default_rng(721).normal(0, 0.05, (2, 4 * RATE))
+    b[640:] = 0
+    b *= 0.25
+    views = [
+        np.roll(np.stack([a, b, np.zeros_like(b)]), shift, axis=0) for shift in range(3)
+    ]
+    monkeypatch.setattr(solo_turns, "separation_views", lambda *_: views)
+    assert not solo_turns._no_concurrent_image(engine, a + b)
+    # 原有自动路径仍要求至少三个共同帧。
+    engine.config = replace(engine.config, num_speakers=-1)
+    assert solo_turns._no_concurrent_image(engine, a + b)
+
+
+def test_one_wet_model_can_veto_even_when_joint_grouping_and_halves_agree(
+    verified_pair,
+):
+    engine, wet = verified_pair
+    # 单次发言的两条原声语音，第一模型独立认为是同人，联合分组仍是两人。
+    # 去反射半轮按两人正常返回，与两人各自的原声也有足够余量。
+    model = engine._review_embedders[0]
+    embed = model.embed
+
+    def similar_wet(x, rate):
+        z = embed(x, rate)
+        if len(x) > 1.5 * rate and z[1]:
+            return np.array([0.5, np.sqrt(0.75)])
+        return z
+
+    pair = wet[: len(wet) // 2]
+    assert separate_solo_turns(engine, pair) is not None
+    model.embed = similar_wet
+    assert separate_solo_turns(engine, pair) is None
