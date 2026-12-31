@@ -96,7 +96,8 @@ def test_exclusive_clips_and_background_sum_without_blind_separation():
     "fixed",
     [
         {"num_speakers": 2},
-        {"single": "vocal"},
+        # 基础配置采用 speech 模式，切换至 vocal 时要同时恢复音乐分离。
+        {"single": "vocal", "enable_music_separation": True},
         {"identity_review": "off"},
         {"continuous_sepformer_stems": True},
         {"enable_diarization": False},

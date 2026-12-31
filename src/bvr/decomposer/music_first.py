@@ -50,6 +50,10 @@ from .types import (
 )
 
 
+class _MusicFirstSeparationError(ModelError):
+    """预分离推理失败，可退回常规语音路径并单独保留告警。"""
+
+
 class MusicFirstMixin(_DecomposerContext):
     """Music-first 分解路线的 mixin，负责把整段 mixture 拆成 speech candidate 和残差喵。"""
 
@@ -72,7 +76,6 @@ class MusicFirstMixin(_DecomposerContext):
             or semantic is None
             or embedder is None
             or not cfg.enable_music_separation
-            or not cfg.enable_event_tracks
             or len(mixture_scaled) == 0
         ):
             return None
@@ -113,13 +116,13 @@ class MusicFirstMixin(_DecomposerContext):
         if strong_music_seconds < required_music_seconds:
             self._progress_update("speech", 0.08, "未检出持续音乐，转用常规分轨")
             return None
-        # 分离失败或者模型报错就当没事发生，乖乖回退到常规路线，别在这里炸掉。
+        # 区分模型异常和证据不足，让常规路径也能报告预分离失败。
         self._progress_update("speech", None, "正在分离人声与伴奏")
         try:
             raw_vocals, raw_accompaniment = music.separate(mixture_scaled, sample_rate)
-        except (ModelError, OSError, RuntimeError, ValueError):
+        except (ModelError, OSError, RuntimeError, ValueError) as exc:
             self._progress_update("speech", 0.09, "音乐分离失败，转用常规分轨")
-            return None
+            raise _MusicFirstSeparationError(type(exc).__name__) from exc
         fitted = _fit_music_stems(mixture_scaled, raw_vocals, raw_accompaniment)
         if fitted is None:
             self._progress_update("speech", 0.09, "音乐分离拟合失败，转用常规分轨")

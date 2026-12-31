@@ -45,7 +45,11 @@ class BackgroundRenderingMixin(_DecomposerContext):
         """根据残差和语义帧生成背景、音乐、动物、环境等轨道，返回轨道列表与告警喵。"""
         cfg = self.config
         warnings: list[str] = []
-        music_first = getattr(self, "_music_first_state", None)
+        music_first = (
+            getattr(self, "_music_first_state", None)
+            if cfg.enable_music_separation
+            else None
+        )
         residual_level = rms_dbfs(residual_scaled)
         # 残差电平低于 -55 dBFS 基本就是底噪，不算真的有背景
         has_background = residual_level is not None and residual_level >= -55.0
@@ -84,7 +88,6 @@ class BackgroundRenderingMixin(_DecomposerContext):
         mixture_frames: list[SoundscapeFrame] = []
         regions: list[EventRegion] = []
         music_regions: list[EventRegion] = []
-        vocals_scaled = accompaniment_scaled = None
         self._progress_update("background", 0.05, "正在分析背景成分")
 
         def frame_progress(low: float, high: float):
@@ -137,24 +140,6 @@ class BackgroundRenderingMixin(_DecomposerContext):
             else:
                 music_regions = regions
         self._progress_update("background", 0.50, "正在整理背景区域")
-        if music_first is not None:
-            # 已有 music-first 结果时直接用现成的 split，不再重跑分离
-            vocals_scaled = music_first.vocals_scaled
-            accompaniment_scaled = music_first.accompaniment_scaled
-        elif self._music is not None:
-            try:
-                self._progress_update("background", None, "正在分离背景中的音乐")
-                _, full_accompaniment = self._music.separate(
-                    mixture_scaled, self.sample_rate
-                )
-                residual_vocals, _ = self._music.separate(
-                    residual_scaled, self.sample_rate
-                )
-                vocals_scaled = residual_vocals
-                accompaniment_scaled = full_accompaniment
-                self._progress_update("background", 0.82, "背景音乐分离完成")
-            except (ModelError, OSError, RuntimeError, ValueError) as exc:
-                warnings.append(f"music_separation_failed:{type(exc).__name__}")
         full_duration_ms = round(duration * 1000)
         # 有分类区域就按区域切 clip，没有就退化成覆盖全长的 background clip
         background_clips = (
@@ -252,26 +237,50 @@ class BackgroundRenderingMixin(_DecomposerContext):
             if music_first is not None
             else intervals_for("singing")
         )
-        animal_intervals = intervals_for("animal")
-        environment_intervals = intervals_for("environment")
+        # 只有成功分离的波形能用作音乐轨。尤其不能以整段残差冒充歌声，
+        # 否则写盘时会把对应时段的所有背景声一起从背景轨里扣掉。
+        vocals_scaled = accompaniment_scaled = None
+        need_accompaniment = cfg.single != "vocal" and bool(music_intervals)
+        if music_first is not None:
+            vocals_scaled = music_first.vocals_scaled
+            if need_accompaniment:
+                accompaniment_scaled = music_first.accompaniment_scaled
+        elif cfg.enable_music_separation and (need_accompaniment or singing_intervals):
+            self._progress_update("background", None, "正在分离背景中的音乐")
+            try:
+                if self._music is None:
+                    raise ModelError("缺少 Spleeter 模型")
+                if need_accompaniment:
+                    _, accompaniment_scaled = self._music.separate(
+                        mixture_scaled, self.sample_rate
+                    )
+                if singing_intervals:
+                    vocals_scaled, _ = self._music.separate(
+                        residual_scaled, self.sample_rate
+                    )
+            except (ModelError, OSError, RuntimeError, ValueError) as exc:
+                vocals_scaled = accompaniment_scaled = None
+                warnings.append(f"music_separation_failed:{type(exc).__name__}")
+            else:
+                self._progress_update("background", 0.82, "背景音乐分离完成")
 
         def make_track(
             track_id: str,
             kind: TrackKind,
             label: str,
             intervals: list[tuple[float, float]],
-            source_scaled: np.ndarray | None,
+            source_scaled: np.ndarray,
             families: set[str],
             models: tuple[str, ...],
             notes: tuple[str, ...] = (),
             *,
+            render_mode: RenderMode = RenderMode.SEPARATED_STEM,
             label_names: tuple[str, ...] | None = None,
             confidence_override: float | None = None,
         ) -> None:
             """按给定区间遮罩出一个轨道并追加到 `rendered`，能量太低时直接跳过喵。"""
             if not intervals:
                 return
-            source = source_scaled if source_scaled is not None else residual_scaled
             merged = merge_intervals(intervals)
             # music-first 路线已渲染好的人声轨优先复用，避免二次淡入淡出
             if (
@@ -282,7 +291,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 masked_scaled = music_first.singing_rendered
             else:
                 masked_scaled = _fade_regions(
-                    source, self.sample_rate, merged, fade_ms=cfg.fade_ms
+                    source_scaled, self.sample_rate, merged, fade_ms=cfg.fade_ms
                 )
             masked_level = _active_rms_dbfs(
                 masked_scaled,
@@ -324,11 +333,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
                     kind=kind,
                     label=label,
                     audio=np.ascontiguousarray(masked_scaled / gain, dtype=np.float32),
-                    render_mode=(
-                        RenderMode.SEPARATED_STEM
-                        if source_scaled is not None
-                        else RenderMode.REGION_SLICE
-                    ),
+                    render_mode=render_mode,
                     clips=clips,
                     confidence=track_confidence,
                     models=models,
@@ -336,105 +341,83 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 )
             )
 
-        # 伴奏已分离出来时模型标为 audio-tagger + spleeter，否则按语义模型降级
-        music_models = (
-            ("audio-tagger", "spleeter")
-            if accompaniment_scaled is not None
-            else (("audio-tagger",) if self._semantic is not None else ())
-        )
-        if music_first is not None and music_first.verified_overlap_intervals:
-            music_models = (*music_models, "sepformer-libri3mix")
-            music_notes = (
-                "accompaniment refined in verified dialogue intervals; parallel view outside the reconstruction sum",
-            )
-        elif music_first and music_first.route.startswith("stereo_dialogue_over_"):
-            music_notes = (
-                "accompaniment estimated from the isolated music channel; parallel view outside the reconstruction sum",
-            )
-        elif music_first is not None:
-            music_notes = (
-                "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum",
-            )
-        elif accompaniment_scaled is not None:
-            music_notes = ("Spleeter accompaniment masked to music regions",)
-        else:
-            music_notes = (
-                "background region slice; music is not source-separated from overlapping events",
-            )
-        music_confidence = region_conf({"music", "singing"}, source=music_regions)
-        if music_first is not None and music_confidence <= 0.0:
-            music_confidence = music_first.music_confidence
         self._progress_update("background", 0.90, "正在生成背景与事件轨")
-        make_track(
-            "music",
-            TrackKind.MUSIC,
-            "Music accompaniment",
-            music_intervals,
-            accompaniment_scaled,
-            {"music", "singing"},
-            music_models,
-            music_notes,
-            label_names=labels_for({"music", "singing"}, source=music_regions),
-            confidence_override=music_confidence,
-        )
-        make_track(
-            "music.vocals",
-            TrackKind.MUSIC_VOCALS,
-            "Singing / vocal music",
-            singing_intervals,
-            vocals_scaled,
-            {"singing"},
-            music_first.soundtrack_role_models
-            if music_first and music_first.soundtrack_role_models
-            else music_first.background_models
-            if music_first and music_first.transferred_singing_intervals
-            else ("audio-tagger", "spleeter")
-            if vocals_scaled is not None
-            else ("audio-tagger",),
-            (
-                (
-                    (
-                        "local speech/singing role checked on the exported waveforms"
-                        if music_first and music_first.soundtrack_turn_intervals
-                        else "corroborated singing transferred from separated speech; excluded from background"
-                        if music_first and music_first.transferred_singing_intervals
-                        else "music-first Spleeter vocal stem classified as singing; subtracted from background"
-                        if music_first is not None
-                        else "Spleeter vocal stem masked to singing regions"
-                    ),
+        if accompaniment_scaled is not None:
+            music_models: tuple[str, ...] = ("audio-tagger", "spleeter")
+            if music_first is not None and music_first.verified_overlap_intervals:
+                music_models = (*music_models, "sepformer-libri3mix")
+                music_note = "accompaniment refined in verified dialogue intervals; parallel view outside the reconstruction sum"
+            elif music_first and music_first.route.startswith("stereo_dialogue_over_"):
+                music_note = "accompaniment estimated from the isolated music channel; parallel view outside the reconstruction sum"
+            elif music_first is not None:
+                music_note = "music-first fitted Spleeter accompaniment; parallel view outside the reconstruction sum"
+            else:
+                music_note = "Spleeter accompaniment masked to music regions"
+            music_confidence = region_conf({"music", "singing"}, source=music_regions)
+            if music_first is not None and music_confidence <= 0.0:
+                music_confidence = music_first.music_confidence
+            make_track(
+                "music",
+                TrackKind.MUSIC,
+                "Music accompaniment",
+                music_intervals,
+                accompaniment_scaled,
+                {"music", "singing"},
+                music_models,
+                (music_note,),
+                label_names=labels_for({"music", "singing"}, source=music_regions),
+                confidence_override=music_confidence,
+            )
+        if vocals_scaled is not None:
+            vocal_models: tuple[str, ...] = ("audio-tagger", "spleeter")
+            if music_first and music_first.soundtrack_role_models:
+                vocal_models = music_first.soundtrack_role_models
+            elif music_first and music_first.transferred_singing_intervals:
+                vocal_models = music_first.background_models
+            if music_first and music_first.soundtrack_turn_intervals:
+                vocal_note = (
+                    "local speech/singing role checked on the exported waveforms"
                 )
-                if vocals_scaled is not None
-                else ("background region slice",)
-            ),
-            label_names=("vocal_music", "singing"),
-            confidence_override=(
-                music_first.vocal_music_confidence if music_first is not None else None
-            ),
-        )
-        make_track(
-            "animal",
-            TrackKind.ANIMAL,
-            "Animal calls",
-            animal_intervals,
-            None,
-            {"animal"},
-            ("audio-tagger",),
-            (
-                "region-isolated from background residual; not separated from overlapping sounds",
-            ),
-        )
-        make_track(
-            "environment",
-            TrackKind.ENVIRONMENT,
-            "Environment and effects",
-            environment_intervals,
-            None,
-            {"environment"},
-            ("audio-tagger",),
-            (
-                "region-isolated from background residual; not separated from overlapping sounds",
-            ),
-        )
+            elif music_first and music_first.transferred_singing_intervals:
+                vocal_note = "corroborated singing transferred from separated speech; excluded from background"
+            elif music_first is not None:
+                vocal_note = "music-first Spleeter vocal stem classified as singing; subtracted from background"
+            else:
+                vocal_note = "Spleeter vocal stem masked to singing regions"
+            make_track(
+                "music.vocals",
+                TrackKind.MUSIC_VOCALS,
+                "Singing / vocal music",
+                singing_intervals,
+                vocals_scaled,
+                {"singing"},
+                vocal_models,
+                (vocal_note,),
+                label_names=("vocal_music", "singing"),
+                confidence_override=(
+                    music_first.vocal_music_confidence
+                    if music_first is not None
+                    else None
+                ),
+            )
+        if cfg.enable_event_tracks and cfg.single == "all":
+            for kind, label in (
+                (TrackKind.ANIMAL, "Animal calls"),
+                (TrackKind.ENVIRONMENT, "Environment and effects"),
+            ):
+                make_track(
+                    kind.value,
+                    kind,
+                    label,
+                    intervals_for(kind.value),
+                    residual_scaled,
+                    {kind.value},
+                    ("audio-tagger",),
+                    (
+                        "region-isolated from background residual; not separated from overlapping sounds",
+                    ),
+                    render_mode=RenderMode.REGION_SLICE,
+                )
         # 安全除数，gain 极小也保护一下
         safe_gain = gain if gain > 1e-12 else 1.0
         speech_evidence_seconds = 0.0

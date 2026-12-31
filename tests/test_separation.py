@@ -10,6 +10,7 @@ import pytest
 import bvr.separation.diarizer as diarizer_module
 from bvr.cli import build_parser
 from bvr.decomposer import DecompositionConfig
+from bvr.errors import ModelError
 from bvr.separation import (
     DiarizationResult,
     DiarizationSegment,
@@ -291,6 +292,21 @@ def test_sherpa_diarizer_rejects_non_positive_batch_size(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="batch_size"):
         diarizer_module.SherpaDiarizer(segmentation, embedding, batch_size=0)
+
+
+@pytest.mark.parametrize(
+    "data", [np.empty((2, 0)), np.ones(8), np.ones((8, 2)), [[np.nan]], [[np.inf]]]
+)
+def test_spleeter_rejects_invalid_stems_before_reconstruction(data):
+    separator = object.__new__(SpleeterSeparator)
+    separator._separator = SimpleNamespace(
+        process=lambda samples, sample_rate: SimpleNamespace(
+            stems=(SimpleNamespace(data=samples), SimpleNamespace(data=data)),
+            sample_rate=sample_rate,
+        )
+    )
+    with pytest.raises(ModelError, match="Spleeter"):
+        separator.separate(np.ones(8, dtype=np.float32))
 
 
 def test_spleeter_separator_suppresses_boundary_impulses_without_truncating_output() -> (

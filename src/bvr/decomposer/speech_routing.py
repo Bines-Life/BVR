@@ -26,6 +26,7 @@ from .gallery_native import recover_native_identities
 from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
 from .gallery_peers import confirm_remaining_identity
+from .music_first import _MusicFirstSeparationError
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .noise_reduction import reduce_background
 from .solo_turns import can_group_turns, separate_solo_turns
@@ -46,9 +47,14 @@ class SpeechRoutingMixin(_DecomposerContext):
         # 上一轮残留的 music-first 上下文必须在这里清掉，绝不能串到下一次调用。
         self._music_first_state = None
         self._pending_speech_bus = None
-        music_first = self._extract_music_first_speech_tracks(mixture_scaled)
-        if music_first is not None:
-            return music_first
+        music_warning = None
+        try:
+            music_first = self._extract_music_first_speech_tracks(mixture_scaled)
+        except _MusicFirstSeparationError as exc:
+            music_warning = f"music_first_separation_failed:{exc}"
+        else:
+            if music_first is not None:
+                return music_first
         self._speech_progress_span = (0.08, 0.68)
         self._progress_update("speech", 0.08, "正在核对背景和独立话轮")
         # 连续盲分离和声纹库引导需与原始参考使用同一输入。
@@ -143,6 +149,8 @@ class SpeechRoutingMixin(_DecomposerContext):
             ) as exc:
                 # gallery 侧的数据库、数值或模型异常统一降级成告警，不阻断主流程。
                 warnings.append(f"gallery_guidance_unavailable:{exc}")
+        if music_warning:
+            warnings.append(music_warning)
         return previous, residual, warnings
 
     def _extract_conventional_speech_tracks(
