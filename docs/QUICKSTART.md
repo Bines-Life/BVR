@@ -139,7 +139,11 @@ bvr diarize meeting.wav --rttm meeting.rttm --num-speakers 4
 bvr diarize meeting.wav --speaker-count-mode adaptive --max-speakers 8
 ```
 
-`--rttm` 写出标准 RTTM 文件。`--embedding`、`--boundary-padding`、`--diarization-batch-size`、`--cluster-threshold`、`--min-speaker-eigengap` 的含义与分解命令一致。
+`--rttm` 只新建标准 RTTM 文件，自动创建缺失的父目录。已有文件（包括相同内容、空文件或手工标注）、目录和链接都会使命令退出并保留原内容。重复运行请指定新文件名。程序先在同一目录写完，再通过硬链接发布。文件系统或目录权限不支持时会报错。发布成功后若清理临时文件失败，命令仍返回成功并提示残留路径。没有说话人片段时生成空文件。
+
+RTTM 第二列取输入文件名去掉最后一个扩展名后的部分。为保持列数和行数，空白字符和原有 `%` 按 UTF-8 百分号编码，其他字符保留。比如 `会议 50%.wav` 对应 `会议%2050%25`，换行符编码为 `%0A`，字面文本 `%20` 编码为 `%2520`。需要恢复名称时用 `urllib.parse.unquote` 解码一次。
+
+`--embedding`、`--boundary-padding`、`--diarization-batch-size`、`--cluster-threshold`、`--min-speaker-eigengap` 的含义与分解命令一致。
 
 ## 5. 语音转写
 

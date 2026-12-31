@@ -249,7 +249,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     diarize = subparsers.add_parser("diarize", help="只运行说话人日志并输出 RTTM")
     diarize.add_argument("audio")
-    diarize.add_argument("--rttm", metavar="FILE")
+    diarize.add_argument(
+        "--rttm", metavar="FILE", help="新建 RTTM 文件，目标已存在则退出"
+    )
     diarize.add_argument("--num-speakers", type=int, default=-1)
     diarize.add_argument("--cluster-threshold", type=float, default=0.5)
     diarize.add_argument(

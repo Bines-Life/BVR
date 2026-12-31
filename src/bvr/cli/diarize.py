@@ -3,18 +3,34 @@
 from __future__ import annotations
 
 import argparse
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..audio import load_audio
 from ..models import ensure_models
 from ..separation import SherpaDiarizer
+from ._output import NewOutput
 from .common import _emit
+
+
+def _uri(stem: str) -> str:
+    """RTTM 以空白分列。先转义原有百分号，避免与编码后的空白混淆。"""
+    return "".join(quote(ch) if ch == "%" or ch.isspace() else ch for ch in stem)
 
 
 def _cmd_diarize(args: argparse.Namespace) -> int:
     """执行 `bvr diarize`：准备日志模型、跑 `SherpaDiarizer`，按需写 RTTM 并打印结果喵。"""
+    output = NewOutput(args.rttm) if args.rttm is not None else None
+    if os.path.basename(args.audio) in ("", ".", "..") or "\0" in os.fspath(args.audio):
+        raise ValueError("请指定音频文件")
+    try:
+        source = Path(args.audio).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(f"无法解析音频路径：{args.audio}") from exc
+    audio = load_audio(source).samples
     # 只按需取日志相关模型；只有选了 eres2net_base 嵌入时才顺带取它。
     paths = ensure_models(
         args.models_dir,
@@ -38,9 +54,8 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         boundary_padding_seconds=args.boundary_padding,
         num_threads=args.threads or 2,
     )
-    audio = load_audio(args.audio).samples
     result = diarizer.process(audio, diarizer.sample_rate)
-    uri = Path(args.audio).stem
+    uri = _uri(source.stem)
     # 生成标准 RTTM 行；说话人编号统一补成两位数，如 speaker_01。
     lines = [
         f"SPEAKER {uri} 1 {segment.start:.3f} {segment.duration:.3f} <NA> <NA> "
@@ -48,10 +63,8 @@ def _cmd_diarize(args: argparse.Namespace) -> int:
         for segment in result.segments
     ]
     # 没有分段时不写多余空行，空文件就保持为空。
-    if args.rttm:
-        target = Path(args.rttm).expanduser()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    if output is not None:
+        output.write_text("\n".join(lines) + ("\n" if lines else ""))
     if args.json:
         payload: dict[str, Any] = {
             "speakers": result.num_speakers,
