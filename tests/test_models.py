@@ -88,14 +88,25 @@ def installed_models(tmp_path, monkeypatch):
         path.write_bytes(data)
         return replace(asset, size=len(data), sha256=sha256(data).hexdigest())
 
-    for name in ("CAMPPUS_MODEL", "SILERO_VAD_MODEL", "GTCRN_MODEL"):
+    for name in (
+        "CAMPPUS_MODEL",
+        "SILERO_VAD_MODEL",
+        "GTCRN_MODEL",
+        "ERES2NET_BASE_MODEL",
+    ):
         monkeypatch.setattr(sync, name, install(getattr(sync, name)))
     monkeypatch.setattr(
         sync, "ASR_CORE_ASSETS", tuple(map(install, sync.ASR_CORE_ASSETS))
     )
-    archive = sync.AUDIO_TAGGER_ARCHIVE
-    members = tuple((name, install(asset)) for name, asset in archive.members)
-    monkeypatch.setattr(sync, "AUDIO_TAGGER_ARCHIVE", replace(archive, members=members))
+    for key in (
+        "AUDIO_TAGGER_ARCHIVE",
+        "PYANNOTE_SEGMENTATION_ARCHIVE",
+        "VOXLOCK_ARCHIVE",
+        "SPLEETER_ARCHIVE",
+    ):
+        archive = getattr(sync, key)
+        members = tuple((name, install(asset)) for name, asset in archive.members)
+        monkeypatch.setattr(sync, key, replace(archive, members=members))
     return tmp_path
 
 
@@ -356,3 +367,162 @@ def test_online_still_creates_cache_and_uses_download_lock(tmp_path, monkeypatch
     ensure_models(root, include_semantic=False, download=True)
     assert lock.handle is None
     assert seen == [CAMPPUS_MODEL.key, SILERO_VAD_MODEL.key, GTCRN_MODEL.key]
+
+
+@pytest.fixture
+def separator_cache(installed_models, monkeypatch):
+    """模拟宿主已经安装了两个可选 Python 包，保留模型校验，替换原生推理。"""
+    monkeypatch.setattr(decomposition, "find_spec", lambda _: object())
+    monkeypatch.setattr(
+        decomposition, "load_speaker_embedder", lambda *_: (Mock(), "id")
+    )
+    for name in (
+        "SileroSegmenter",
+        "SemanticAssessor",
+        "SherpaDiarizer",
+        "TargetSpeakerExtractor",
+        "SepFormerSeparator",
+        "SpleeterSeparator",
+    ):
+        monkeypatch.setattr(decomposition, name, Mock())
+    assets = tuple(
+        replace(a, size=len(a.key), sha256=sha256(a.key.encode()).hexdigest())
+        for a in sync._SEPFORMER_FILES
+    )
+    monkeypatch.setattr(sync, "_SEPFORMER_FILES", assets)
+    monkeypatch.setattr(sync, "_download_asset", Mock(side_effect=AssertionError))
+    return installed_models
+
+
+@pytest.mark.parametrize("single", ["all", "speech"])
+def test_missing_optional_separator_preserves_only_the_cpu_default(
+    separator_cache, single
+):
+    root = separator_cache
+    cfg = DecompositionConfig(auto_download=False, single=single)
+    for empty in (False, True):
+        if empty:
+            (root / "sepformer_libri3mix").mkdir()
+        engine = Decomposer(cfg, models_dir=root)
+        assert engine._diarizer is not None and engine._extractor is not None
+        assert engine._blind_separator is engine._wideband is None
+        assert "缺少 SepFormer 权重" in engine._blind_separation_warning
+        assert "bvr models download" in engine._blind_separation_warning
+        assert not (root / ".models.lock").exists()
+    with pytest.raises(ModelUnavailableError, match="sepformer"):
+        ensure_models(root, include_blind_separation=True, download=False)
+    (root / SILERO_VAD_MODEL.filename).unlink()
+    with pytest.raises(ModelUnavailableError, match=SILERO_VAD_MODEL.key):
+        Decomposer(cfg, models_dir=root)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"num_speakers": 1},
+        {"num_speakers": 2},
+        {"separator_device": "mps"},
+        {"provider": "cuda"},
+        {"gallery_guided": True},
+        {"refine_crowded_speech": True},
+        {"continuous_sepformer_stems": True},
+        {"recover_dialogue_gaps": True},
+        {"enable_diarization": False},
+        {"enable_target_extraction": False},
+        {"enable_blind_speaker_discovery": False},
+        {"single": "vocal"},
+        {"single": "remix"},
+        {"cinematic_vocals": True},
+    ],
+)
+def test_missing_separator_never_weakens_specialized_modes(separator_cache, options):
+    root = separator_cache
+    with pytest.raises(ModelUnavailableError, match="sepformer"):
+        Decomposer(
+            DecompositionConfig(auto_download=False, **options),
+            models_dir=root,
+            gallery_path=root / "unused",
+        )
+    decomposition.SepFormerSeparator.assert_not_called()
+
+
+@pytest.mark.parametrize("i", range(4))
+def test_optional_separator_requires_every_file_and_checksum(separator_cache, i):
+    root = separator_cache
+    cfg = DecompositionConfig(auto_download=False)
+    files = [root / a.filename for a in sync._SEPFORMER_FILES]
+    files[0].parent.mkdir()
+    for file, asset in zip(files, sync._SEPFORMER_FILES, strict=True):
+        file.write_bytes(asset.key.encode())
+    original = files[i].read_bytes()
+    for content in (b"", b"x" * len(original)):
+        files[i].write_bytes(content)
+        with pytest.raises(ModelChecksumError, match="sepformer"):
+            Decomposer(cfg, models_dir=root)
+    files[i].unlink()
+    with pytest.raises(ModelUnavailableError, match="sepformer"):
+        Decomposer(cfg, models_dir=root)
+    decomposition.SepFormerSeparator.assert_not_called()
+    files[i].write_bytes(original)
+    engine = Decomposer(cfg, models_dir=root)
+    decomposition.SepFormerSeparator.assert_called_once_with(
+        files[0].parent, device="cpu"
+    )
+    assert not engine._blind_separation_warning
+    assert not engine._wideband.available  # 缺宽带不影响已校验的 SepFormer。
+
+
+@pytest.mark.parametrize(
+    "problem", ["directory_link", "file_link", "parent_file", "no_access"]
+)
+def test_invalid_paths_never_mean_an_absent_separator(
+    separator_cache, monkeypatch, problem
+):
+    root = separator_cache
+    directory = root / "sepformer_libri3mix"
+    if problem in ("directory_link", "file_link"):
+        if problem == "file_link":
+            directory.mkdir()
+        where = directory if problem == "directory_link" else directory / "masknet.ckpt"
+        try:
+            where.symlink_to(root / "missing", target_is_directory=where == directory)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    elif problem == "parent_file":
+        directory.touch()
+    else:
+        lstat = Path.lstat
+
+        def deny(path):
+            if path == directory:
+                raise PermissionError("forbidden")
+            return lstat(path)
+
+        monkeypatch.setattr(Path, "lstat", deny)
+    with pytest.raises(ModelError):
+        Decomposer(DecompositionConfig(auto_download=False), models_dir=root)
+    decomposition.SepFormerSeparator.assert_not_called()
+
+
+def test_disabled_missing_dependencies_and_download_do_not_probe_optional_cache(
+    separator_cache, monkeypatch
+):
+    root = separator_cache
+    cfg = DecompositionConfig(auto_download=False)
+    monkeypatch.setattr(
+        decomposition, "sepformer_uninstalled", Mock(side_effect=AssertionError)
+    )
+    disabled = Decomposer(
+        replace(cfg, enable_blind_speaker_separation=False), models_dir=root
+    )
+    assert not disabled._blind_separation_warning
+    downloads = []
+    monkeypatch.setattr(sync, "_download_asset", lambda a, _: downloads.append(a))
+    Decomposer(replace(cfg, auto_download=True), models_dir=root)
+    assert downloads == list(sync._SEPFORMER_FILES)
+    monkeypatch.setattr(
+        decomposition, "find_spec", lambda name: object() if name == "torch" else None
+    )
+    engine = Decomposer(cfg, models_dir=root)
+    assert "install bvr[sepformer]" in engine._blind_separation_warning
+    assert engine._blind_separator is None

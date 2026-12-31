@@ -114,6 +114,7 @@ for track in timeline["tracks"]:
 ```
 
 - **模型与网络**。构造时加载两套引擎，复用模型目录、下载策略和线程数。省略配置的 `BVRPipeline()` 默认离线。**传入 `DecompositionConfig()` 时，该配置的 `auto_download` 默认为 `True`，两阶段均可下载。** 可选的 `gallery_path` 供分轨阶段关联已注册姓名。带音乐的录音可用默认的 `single="all"`。歌声专用模式 `single="vocal"` 没有对白轨，联合入口会拒绝。
+- **重叠语音**。宿主安装了 Torch 和 SpeechBrain，也可能没有分发 SepFormer 权重。默认 CPU 离线任务可在整套权重缺失时继续，重叠发言可能漏拆或误拆。请检查 `warnings` 中的 `blind_speaker_separation_unavailable:` 及 `metadata.separator_device`。依赖盲分离的宿主应安装 `bvr[sepformer]`、运行 `bvr models download` 并重新创建实例。详见[离线模型与回退条件](MODELS.md#离线使用-sepformer)。
 - **输入**。支持文件路径、编码音频字节、`(numpy 数组, 采样率)` 和 `AudioData`。例如，宿主拿到完整录音后可调用 `pipeline.process((samples, 48000), "jobs/call-002.bvr", source_name="room-2")`。数组按帧排列，单声道形状为 `(frames,)`，多声道为 `(frames, channels)`。裸 PCM 不能直接当作编码字节传入。实时转写使用下文的 `open_stream`。
 - **结果**。返回的字典与工程中的 `timeline.asr.json` 一致。原始 `timeline.json` 不含字幕。轨道的 `file` 相对于工程目录，时间以母带毫秒计。字幕只写入 `speech` 轨。没有语音轨或字幕列表为空也是成功，宿主可以检查 `warnings` 和 `metadata`。原有 `processing_seconds` 只统计分轨。
 - **发布与失败**。将工程写入输出路径同一父目录下的临时目录，转写成功后整体改名。输出路径必须是新路径，父目录可自动创建。检测到已有文件、空目录或符号链接时抛出 `BvrError`，不接受 `overwrite=True`。任一阶段失败时清理本次暂存并传递原异常，例如 `AudioLoadError`、`ModelError` 或文件系统的 `OSError`，可继续用同一实例重试。若希望在 ASR 失败时保留分轨成果，请分别调用下文的两个接口。

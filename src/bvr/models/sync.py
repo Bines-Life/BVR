@@ -48,6 +48,34 @@ from .storage import (
     default_models_dir,
 )
 
+_SEPFORMER_FILES = (
+    SEPFORMER_HYPERPARAMS,
+    SEPFORMER_ENCODER,
+    SEPFORMER_DECODER,
+    SEPFORMER_MASKNET,
+)
+
+
+def sepformer_uninstalled(root: Path) -> bool:
+    """只识别完全未安装的可选套件，半套和异常文件交给严格校验。"""
+    directory = (root / SEPFORMER_HYPERPARAMS.filename).parent
+    try:
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            return True
+        # 目录链接允许指向只读缓存，断链和不可访问的目录不能当成未安装。
+        directory.stat()
+        for asset in _SEPFORMER_FILES:
+            try:
+                (root / asset.filename).lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError as exc:
+        raise ModelError(f"无法检查 SepFormer 模型目录 {directory}：{exc}") from exc
+    return True
+
 
 def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) -> None:
     """确保单个模型文件存在且校验通过喵。
@@ -160,15 +188,7 @@ def ensure_models(
     if include_titanet:
         required.append(TITANET_LARGE_MODEL)
     if include_blind_separation:
-        # SepFormer 需要 hyperparams + encoder/decoder/masknet 四个文件齐活。
-        required.extend(
-            (
-                SEPFORMER_HYPERPARAMS,
-                SEPFORMER_ENCODER,
-                SEPFORMER_DECODER,
-                SEPFORMER_MASKNET,
-            )
-        )
+        required.extend(_SEPFORMER_FILES)
     if include_cinematic:
         required.append(CINEMATIC_MODEL)
     if include_wideband:

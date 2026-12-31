@@ -25,7 +25,7 @@ from bvr import (
 )
 from bvr.asr.project import write_project_transcript
 from bvr.decomposer.publication import publish_project
-from bvr.models import file_sha256
+from bvr.models import MODEL_ASSETS, default_models_dir, file_sha256
 from bvr.pipeline import _StopJob
 from bvr.progress import ProgressEvent, ProgressStage, ProgressTracker
 
@@ -261,8 +261,8 @@ def test_concurrent_jobs_cannot_replace_completed_project(
     assert list(tmp_path.iterdir()) == [output]
 
 
-@pytest.mark.integration
-def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(tmp_path):
+@pytest.fixture
+def pipeline_wav():
     if os.getenv("BVR_RUN_INTEGRATION") != "1" or not os.getenv("BVR_ASR_TEST_WAV"):
         pytest.skip("requires decomposition models and the local pinned ASR fixture")
     wav = Path(os.environ["BVR_ASR_TEST_WAV"])
@@ -270,6 +270,58 @@ def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(tmp_path)
         file_sha256(wav)
         == "b77f1794fe374a0ba1ee1dc458bfaf9349496cbbfc32780c50ba3c5a7ad8e373"
     )
+    return wav
+
+
+@pytest.mark.integration
+def test_offline_host_with_python_extras_but_no_sepformer_weights(
+    tmp_path, monkeypatch, pipeline_wav
+):
+    root = default_models_dir().resolve()
+    cache = tmp_path / "cache"
+    for asset in MODEL_ASSETS:
+        src = root / asset.filename
+        if asset.key.startswith("sepformer_") or not src.is_file():
+            continue
+        dst = cache / asset.filename
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dst.symlink_to(src)
+        except OSError:
+            pytest.skip("model links unavailable")
+    monkeypatch.setattr("bvr.decomposer.service.find_spec", lambda _: object())
+    pipeline = BVRPipeline(models_dir=cache)
+    for name, source in (
+        ("speech", pipeline_wav),
+        ("silence", (np.zeros(16000), 16000)),
+    ):
+        output = tmp_path / name
+        result = pipeline.process(source, output)
+        assert result == json.loads((output / "timeline.asr.json").read_text("utf-8"))
+        assert result["metadata"]["separator_device"] is None
+        assert all("sepformer" not in model.lower() for model in result["models"])
+        messages = [
+            w
+            for w in result["warnings"]
+            if w.startswith("blind_speaker_separation_unavailable:")
+        ]
+        assert len(messages) == 1 and "bvr models download" in messages[0]
+        text = "".join(
+            row["text"] for t in result["tracks"] for row in t.get("utterances", [])
+        )
+        if name == "speech":
+            assert "早上9点至下午5点" in text
+        else:
+            assert not text
+    assert not (cache / ".models.lock").exists()
+    assert not (cache / "sepformer_libri3mix").exists()
+
+
+@pytest.mark.integration
+def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(
+    tmp_path, pipeline_wav
+):
+    wav = pipeline_wav
     pipeline = BVRPipeline(
         DecompositionConfig(
             auto_download=False,
