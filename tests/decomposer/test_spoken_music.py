@@ -26,8 +26,8 @@ def trial():
     )
     engine._diarizer = SimpleNamespace(
         local_activity=lambda layers, _: (
-            np.ones((len(layers), 10, 1)),
-            np.arange(10),
+            np.ones((len(layers), 150, 1)),
+            np.arange(150) * 320 + 160,
             0.02,
         )
     )
@@ -197,4 +197,76 @@ def test_missing_or_conflicting_identity_and_speech_evidence(trial, issue):
             args["vocal"][:] = 0
         case "gallery":
             eng._gallery = object()
+    assert spoken_turn(**args) is None
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "disjoint",
+        "tails",
+        "partial",
+        "vad_gap",
+        "irregular",
+        "overlap_slot",
+        "bad_hop",
+        "nan",
+        "oversize",
+        "repeated",
+    ],
+)
+def test_single_speaker_observations_must_agree_on_the_actual_samples(trial, issue):
+    args, _ = trial
+
+    def observe(layers, offset):
+        centers = 160 + 320 * np.arange(150)
+        labels = np.ones((1, 150, 1))
+        match issue:
+            case "disjoint":
+                labels[:] = 0
+                if offset:
+                    labels[0, -10:] = 1
+                else:
+                    labels[0, :10] = 1
+            case "tails":
+                labels[0, 7:] = 0
+            case "partial":
+                # 各自有 80% 支持，但只有 60% 重叠。
+                if offset:
+                    labels[0, 120:] = 0
+                else:
+                    labels[0, :30] = 0
+            case "vad_gap":
+                labels[0, :30] = 0
+            case "irregular":
+                centers[3] += 5
+            case "overlap_slot":
+                labels = np.repeat(labels, 2, axis=2)
+                labels[0, 1:, 1] = 0
+            case "nan":
+                labels[0, 2, 0] = np.nan
+            case "oversize":
+                centers += RATE
+            case "repeated":
+                centers[:] = 0
+        return labels, centers, np.nan if issue == "bad_hop" else 0.02
+
+    args["engine"]._diarizer.local_activity = observe
+    if issue == "vad_gap":
+        args["engine"]._segmenter.segments = lambda *_: [SpeechSegment(0, 120 * 320)]
+    assert spoken_turn(**args) is None
+
+
+@pytest.mark.parametrize("threshold,accepted", [(-23.1, True), (-23.0, False)])
+def test_voice_level_is_checked_before_renormalization(trial, threshold, accepted):
+    args, _ = trial
+    eng = args["engine"]
+    eng.config = replace(eng.config, min_track_rms_dbfs=threshold)
+    assert (spoken_turn(**args) is not None) == accepted
+
+
+@pytest.mark.parametrize("value", [np.inf, np.nan])
+def test_padding_also_needs_to_be_finite(trial, value):
+    args, _ = trial
+    args["vocal"][3 * RATE - 1] = value
     assert spoken_turn(**args) is None
