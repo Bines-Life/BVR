@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -44,12 +45,22 @@ RATE = 16000
 STREAM_VAD_THRESHOLD = 0.5
 STREAM_MIN_SILENCE_MS = 200
 STREAM_MAX_SPEECH_SECONDS = 8.0
+# 仅对实测有效的流式硬切窗口给 SenseVoice 补 100 ms 尾静音。
+_HARD_CUT_PADDING = RATE // 10
 
 # 转写任务的总体进度权重：模型加载通常很快，解码占绝大部分时间喵。
 ASR_STAGES = (
     ProgressStage("prepare", "正在加载语音识别模型", 0.08),
     ProgressStage("decode", "正在转写字幕", 0.92),
 )
+
+
+def _only_punctuation(text: str) -> bool:
+    """只含句读、空白或格式控制符；保留数字、单位和能独立表达含义的符号。"""
+    return all(
+        char in _SENTENCE_PUNCTUATION or char.isspace() or category(char) == "Cf"
+        for char in text
+    )
 
 
 def _windows(
@@ -206,6 +217,19 @@ class Transcriber:
                 progress(index / max(1, len(blocks)), f"第 {index}/{len(blocks)} 段")
         return tuple(utterances)
 
+    def _recognize(self, samples: np.ndarray) -> Any:
+        """单次 SenseVoice 推理。在判断尾部 token 前先检查模型时间戳。"""
+        with self._lock:
+            stream = self._recognizer.create_stream()
+            stream.accept_waveform(RATE, samples)
+            self._recognizer.decode_stream(stream)
+            result = stream.result
+        if len(result.tokens) != len(result.timestamps):
+            raise ModelError("SenseVoice 返回的 token 与时间戳数量不一致")
+        if not all(isfinite(t) for t in result.timestamps):
+            raise ModelError("SenseVoice 返回的时间戳包含无效值")
+        return result
+
     def _decode(
         self,
         samples: np.ndarray,
@@ -215,37 +239,35 @@ class Transcriber:
         speaker_id: str | None,
         *,
         recording_end_ms: int | None = None,
+        pad_end: bool = False,
     ) -> Utterance | None:
         """解码单个窗口的 PCM，返回带时间戳的 `Utterance`；静音或空文本返回 `None`。"""
         # 不足 25 ms 或者整段全零的窗口没必要送进模型。
         if len(samples) < RATE // 40 or not np.any(samples):
             return None
-        with self._lock:
-            stream = self._recognizer.create_stream()
-            stream.accept_waveform(RATE, samples)
-            self._recognizer.decode_stream(stream)
-            result = stream.result
+        result = self._recognize(
+            np.pad(samples, (0, _HARD_CUT_PADDING)) if pad_end else samples
+        )
+        # 模型有时把句号落在尾静音里，随字幕终点夹回即可。若有实际内容
+        # 落在真实音频之外，改用未填充的输入重试一次，避免额外的词挤在终点。
+        if pad_end and any(
+            t > len(samples) / RATE and not _only_punctuation(token)
+            for token, t in zip(result.tokens, result.timestamps, strict=True)
+        ):
+            result = self._recognize(samples)
         text = result.text.strip()
-        if not text:
+        if _only_punctuation(text):
             return None
         start_ms = offset_ms + round(start_sample * 1000 / RATE)
         end_ms = offset_ms + round((start_sample + len(samples)) * 1000 / RATE)
         # 窗口可能被重采样尾巴撑出主时间轴，这里夹回录音结束点。
         if recording_end_ms is not None:
             end_ms = min(end_ms, recording_end_ms)
-        if len(result.tokens) != len(result.timestamps):
-            raise ModelError("SenseVoice 返回的 token 与时间戳数量不一致")
         tokens = []
         for token, t in zip(result.tokens, result.timestamps, strict=True):
             # 模型给的是相对时间（秒），换算成全局毫秒后夹在句子的起止范围内。
             time_ms = offset_ms + round(1000 * (start_sample / RATE + t))
             tokens.append(TimedToken(token, min(end_ms, max(start_ms, time_ms))))
-        # 先验证模型返回的 token 和时间戳，再忽略没有正文的完整窗口。
-        if all(
-            char in _SENTENCE_PUNCTUATION or char.isspace() or category(char) == "Cf"
-            for char in text
-        ):
-            return None
         # 语种标记形如 `<|zh|>`，去掉两侧装饰符；空串视为未知语种。
         language = result.lang.removeprefix("<|").removesuffix("|>") or None
         return Utterance(
@@ -300,6 +322,11 @@ class Transcriber:
             """把流里切出来的一段音频交给本实例解码，固定绑定当前 track 和 offset。"""
             return self._decode(samples, start, offset_ms, track_id, speaker_id)
 
+        def decode_at_limit(samples: np.ndarray, start: int) -> Utterance | None:
+            return self._decode(
+                samples, start, offset_ms, track_id, speaker_id, pad_end=True
+            )
+
         semantic_gate = None
         assessor = self._get_stream_semantic()
         if assessor is not None:
@@ -316,6 +343,9 @@ class Transcriber:
         return TranscriptionStream(
             self._vad.new_detector(config),
             decode,
+            decode_at_limit=decode_at_limit
+            if 5 <= config.max_speech_seconds <= 10
+            else None,
             max_speech_seconds=config.max_speech_seconds,
             offset_ms=offset_ms,
             semantic_gate=semantic_gate,
