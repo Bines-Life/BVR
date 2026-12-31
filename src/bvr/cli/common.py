@@ -128,7 +128,7 @@ def _add_runtime_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _write_json(path: NewOutput | IO[str] | str | Path | None, payload: dict) -> None:
-    """新建已绑定的评测报告，或在专属暂存目录中排他写入文件。"""
+    """新建已绑定的评测报告，或写入调用者已独占打开的暂存文件。"""
     if path is None:
         return
     text = (
