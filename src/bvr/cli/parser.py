@@ -193,7 +193,10 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument(
         "--no-blind-separation",
         action="store_true",
-        help="关闭 SepFormer-Libri3Mix 盲分离前端，仅使用 VoxLock 剥离",
+        help=(
+            "关闭 SepFormer-Libri3Mix 盲分离。单人录音可配合 --single speech "
+            "--num-speakers 1 --no-diarization --no-target-extraction 按语音活动裁切"
+        ),
     )
     decompose.add_argument(
         "--continuous-sepformer-stems",

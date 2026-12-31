@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..timeline import Track, TrackKind
+from . import single_vad
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .crowded_dialogue import ORIGIN as AUDITION_ORIGIN
@@ -124,6 +125,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(PROMPTED_ORIGIN in c.origins for c in candidates)
                 else "mono:independent_speech"
                 if any(CONSENSUS_ORIGIN in c.origins for c in candidates)
+                else single_vad.ORIGIN
+                if any(single_vad.ORIGIN in c.origins for c in candidates)
                 else SOLO_ORIGIN
                 if any(SOLO_ORIGIN in c.origins for c in candidates)
                 else "gallery_guided"

@@ -906,3 +906,46 @@ def test_only_handed_off_files_are_cleaned_after_asr_changes(
     assert protected[0].read_bytes() == b"private"
     handler.process("retry.wav", output)
     assert (output / "timeline.asr.json").exists()
+
+
+@pytest.mark.integration
+def test_explicit_single_voice_pipeline_slices_vad_without_separation(
+    tmp_path, pipeline_wav
+):
+    cfg = DecompositionConfig(
+        auto_download=False,
+        single="speech",
+        num_speakers=1,
+        enable_diarization=False,
+        enable_blind_speaker_separation=False,
+        enable_target_extraction=False,
+    )
+    engine = BVRPipeline(cfg)
+    pcm, rate = sf.read(pipeline_wav, dtype="float32")
+    for name, samples in (("mono", pcm), ("inverted", np.column_stack((pcm, -pcm)))):
+        root = tmp_path / name
+        result = engine.process((samples, rate), root)
+        meta = result["metadata"]
+        assert meta["separation_route"] == "silero:single_speaker"
+        assert meta["speakers_extracted"] == 1
+        (voice,) = [t for t in result["tracks"] if t["kind"] == "speech"]
+        assert voice["speaker_id"] is None
+        assert voice["render_mode"] == "region_slice"
+        assert set(voice["models"]) == {"silero-vad", "eres2net_base"}
+        assert any("single speaker specified by caller" in n for n in voice["notes"])
+        assert "早上9点至下午5点" in "".join(u["text"] for u in voice["utterances"])
+        for part in (*voice["clips"], *voice["utterances"]):
+            assert 0 <= part["start_ms"] < part["end_ms"] <= result["duration_ms"]
+        tracks = [
+            sf.read(root / t["file"], dtype="float32")[0]
+            for t in result["tracks"]
+            if t["kind"] != "master"
+        ]
+        np.testing.assert_allclose(sum(tracks), pcm, atol=5e-7)
+    for name, samples in [
+        ("silent", np.zeros_like(pcm)),
+        ("short", np.pad(pcm[16500:18500], 6400)),
+    ]:
+        result = engine.process((samples, rate), tmp_path / name)
+        assert result["metadata"]["speakers_extracted"] == 0
+        assert not any(t["kind"] == "speech" for t in result["tracks"])

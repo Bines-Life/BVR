@@ -17,7 +17,7 @@ import sherpa_onnx
 
 from .._audio_clock import finite_real, integer, offset_millis
 from .._options import boolean
-from .._pitch import pitch_periods
+from .._pitch import has_varying_pitch
 from ..audio import AudioInput, load_audio
 from ..config import EngineConfig
 from ..errors import ModelError
@@ -86,30 +86,6 @@ def _clip_regions(clips: Iterable[TimelineClip]) -> Iterator[tuple[int, int]]:
         yield _clip_sample(clip.start_ms), _clip_sample(clip.end_ms)
 
 
-def _has_varying_pitch(local: np.ndarray, peak: float) -> bool:
-    """检查相邻 40 ms 帧中约 75–500 Hz 的周期，排除始终同频的嗡声。"""
-    size = RATE // 25
-    previous = None
-    common = None
-    for start in range(0, len(local) - size + 1, size // 2):
-        # 整帧的能量不及一个峰值样本时，不用它判断周期，避免放大脉冲间微噪声。
-        periods = pitch_periods(local[start : start + size], RATE, peak * peak)
-        if periods is None:
-            previous = None
-            continue
-        if previous is not None:
-            pair = np.minimum(previous, periods)
-            if pair.max() >= 0.5:
-                # 允许同一周期的相关性有小幅起伏。只有出现无法由一个固定
-                # 周期解释的多组有声帧，才为整段低电平录音提升检测增益。
-                matches = pair >= 0.4
-                common = matches if common is None else common & matches
-                if not common.any():
-                    return True
-        previous = periods
-    return False
-
-
 def _quiet_vad_levels(samples: np.ndarray) -> tuple[float, float] | None:
     """只为整体偏轻的录音计算一组固定偏置和增益。避免静音占比影响语音电平。"""
     low, high = float(np.min(samples)), float(np.max(samples))
@@ -131,7 +107,7 @@ def _quiet_vad_levels(samples: np.ndarray) -> tuple[float, float] | None:
         if matches.any():
             center = start + int(matches.argmax())
             local = samples[max(0, center - RATE // 2) : center + RATE // 2]
-            if np.unique(local).size < 8 or not _has_varying_pitch(local, peak):
+            if np.unique(local).size < 8 or not has_varying_pitch(local, peak, RATE):
                 return None
             break
     # 在 4 到 8 个 int16 码值的峰值范围内逐渐放开增益，保留噪底附近的原检测。
