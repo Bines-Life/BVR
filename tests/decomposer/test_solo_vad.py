@@ -179,3 +179,56 @@ def test_protect_short_clips_pitch_changes_and_last_window(kind):
     obj._segmenter.segments.return_value = [SpeechSegment(0, len(mix))]
     (voice,), residual, _ = obj._extract_conventional_speech_tracks(mix)
     np.testing.assert_allclose(voice.audio + residual, mix, atol=1e-7)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "length,level,kept",
+    [(12000, 0.06, True), (7200, 0.06, False), (12000, 0.0002, False)],
+)
+def test_discard_each_noise_interval_before_duration_level_and_embedding(
+    first, length, level, kept
+):
+    obj = _engine()
+    noise = _motor()
+    gap = np.zeros(2208, dtype="float32")
+    speech = np.random.default_rng(759).normal(0, level, length).astype("float32")
+    if first:
+        mix = np.concatenate((noise, gap, speech))
+        start, end = len(noise) + len(gap), len(noise) + len(gap) + length
+        noise_start, noise_end = 0, len(noise)
+    else:
+        mix = np.concatenate((speech, gap, noise))
+        start, end = 0, length
+        noise_start, noise_end = length + len(gap), len(mix)
+    obj._segmenter.segments.return_value = sorted(
+        [SpeechSegment(start, end), SpeechSegment(noise_start, noise_end)],
+        key=lambda s: s.start_sample,
+    )
+    voices, residual, _ = obj._extract_conventional_speech_tracks(mix)
+    np.testing.assert_array_equal(residual[noise_start:noise_end], noise)
+    if not kept:
+        assert not voices
+        obj._embed_track.assert_not_called()
+        return
+    (voice,) = voices
+    assert obj._embed_track.call_args.args[1] == [(start / RATE, end / RATE)]
+    assert not obj._embed_track.call_args.args[0][noise_start:noise_end].any()
+    assert len(voice.clips) == 1
+    a, b, _ = voice.clips[0]
+    assert round(a * RATE) >= noise_end if first else round(b * RATE) <= noise_start
+    np.testing.assert_allclose(voice.audio + residual, mix, atol=1e-7)
+
+
+def test_padding_does_not_bridge_gaps_after_context_extension():
+    obj = _engine()
+    obj._segmenter.segments.return_value = [
+        SpeechSegment(0, RATE),
+        SpeechSegment(23200, 40000),
+    ]
+    mix = np.random.default_rng(561).normal(0, 0.06, 3 * RATE).astype("float32")
+    (voice,), residual, _ = obj._extract_conventional_speech_tracks(mix)
+    np.testing.assert_allclose(
+        [(a, b) for a, b, _ in voice.clips], [(0.0, 1.2), (1.25, 2.7)]
+    )
+    np.testing.assert_array_equal(residual[19200:20000], mix[19200:20000])

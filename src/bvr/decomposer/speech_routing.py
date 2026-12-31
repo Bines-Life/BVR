@@ -166,10 +166,6 @@ class SpeechRoutingMixin(_DecomposerContext):
             self._conventional_progress(0.20, "正在检测单人语音区间")
             candidate = self._analyze_candidate(mixture_scaled, single_vad.ORIGIN)
             if candidate is not None:
-                candidate = single_vad.prepare(
-                    candidate, mixture_scaled, self.sample_rate, self.config
-                )
-            if candidate is not None:
                 state.candidates.append(candidate)
                 state.residual -= candidate.audio
             return self._finalize_conventional_candidates(state)

@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import numpy as np
 from scipy.fft import rfft
 
 from .._pitch import has_varying_pitch
 from ..timeline import merge_intervals
-from .audio_ops import _fade_regions
 from .config import DecompositionConfig
-from .types import _SpeechCandidate
 
 ORIGIN = "silero:single_speaker"
 
@@ -65,28 +61,24 @@ def _steady_noise(audio: np.ndarray, rate: int) -> bool:
     return True
 
 
-def prepare(
-    candidate: _SpeechCandidate,
-    mixture: np.ndarray,
+def speech_intervals(
+    audio: np.ndarray,
     rate: int,
+    intervals: list[tuple[float, float]],
     cfg: DecompositionConfig,
-) -> _SpeechCandidate | None:
-    if all(
-        _steady_noise(candidate.audio[round(a * rate) : round(b * rate)], rate)
-        for a, b, _ in candidate.clips
-    ):
-        return None
-    # 时长、电平和声纹只取自已经核验过的未扩边段。保留起音和尾音，
-    # 相邻片段的上下文重叠时只渲染一次，避免重复淡入淡出。
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """分别返回计时与声纹所用的 VAD 区间和渲染所用的扩边区间。"""
+    duration = len(audio) / rate
     edge = min(cfg.diarization_boundary_padding_seconds, 0.20)
-    if not edge:
-        return candidate
-    duration = len(mixture) / rate
-    intervals = merge_intervals(
-        (max(0.0, a - edge), min(duration, b + edge)) for a, b, _ in candidate.clips
-    )
-    return replace(
-        candidate,
-        audio=_fade_regions(mixture, rate, intervals, fade_ms=cfg.fade_ms),
-        clips=tuple((a, b, candidate.confidence) for a, b in intervals),
-    )
+    kept = []
+    padded = []
+    for i, (a, b) in enumerate(intervals):
+        if _steady_noise(audio[round(a * rate) : round(b * rate)], rate):
+            continue
+        kept.append((a, b))
+        # 在相邻原始区间处停止，扩边不会把刚剔除的噪声重新带回语音。
+        left = intervals[i - 1][1] if i else 0.0
+        right = intervals[i + 1][0] if i + 1 < len(intervals) else duration
+        padded.append((max(left, a - edge), min(right, b + edge)))
+    core = merge_intervals(kept, max_gap_seconds=0.10)
+    return core, merge_intervals([*core, *padded])
