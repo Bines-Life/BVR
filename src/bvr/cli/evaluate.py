@@ -28,6 +28,8 @@ from ..evaluation import (
     load_trial_list,
     parse_rttm,
     timeline_to_turns,
+    transcript_metrics,
+    transcript_tracks,
 )
 from ..evaluation.stems import evaluate_project_stems
 from ..evaluation.wsj0mix import export_wsj0mix
@@ -342,5 +344,94 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
             f"exact={str(metrics.speaker_count_exact).lower()} "
             f"purity={metrics.track_purity:.2%} "
             f"completeness={metrics.track_completeness:.2%}"
+        )
+    return 0
+
+
+def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
+    """直接评测已导出的字幕，避免重新推理影响对照实验。"""
+    reference = Path(args.reference).expanduser()
+    hypothesis = Path(args.hypothesis).expanduser()
+    if hypothesis.is_dir():
+        hypothesis /= "timeline.asr.json"
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("评测输入 JSON 含有重复键")
+        return result
+
+    refs = json.loads(
+        reference.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
+    )
+    transcript = json.loads(
+        hypothesis.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
+    )
+    metrics = transcript_metrics(refs, transcript_tracks(transcript), unit=args.unit)
+    payload = metrics.to_dict()
+    if args.out:
+        target = Path(args.out).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # 新建父目录后再检查别名，兼顾 new/../ref.json、符号链接和硬链接。
+        # 只允许原子替换旧评测报告。即使从别处链接到字幕，也不能覆盖工程文件。
+        try:
+            existing = target.lstat()
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            message = "评测报告不能覆盖输入、链接或其他类型的文件"
+            if (
+                target.is_symlink()
+                or not target.is_file()
+                or any(target.samefile(path) for path in (reference, hypothesis))
+            ):
+                raise ValueError(message)
+            try:
+                with target.open(encoding="utf-8-sig") as previous:
+                    if previous.read(1) != "{":
+                        raise ValueError(message)
+                    previous.seek(0)
+                    saved = json.load(previous, object_pairs_hook=unique)
+            except ValueError as exc:
+                raise ValueError(message) from exc
+            if (
+                saved.get("schema_version") != payload["schema_version"]
+                or saved.keys() != payload.keys()
+            ):
+                raise ValueError(message)
+        with tempfile.TemporaryDirectory(
+            dir=target.parent, prefix=".bvr-asr-"
+        ) as folder:
+            staged = Path(folder) / "report.json"
+            _write_json(str(staged), payload)
+            if existing is None:
+                # 同一挂载点建立硬链接，目标已被其他写者创建时原子失败。
+                target.hardlink_to(staged)
+            else:
+                # 更新约定为单写者；在发布前再排除暂存期间的替换或修改。
+                final = target.lstat()
+                if (
+                    existing.st_dev,
+                    existing.st_ino,
+                    existing.st_size,
+                    existing.st_mtime_ns,
+                    existing.st_ctime_ns,
+                ) != (
+                    final.st_dev,
+                    final.st_ino,
+                    final.st_size,
+                    final.st_mtime_ns,
+                    final.st_ctime_ns,
+                ):
+                    raise ValueError("报告在评测期间被其他程序修改，停止覆盖")
+                staged.replace(target)
+    if args.json:
+        _emit(payload, json_mode=True)
+    else:
+        rate = "N/A" if metrics.error_rate is None else f"{metrics.error_rate:.2%}"
+        print(
+            f"unit={metrics.unit} error_rate={rate} errors={metrics.errors} "
+            f"S={metrics.substitutions} D={metrics.deletions} "
+            f"I={metrics.insertions} N={metrics.reference_units}"
         )
     return 0

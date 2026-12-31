@@ -13,6 +13,7 @@ from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
 from .diarize import _cmd_diarize
 from .evaluate import (
+    _cmd_evaluate_asr,
     _cmd_evaluate_diarization,
     _cmd_evaluate_separation,
     _cmd_evaluate_speaker,
@@ -271,11 +272,30 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument("--json", action="store_true")
     diarize.set_defaults(func=_cmd_diarize)
 
-    # evaluate：挂五个互不相同的评测子命令，结果大多可写成 JSON。
+    # evaluate：挂载不同的评测子命令，结果大多可写成 JSON。
     evaluate = subparsers.add_parser(
         "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
     )
     evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
+    asr_eval = evaluate_sub.add_parser("asr", help="对照逐人参考文本计算转写错误率")
+    asr_eval.add_argument(
+        "--reference", required=True, help="参考 ID 到文本的 JSON 对象"
+    )
+    asr_eval.add_argument(
+        "--hypothesis",
+        required=True,
+        help="工程目录、timeline.asr.json 或单音频转写 JSON",
+    )
+    asr_eval.add_argument(
+        "--unit",
+        choices=("mixed", "char", "word"),
+        default="mixed",
+        help="默认中日韩文字按字、英文按词；char 按字，word 按词",
+    )
+    asr_eval.add_argument("--out", metavar="JSON")
+    asr_eval.add_argument("--json", action="store_true")
+    asr_eval.set_defaults(func=_cmd_evaluate_asr)
+
     stems = evaluate_sub.add_parser("stems", help="用对齐的干声参考检查已有工程的分轨")
     stems.add_argument("project", help="含 timeline.json 的工程目录")
     stems.add_argument("--references", required=True, nargs="+", metavar="AUDIO")
