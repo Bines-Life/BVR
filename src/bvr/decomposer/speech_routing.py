@@ -26,6 +26,8 @@ from .gallery_native import recover_native_identities
 from .gallery_overlap import recover_overlapping_tracks
 from .gallery_pair import recover_short_gallery_tracks
 from .gallery_peers import confirm_remaining_identity
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
+from .noise_reduction import reduce_background
 from .solo_turns import separate_solo_turns
 from .types import _ConventionalState, _SpeechCandidate
 
@@ -47,14 +49,34 @@ class SpeechRoutingMixin(_DecomposerContext):
         if music_first is not None:
             return music_first
         self._speech_progress_span = (0.08, 0.68)
-        self._progress_update("speech", 0.08, "正在核对独立话轮与说话人")
-        turns = separate_solo_turns(self, mixture_scaled)
-        if turns is not None:
-            return *turns, []
-        self._progress_update("speech", 0.08, "正在执行常规语音分轨")
-        previous, residual, warnings = self._extract_conventional_speech_tracks(
-            mixture_scaled
+        self._progress_update("speech", 0.08, "正在核对背景和独立话轮")
+        # 连续盲分离和声纹库引导需与原始参考使用同一输入。
+        cfg = self.config
+        cleaned = (
+            reduce_background(self, mixture_scaled)
+            if cfg.enable_background_reduction
+            and not cfg.continuous_sepformer_stems
+            and not cfg.gallery_guided
+            else None
         )
+        speech = mixture_scaled if cleaned is None else cleaned
+        turns = separate_solo_turns(self, speech)
+        if turns is not None:
+            previous, residual = turns
+            warnings: list[str] = []
+        else:
+            self._progress_update("speech", 0.08, "正在执行常规语音分轨")
+            previous, residual, warnings = self._extract_conventional_speech_tracks(
+                speech
+            )
+        if cleaned is not None:
+            if not previous:
+                # 模型增强若导致全部候选丢失，仍给原声一次完整分离的机会。
+                return self._extract_conventional_speech_tracks(mixture_scaled)
+            residual = mixture_scaled.copy()
+            for candidate in previous:
+                candidate.origins = (*candidate.origins, DENOISE_ORIGIN)
+                residual -= candidate.audio
         self._progress_update("speech", 0.69, "常规语音分轨完成")
         if (
             self.config.gallery_guided

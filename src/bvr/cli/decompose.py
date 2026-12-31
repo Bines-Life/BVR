@@ -45,6 +45,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
         use_full_context_embedding=not args.no_full_context_embedding,
         legacy_raw_context=args.legacy_raw_context,
         enforce_extraction_consistency=not args.no_extraction_consistency,
+        enable_background_reduction=not args.no_background_reduction,
         enable_crosstalk_gating=not args.no_crosstalk_gating,
         overwrite=args.overwrite,
     )

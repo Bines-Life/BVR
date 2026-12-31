@@ -10,6 +10,7 @@ from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
@@ -37,6 +38,9 @@ class ProjectMetadataMixin(_DecomposerContext):
         # speaker_count_estimated 为真表示 num_speakers == -1，即说话人数由算法估计
         return {
             "analysis_sample_rate": self.sample_rate,
+            "background_reduction_applied": any(
+                DENOISE_ORIGIN in c.origins for c in candidates
+            ),
             "max_speakers": cfg.max_speakers,
             "single": cfg.single,
             **(

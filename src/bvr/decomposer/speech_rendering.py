@@ -22,6 +22,7 @@ from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
@@ -285,6 +286,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(("silero-vad", "audio-tagger", "sepformer-libri3mix"))
             if PROGRAM_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "spleeter"))
+            if DENOISE_ORIGIN in candidate.origins:
+                models.append("gtcrn")
             if SOLO_ORIGIN in candidate.origins:
                 models.extend(
                     (
@@ -325,6 +328,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                         if any(
                             item
                             in (
+                                DENOISE_ORIGIN,
                                 STEREO_ORIGIN,
                                 ECHO_ORIGIN,
                                 VARIABLE_MODEL_ID,

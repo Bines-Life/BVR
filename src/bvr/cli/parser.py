@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--identity-review",
         choices=("auto", "on", "off"),
         default="auto",
-        help="最终匿名声纹拆并：auto 仅用本地双模型；on 要求模型就绪；off 保留旧分轨",
+        help="匿名话轮分组与末端复核。auto 仅用缓存双模型，on 要求模型就绪，off 关闭",
     )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
@@ -213,6 +213,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-extraction-consistency",
         action="store_true",
         help="关闭提取轨与声纹簇原型的一致性检查",
+    )
+    decompose.add_argument(
+        "--no-background-reduction",
+        action="store_true",
+        help="关闭常规分轨前的持续背景降噪",
     )
     decompose.add_argument(
         "--no-crosstalk-gating",

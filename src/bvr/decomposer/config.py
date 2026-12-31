@@ -84,6 +84,8 @@ class DecompositionConfig:
         "cpu"  # torch SepFormer only; other models keep their own provider
     )
 
+    enable_background_reduction: bool = True
+
     def __post_init__(self) -> None:
         """校验各配置项的合法区间，越界就抛出 `ValueError` 喵。"""
         if self.separator_device not in ("cpu", "mps"):
