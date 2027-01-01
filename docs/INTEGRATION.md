@@ -184,6 +184,7 @@ asr = Transcriber(
 | `decomposer.decompose(audio, out)` | `TimelineProject` | 同时写出 `master.wav`、`tracks/`、`timeline.json`；`.to_dict()` 得到与 `timeline.json` 相同的结构 |
 | `asr.transcribe(source, ...)` | `tuple[Utterance, ...]` | `source` 可为路径、编码后的 `bytes`、`(PCM, sample_rate)` 或 `AudioData`；每项 `.to_dict()` |
 | `asr.transcribe_project(project, write=True)` | `dict` | 读取 `timeline.json`，返回补全后的时间线。默认写出 `timeline.asr.json`，只读时传 `write=False` |
+| `asr.review_uncovered_speech(project)` | `tuple[Utterance, ...]` | 只读检查对白和歌声之外的背景，返回未归属的候选字幕 |
 | `asr.open_stream(...)` | `TranscriptionStream` | 每条录音一条流，`accept(chunk)` 返回定稿字幕，`stream.activity` 给出逐帧语音活动快照，可用纯背景/纯音乐安全窗提前收口，结束时 `flush()` |
 | `engine.identify(audio)` | `IdentificationResult` | `status`、`speaker_id`、`score`、`threshold`、`candidates`、`region_matches`、`analysis` |
 | `engine.verify(speaker, audio)` | `VerificationResult` | `status`、`verified`、`score`、`threshold`、`analysis` |
@@ -216,6 +217,24 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 两种模式都会在解码前检查语音轨路径、轨道标识和时间范围，返回结果或发布字幕前再核对清单和每个语音轨指向的文件。处理期间请保持工程路径和录音不变。不同轨道可以使用同一 WAV，允许重叠区间。缺少 `clips` 时会运行 VAD，`clips=[]` 表示此轨没有待转写片段。区间应为非负整数毫秒，结束时间大于开始时间，且不超出工程或语音轨时长。手写清单可省略 `duration_ms`，WAV 还会按原始采样率及帧数检查边界。
 
 工程语音轨和 `asr.transcribe(source, clips=...)` 都只识别指定区间的并集。起点包含在内，终点不包含。单录音接口接受 Python 或 NumPy 整数毫秒，拒绝布尔值和小数，越出录音的部分会裁掉。请在片段内保留完整的起音和尾音。相距不超过 300 ms 的片段可共用推理窗口，选区外的间隙及首尾各最多 100 ms 的留白用静音填充。字幕时间可能包含这些留白，原录音和时间轴不变。
+
+#### 复核背景中漏掉的发言
+
+宿主可以单独显示候选供人试听。调用不依赖工程告警，既有分轨、说话人和字幕保持原样。
+
+```python
+from bvr.asr import Transcriber
+
+asr = Transcriber(auto_download=False)
+for row in asr.review_uncovered_speech("jobs/call-001.bvr"):
+    print(row.track_id, row.start_ms, row.end_ms, row.text)
+```
+
+传入本地可信的 BVR 工程目录或原始 `timeline.json`。保留全部逐采样对齐的 WAV 文件、母带和唯一的单声道或双声道 `residual_mix` 背景轨。复核期间请勿修改工程。方法不读取或更新 `timeline.asr.json`。可传 `progress=on_progress`，进度和回调异常沿用只读工程转写的规则。
+
+方法先扣除所有 `speech` 和 `music_vocals` 的 `clips`。缺少该字段视为覆盖全轨，空列表表示没有选区。背景轨自身的环境事件标注不参与扣除。只检查剩余的连续 250 毫秒以上的空档。对轻声尝试提升语音检测电平，要求语音检测选区贡献至少一半的去直流能量。带上下文的识别窗口和只保留检测选区的版本都需要本地 AudioSet 标签器给出明确的语音证据。后者在清零选区外采样后另加前后各 100 毫秒静音，静音不计入标签器所需的最短语音长度。即使关闭了流式标签检测，此处仍需标签模型。有可复核空档但本地缺少标签模型时会抛出 `ModelUnavailableError`，复核期间不会下载模型。
+
+返回值按工程时间排序，句子和词元均使用原始毫秒时标，`track_id` 指向背景轨，`speaker_id` 为 `None`。不超过 2.5 秒的识别窗口距已占用区间不足 100 毫秒时，会在两侧各补 100 毫秒静音重听。两次识别必须给出相同语种。若两端均紧邻已占用区间，还要求至少一个正文词元在原时标上相差不超过 160 毫秒。候选沿用首遍识别的内容与时间。重叠发言、短促词和弱声仍可能漏检，回声、串音和噪声也可能被误识别。空元组只说明没有候选，请勿据此认定分轨完整或将候选直接拼入正式字幕。
 
 #### 音效标签窗口
 

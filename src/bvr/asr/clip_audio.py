@@ -183,20 +183,38 @@ def sparse_windows(
             inverted = _inverted_stereo(_stereo_blocks(f, probe))
         selected = _merged_regions(regions) if isolate else None
         result: list[tuple[int, np.ndarray]] = []
-        # 两种滤波器在较低采样率时钟上每侧均覆盖约 10 点，额外留出取整余量。
-        # lo 对齐到完整相位周期，确保稀疏读取和整文件的目标采样时刻一致。
-        guard = (12 * max(up, down) + up - 1) // up + 1
         for start, end in spans:
-            lo = max(0, ((start * down // up - guard) // down) * down)
-            hi = min(f.frames, (end * down + up - 1) // up + guard)
-            f.seek(lo)
-            raw = f.read(hi - lo, dtype="float32", always_2d=True)
-            if selected is not None and sr != RATE:
-                _silence_outside(raw, selected, sr, lo)
-            data = _analyze_pcm(raw, sr, RATE, inverted=inverted).samples
-            offset = lo * up // down
-            cropped = data[start - offset : end - offset].copy()
+            cropped = aligned_samples(f, start, end, inverted, selected)
             if len(cropped) != end - start:
                 return None
             result.extend(_split_block(cropped, start, selected))
         return result, f.frames / sr
+
+
+def aligned_samples(
+    f: sf.SoundFile,
+    start: int,
+    end: int,
+    inverted: bool,
+    selected: list[tuple[int, int]] | None,
+    *,
+    strict: bool = False,
+) -> np.ndarray:
+    """在整条音频的 16 kHz 时钟上读取一段，重采样前先排除选区外的声音。"""
+    sr = _sample_rate(f.samplerate)
+    divisor = gcd(sr, RATE)
+    up, down = RATE // divisor, sr // divisor
+    # 两种滤波器在较低采样率时钟上每侧均覆盖约 10 点，额外留出取整余量。
+    # lo 对齐到完整相位周期，确保稀疏读取和整文件的目标采样时刻一致。
+    guard = (12 * max(up, down) + up - 1) // up + 1 if sr != RATE else 0
+    lo = max(0, ((start * down // up - guard) // down) * down)
+    hi = min(f.frames, (end * down + up - 1) // up + guard)
+    f.seek(lo)
+    raw = f.read(hi - lo, dtype="float32", always_2d=True)
+    if selected is not None and sr != RATE:
+        _silence_outside(raw, selected, sr, lo)
+    if strict and (len(raw) != hi - lo or not np.isfinite(raw).all()):
+        raise AudioLoadError("选区内的音频不完整或包含非有限采样")
+    data = _analyze_pcm(raw, sr, RATE, inverted=inverted).samples
+    offset = lo * up // down
+    return data[start - offset : end - offset].copy()

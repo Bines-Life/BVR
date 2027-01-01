@@ -434,3 +434,47 @@ def test_echo_option_leaves_duplicated_recording_packets_intact(pinned_asr):
     baseline = engine.transcribe(source)
     assert baseline
     assert engine.transcribe(source, reduce_echo=True) == baseline
+
+
+@pytest.mark.integration
+def test_review_real_residual_preserves_original_project_time(pinned_asr, tmp_path):
+    root, wav = pinned_asr
+    x, rate = sf.read(wav, dtype="float32")
+    assert rate == 16000
+    full = np.concatenate([x, np.zeros(rate, dtype="f"), x])
+    first_end = round(1000 * (len(x) + rate / 2) / rate)
+    clock = {
+        "sample_rate": rate,
+        "duration_ms": round(len(full) * 1000 / rate),
+        "channels": 1,
+    }
+    tracks = []
+    for kind, render in [
+        ("master", "original_master"),
+        ("speech", "separated_stem"),
+        ("background", "residual_mix"),
+    ]:
+        file = f"{kind}.wav"
+        sf.write(tmp_path / file, full, rate, subtype="FLOAT")
+        track = dict(clock, kind=kind, track_id=kind, file=file, render_mode=render)
+        if kind == "speech":
+            track["clips"] = [{"start_ms": 0, "end_ms": first_end}]
+        tracks.append(track)
+    project = dict(
+        clock, schema_version="bvr.timeline.v1", master_file="master.wav", tracks=tracks
+    )
+    manifest = tmp_path / "timeline.json"
+    manifest.write_text(json.dumps(project))
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    engine = Transcriber(
+        models_dir=root, auto_download=False, num_threads=2, stream_semantic=False
+    )
+    matches = engine.review_uncovered_speech(tmp_path)
+    assert matches and matches == engine.review_uncovered_speech(manifest)
+    assert all(m.track_id == "background" and m.speaker_id is None for m in matches)
+    assert all(
+        first_end <= m.start_ms < m.end_ms <= clock["duration_ms"] for m in matches
+    )
+    assert all(m.start_ms <= t.time_ms <= m.end_ms for m in matches for t in m.tokens)
+    assert "".join(m.text for m in matches).count("早上9点至下午5点") == 1
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
