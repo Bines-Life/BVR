@@ -110,12 +110,28 @@ def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
     assert sr == 16000
     # 按 1103 点这种非整块的奇数长度喂流式接口，最后补 1 秒静音逼出尾部结果。
     stream = engine.open_stream(track_id="mic", speaker_id="alice", offset_ms=10000)
-    live = []
+    plain = engine.open_stream(
+        track_id="mic", speaker_id="alice", offset_ms=10000, recover_onset=False
+    )
+    live, original = [], []
     for i in range(0, len(x), 1103):
-        live.extend(stream.accept(x[i : i + 1103]))
-    live.extend(stream.accept(np.zeros(sr, np.int16)))
+        chunk = x[i : i + 1103]
+        live.extend(stream.accept(chunk))
+        original.extend(plain.accept(chunk))
+        assert len(live) == len(original)
+        assert stream.activity == plain.activity
+    silence = np.zeros(sr, np.int16)
+    live.extend(stream.accept(silence))
+    original.extend(plain.accept(silence))
+    assert len(live) == len(original)
+    assert stream.activity == plain.activity
     assert "早上9点至下午5点" in "".join(r.text for r in live)
-    assert stream.flush() == ()
+    assert "早上9点至下午5点" in "".join(r.text for r in original)
+    assert stream.flush() == plain.flush() == ()
+    assert stream.activity == plain.activity
+    # 该样本的自然端点有完整的 100 ms 未解码起音，终点和收口时机保持不变。
+    assert live[0].start_ms + 100 == original[0].start_ms
+    assert live[-1].end_ms == original[-1].end_ms
     for r in live:
         assert r.track_id == "mic" and r.speaker_id == "alice"
         # 偏移量 10000 ms 要算进去，结束时间最多多出补静音的那 1000 ms。
@@ -131,7 +147,8 @@ def test_real_sensevoice_file_pcm_and_endpoints(pinned_asr):
     # VAD 的起音可能回看几百毫秒。首句从真实解码起点起算，不得超过上限。
     limited = engine.open_stream(offset_ms=10000, max_speech_seconds=3.2)
     first, second = limited.accept(x) + limited.flush()
-    assert first.start_ms == live[0].start_ms
+    # 硬切不扩窗，从同一段录音未经起音恢复的 VAD 起点开始。
+    assert first.start_ms == original[0].start_ms
     assert first.end_ms == second.start_ms
     assert second.end_ms == live[-1].end_ms
     for row in (first, second):
