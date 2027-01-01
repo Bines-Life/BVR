@@ -419,3 +419,30 @@ def test_an_existing_weaker_copy_cannot_hide_new_transfer(leak, first):
     changed[1, -8000:] = 0.45 * p[-8000:]
     with pytest.raises(PairSeparationError):
         stitch_pair(y.sum(0), [(0, a), (STEP, b)])
+
+
+@pytest.mark.parametrize("leak", [0.52, 0.80, 1.20])
+@pytest.mark.parametrize("length,shift", [(640, 97), (4800, 0), (22400, 0)])
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_opposing_leakage_cannot_hide_a_transfer(leak, length, shift, first, reverse):
+    y = _tones(SIZE + STEP)
+    y[0] /= 3
+    end = STEP + length + shift if first else SIZE - shift
+    region = slice(end - length, end)
+    y[1, region] -= leak * y[0, region]
+    if reverse:
+        y = y[::-1]
+    x = y.sum(0)
+    a, b = y[:, :SIZE].copy(), y[:, STEP:].copy()
+    # 仅另一槽原本有反向串音时，两个一致的估计仍应正常拼接。
+    np.testing.assert_allclose(stitch_pair(x, [(0, a), (STEP, b)]), y, atol=2e-8)
+    section = a[:, region] if first else b[:, end - length - STEP : end - STEP]
+    src, dest = section[::-1] if reverse else section
+    # 弱路整个移入对方，新增波形带有额外杂音，回混仍与原音一致。
+    delta = src + 0.007 * np.sin(2 * np.pi * 650 * np.arange(length) / 16000)
+    dest += delta
+    src -= delta
+    np.testing.assert_allclose(src + dest, x[region], atol=3e-8)
+    with pytest.raises(PairSeparationError, match="转移"):
+        stitch_pair(x, [(0, a), (STEP, b)])

@@ -87,8 +87,17 @@ def _transferred(
     other = np.sum(before[0] * before[1], axis=1)
     received = np.sum(before * after[::-1], axis=2)
     retained = np.sum(before * after, axis=2)
-    added = received - np.maximum(other, 0.0)
-    moved = audible & (np.abs(other) < power) & (added >= 0.50 * power)
+    # 另一槽原有反向串音时，转入后仍可能听不到完整分量。此时只把
+    # 与原轨强同向的增量视为转入，不能仅凭去掉了反向波形就否决。
+    delta = after[::-1] - before[::-1]
+    added = received - other
+    aligned = added >= 0.90 * np.sqrt(power * np.sum(delta * delta, axis=2))
+    moved = (
+        audible
+        & (other < power)
+        & (added >= 0.50 * power)
+        & ((received >= 0.50 * power) | aligned)
+    )
     # 本人仅剩相当于竞争者上限的分量时，单帧即可否决。
     if np.any(moved & (retained <= 0.20 * power)):
         return True
