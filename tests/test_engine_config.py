@@ -49,6 +49,27 @@ def test_permission_and_quality_switches_are_checked_without_model_or_gallery_io
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("key", ["min_speech_ms", "min_silence_ms", "sample_rate"])
+def test_integer_settings_reject_missing_values_but_keep_valid_scalars(key):
+    number = getattr(EngineConfig(), key)
+    for invalid in (
+        np.ma.masked,
+        np.ma.array(number, mask=True),
+        np.ma.array([number]),
+        np.ma.array(float(number), mask=False),
+        np.ma.array((number, 0), dtype=[("a", "i4"), ("b", "i4")], mask=True),
+    ):
+        with pytest.raises(ValueError, match=key):
+            EngineConfig(**{key: invalid})
+    for valid in (
+        np.array(number),
+        np.ma.array(number),
+        np.ma.array(number, mask=False),
+    ):
+        result = getattr(EngineConfig(**{key: valid}), key)
+        assert type(result) is int and result == number
+
+
 def test_integer_real_and_optional_fields_reject_non_numeric_values():
     common = (
         True,

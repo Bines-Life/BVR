@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import operator
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -78,9 +77,10 @@ def _only_punctuation(text: str) -> bool:
 
 def _clip_sample(ms: int) -> int:
     # NumPy 整数直接乘采样率会按原位宽溢出。先取 Python 整数，不截断小数。
-    if isinstance(ms, (bool, np.bool_)):
-        raise TypeError("clips 的时间必须是整数毫秒")
-    return operator.index(ms) * (RATE // 1000)
+    try:
+        return integer(ms, "clips") * (RATE // 1000)
+    except ValueError as exc:
+        raise TypeError("clips 的时间必须是整数毫秒") from exc
 
 
 def _clip_regions(clips: Iterable[TimelineClip]) -> Iterator[tuple[int, int]]:

@@ -137,9 +137,15 @@ def test_sdk_clip_bounds_are_cropped_but_never_silently_rounded():
     assert first[0] == 0 and np.count_nonzero(first[1]) == 320
     assert last[0] == 890 * 16 and np.count_nonzero(last[1]) == 160
     assert _blocks(source, [TimelineClip(1500, 10**60)]) == []
-    for invalid in (False, np.bool_(True), 0.5):
+    for invalid in (False, np.bool_(True), 0.5, np.ma.array(50, mask=True)):
         with pytest.raises(TypeError):
             _blocks(source, [TimelineClip(invalid, 100)])
+        with pytest.raises(TypeError):
+            _blocks(source, [TimelineClip(0, invalid)])
+    ((left, pcm),) = _blocks(
+        source, [TimelineClip(np.ma.array(250), np.ma.array(750, mask=False))]
+    )
+    assert left == 150 * 16 and np.count_nonzero(pcm) == 500 * 16
 
 
 def test_long_window_and_tail_are_identical_with_noisy_gap_or_silence(tmp_path):
