@@ -90,6 +90,25 @@ def _exclusions(
     return np.asarray(rows)
 
 
+def cached_estimate(
+    separator: WidebandSeparator, audio: np.ndarray, count: int
+) -> np.ndarray | None:
+    """仅从本地权重获取完整观测，保留遮罩和形状检查至合并前。"""
+    result = separator.separate_cached(audio)
+    if (
+        not isinstance(result, np.ndarray)
+        or np.ma.isMaskedArray(result)
+        or result.dtype.kind != "f"
+        or result.shape != (count, len(audio))
+    ):
+        return None
+    # 观测将参与互相关和能量比较，有限的极端幅度也可能在平方后溢出。
+    result = np.asarray(result)
+    with np.errstate(over="ignore", invalid="ignore"):
+        power = np.square(result).sum(axis=1)
+    return result if np.isfinite(power).all() else None
+
+
 def recursive_images(
     x: np.ndarray,
     guides: np.ndarray,
@@ -113,16 +132,7 @@ def recursive_images(
         return _narrow(narrow, a, strict=local_only)
 
     def cached(a: np.ndarray) -> np.ndarray | None:
-        result = wide.separate_cached(a)
-        if (
-            not isinstance(result, np.ndarray)
-            or np.ma.isMaskedArray(result)
-            or result.dtype.kind != "f"
-            or result.shape != (3, len(a))
-            or not np.isfinite(result).all()
-        ):
-            return None
-        return result
+        return cached_estimate(wide, a, 3)
 
     if count not in (4, 5):
         return None
