@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from ._options import boolean
-from ._paths import resolve_directory
+from ._paths import io_path, raw_path, resolve_directory
 from .config import EngineConfig
 from .embedding import l2_normalize, mean_cosines_to_others
 from .errors import (
@@ -263,7 +263,7 @@ class _GalleryFile:
     @classmethod
     def bind(cls, path: Path | str) -> _GalleryFile:
         try:
-            requested = Path(path).expanduser()
+            requested = io_path(raw_path(path).expanduser())
             if not requested.name or requested.name == "..":
                 raise IsADirectoryError(requested)
             target = resolve_directory(requested.parent) / requested.name

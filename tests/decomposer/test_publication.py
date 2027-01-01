@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -577,7 +578,11 @@ def test_real_parent_and_directory_alias_are_pinned_until_publish(
         "link/../录音.wav", f"{relative}/", progress=lambda e: monkeypatch.chdir(other)
     )
     assert recovered.source_name == source.name
-    assert sf.info(alias.parent / relative / "master.wav").frames == 8000
+    output = alias.parent / relative
+    if os.name == "nt":
+        output = alias.resolve(strict=True).parent / ("new" if mode == "new" else project.name)
+    assert sf.info(output / "master.wav").frames == 8000
+    assert list(alias.parent.iterdir()) == [alias]
 
 
 @pytest.mark.parametrize("component", ["output", "temporary", "stage", "tracks"])

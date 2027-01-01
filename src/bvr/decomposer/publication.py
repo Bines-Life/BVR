@@ -13,7 +13,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import mkdtemp
 
-from .._paths import resolve_directory
+from .._paths import (
+    absolute_path,
+    directory_anchor,
+    io_path,
+    raw_path,
+    resolve_directory,
+)
 from ..audio import AudioInput
 from ..errors import BvrError
 from ..timeline import TimelineProject
@@ -176,7 +182,7 @@ def _install(
     cleanup = False
     try:
         (backup / "tracks").mkdir()
-        if not had_tracks:
+        if not had_tracks and (stage / "tracks").is_dir():
             (output / "tracks").mkdir()
         for name in previous:
             (output / name).replace(backup / name)
@@ -227,8 +233,10 @@ def _unchanged(
     follow: bool = False,
 ) -> bool:
     try:
+        if follow:
+            path = io_path(path)
         return os.path.samestat(original, path.stat(follow_symlinks=follow))
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -238,7 +246,7 @@ def requested_output(output_dir: Path | str) -> Path:
         raw = os.fspath(output_dir)
         if not raw or "\0" in raw:
             raise ValueError("需要工程目录")
-        return Path(output_dir).expanduser().absolute()
+        return absolute_path(raw_path(output_dir).expanduser())
     except (OSError, RuntimeError, ValueError) as exc:
         raise BvrError(f"无效的输出目录：{output_dir}") from exc
 
@@ -252,7 +260,9 @@ def _check_parent(requested: Path, output: Path, identity: os.stat_result) -> No
     # 分轨器允许直接更新已存在的父目录。此时 .. 所指的就是工程本身。
     terminal = requested.name == ".."
     _check_directory(output if terminal else output.parent, identity)
-    if not _unchanged(requested if terminal else requested.parent, identity, follow=True):
+    if not _unchanged(
+        requested if terminal else requested.parent, identity, follow=True
+    ):
         raise BvrError(f"输出路径已更改：{requested}")
 
 
@@ -260,6 +270,7 @@ def prepare_output(requested: Path) -> tuple[Path, os.stat_result]:
     """按实际文件系统解析父目录，保留末级名称供调用者检查占用和断链。"""
     terminal = requested.name == ".."
     try:
+        requested = absolute_path(requested)
         parent = resolve_directory(requested if terminal else requested.parent)
         if not parent.exists():
             parent.mkdir(parents=True, exist_ok=True)
@@ -269,6 +280,31 @@ def prepare_output(requested: Path) -> tuple[Path, os.stat_result]:
     output = parent if terminal else parent / requested.name
     _check_parent(requested, output, identity)
     return output, identity
+
+
+def pending_empty_output(path: Path) -> Callable[[], Path]:
+    """先登记空目标，推理成功后再检查并交给 publish_project 创建目录。"""
+    requested = absolute_path(path)
+    if not path.name or path.name == "..":
+        raise ValueError("请选择有名称的工程目录")
+    parent = resolve_directory(requested.parent)
+    anchor, identity = directory_anchor(parent)
+    target = parent / requested.name
+    existing = _inspect(target, directory=True)
+    if existing is not None and any(target.iterdir()):
+        raise ValueError(f"请选择空的工程目录：{path}")
+
+    def checked() -> Path:
+        _check_directory(anchor, identity)
+        if resolve_directory(requested.parent) != parent:
+            raise BvrError(f"输出路径已更改：{requested}")
+        if existing is not None:
+            _check_directory(target, existing)
+        elif _inspect(target, directory=True) is not None:
+            raise BvrError(f"处理期间输出目录已被创建：{target}")
+        return requested
+
+    return checked
 
 
 class StagedProject:
@@ -363,8 +399,8 @@ def stage_project(parent: Path, prefix: str) -> Iterator[StagedProject]:
 
 def _protect_source(source: Path, previous: dict[str, os.stat_result]) -> None:
     try:
-        info = source.stat()
-    except OSError as exc:
+        info = io_path(source).stat()
+    except (OSError, ValueError) as exc:
         raise BvrError(f"无法核对输入音频：{source}") from exc
     if any(os.path.samestat(info, original) for original in previous.values()):
         raise BvrError("输入音频属于待替换工程，请另选输出目录")
@@ -376,21 +412,25 @@ def publish_project(
     *,
     overwrite: bool,
     render: Callable[[StagedProject], TimelineProject],
+    flat: bool = False,
 ) -> TimelineProject:
+    if flat and overwrite:
+        raise ValueError("平铺基准工程不支持覆盖")
     requested = requested_output(output_dir)
     output, parent_id = prepare_output(requested)
     existing = _inspect(output, directory=True)
     if existing is not None and not overwrite and any(output.iterdir()):
         raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
     previous = _existing_files(output) if existing and overwrite else {}
-    if previous and isinstance(source, Path) and source.exists():
+    if previous and isinstance(source, Path):
         _protect_source(source, previous)
 
     # 现有目录可能是单独的挂载点。暂存文件和备份均在同一文件系统，不复制整段音频。
     parent = output if existing else output.parent
     with stage_project(parent, ".bvr-stage-") as staged:
         stage = staged.path
-        staged.mkdir(stage / "tracks")
+        if not flat:
+            staged.mkdir(stage / "tracks")
         project = render(staged)
         _check_parent(requested, output, parent_id)
         staged.verify()

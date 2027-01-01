@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import soundfile as sf
 
 from .._options import boolean
+from .._paths import absolute_path, io_path, raw_path
 from .._paths import existing_path as _existing_path
 from ..errors import AudioLoadError, BvrError
 from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_REVISION
@@ -67,8 +68,8 @@ def _requested_manifest(project: Path | str) -> Path:
         raise BvrError("工程路径不能为空")
     try:
         # absolute 保留软链接之后的 ..，同时固定相对路径在回调前的工作目录。
-        path = Path(project).expanduser().absolute()
-        if stat.S_ISDIR(path.stat().st_mode):
+        path = absolute_path(raw_path(project).expanduser())
+        if stat.S_ISDIR(io_path(path).stat().st_mode):
             return path / "timeline.json"
     except FileNotFoundError as exc:
         raise BvrError(f"找不到工程清单：{project}") from exc
@@ -84,11 +85,11 @@ def _audio_path(root: Path, file: str) -> Path:
     if os.path.basename(file) in ("", "."):
         raise BvrError(f"无效的语音轨路径：{file}")
     try:
-        source = root / file
+        source = io_path(root / file)
         if source.name == SIDECAR and source.parent.resolve() == root:
             raise BvrError("语音轨文件与字幕路径冲突")
         try:
-            audio, state = _existing_path(os.path.join(root, file))
+            audio, state = _existing_path(source)
         except FileNotFoundError as exc:
             # 二次解析只为保留越界诊断，仍需防止异常链接导致解析失败。
             if not source.resolve().is_relative_to(root):

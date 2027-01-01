@@ -226,7 +226,7 @@ def _from_bytes(payload: bytes) -> tuple[np.ndarray, int, bool | None]:
 
 def _read_file(source: Path | str) -> tuple[np.ndarray, int, bool | None]:
     """读取磁盘音频文件：先查存在性，再依次尝试 soundfile 与 PyAV。"""
-    path = audio_file(source).requested
+    path = audio_file(source).access
     try:
         return _read_soundfile(path)
     except (sf.LibsndfileError, OSError, ValueError):

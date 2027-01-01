@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .._audio_clock import integer
+from .._paths import io_path, raw_path
 from ..calibration import (
     _NEGATIVE,
     _POSITIVE,
@@ -109,7 +110,7 @@ def _trial_path(value: object, root: Path | None) -> Path:
     if os.path.basename(value) in ("", ".", ".."):
         raise ValueError("音频路径须指向文件")
     value.encode("utf-8")
-    path = Path(value)
+    path = raw_path(value)
     return root / path if root is not None and not path.is_absolute() else path
 
 
@@ -177,8 +178,8 @@ def load_trial_list(
         limit = integer(limit, "limit")
         if limit < 1:
             raise ValueError("limit 必须是正整数")
-    source = Path(path)
-    root = Path(dataset_root) if dataset_root is not None else None
+    source = io_path(raw_path(path))
+    root = raw_path(dataset_root) if dataset_root is not None else None
     suffix = source.suffix.lower()
     trials = []
     first = True

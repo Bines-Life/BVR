@@ -13,7 +13,7 @@ from typing import Any, cast
 import numpy as np
 import soundfile as sf
 
-from .._paths import existing_path
+from .._paths import existing_path, io_path, raw_path
 from ..audio import load_audio, normalize_level
 from ..config import EngineConfig
 from ..decomposer import Decomposer, DecompositionConfig
@@ -158,7 +158,7 @@ def _cmd_evaluate_speaker(
     output_file = NewOutput(args.out) if args.out is not None else None
     p_target = _prior(args.p_target)
     trials = load_trial_list(
-        trial_manifest(args.trials).requested,
+        trial_manifest(args.trials).access,
         dataset_root=args.root,
         limit=args.limit,
     )
@@ -180,7 +180,9 @@ def _cmd_evaluate_speaker(
     )
     response_directory = getattr(args, "room_responses", None)
     response_root = (
-        Path(response_directory).expanduser().resolve() if response_directory else None
+        io_path(raw_path(response_directory).expanduser()).resolve()
+        if response_directory
+        else None
     )
     room_responses = (
         tuple(
@@ -318,7 +320,9 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
         hypothesis = parse_rttm(args.hypothesis)
     else:
         # 没有提供系统 RTTM 时，从 `bvr decompose` 的 timeline.json 还原话轮。
-        timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8-sig"))
+        timeline = json.loads(
+            io_path(raw_path(args.timeline)).read_text(encoding="utf-8-sig")
+        )
         hypothesis = timeline_to_turns(timeline)
     metrics = diarization_metrics(
         reference,
@@ -352,7 +356,7 @@ def _asr_input_path(value: str, *, project: bool = False) -> Path:
     if not value:
         raise ValueError("评测输入路径不能为空")
     try:
-        path, state = existing_path(Path(value).expanduser())
+        path, state = existing_path(raw_path(value).expanduser())
         if project and stat.S_ISDIR(state.st_mode):
             path, state = existing_path(path / "timeline.asr.json")
         elif os.path.basename(value) in ("", ".", ".."):
@@ -434,7 +438,7 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
 
         def check_parent() -> None:
             if output_paths(requested)[1] != target or not target.parent.samefile(
-                requested.parent
+                io_path(requested.parent)
             ):
                 raise ValueError("输出目录已更改，停止发布")
             if not os.path.samestat(target.parent.lstat(), parent):

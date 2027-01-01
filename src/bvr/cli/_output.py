@@ -10,7 +10,7 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import IO
 
-from .._paths import resolve_directory
+from .._paths import absolute_path, directory_anchor, raw_path, resolve_directory
 
 
 def _directory(path: Path) -> Path:
@@ -36,7 +36,7 @@ def output_paths(path: str | Path) -> tuple[Path, Path]:
     if os.path.basename(path) in ("", ".", "..") or "\0" in os.fspath(path):
         raise ValueError("输出路径必须指向文件")
     try:
-        source = Path(path)
+        source = raw_path(path)
         parts = source.parts
         if not source.anchor and parts and parts[0].startswith("~"):
             if len(parts) == 1:
@@ -51,7 +51,7 @@ def output_paths(path: str | Path) -> tuple[Path, Path]:
             if (os.name == "nt" and not home.is_absolute()) or not home.is_dir():
                 raise ValueError(f"用户主目录不存在或不可用：{parts[0]}")
             source = home.joinpath(*parts[1:])
-        requested = source.absolute()
+        requested = absolute_path(source)
     except RuntimeError as exc:
         raise ValueError(f"无法解析输出路径：{path}") from exc
     return requested, _directory(requested.parent) / requested.name
@@ -72,15 +72,7 @@ class NewOutput:
 
         # 缺失的普通尾目录在推理成功后再创建。锚定最深的已有目录，
         # 避免同一路径在推理期间被改名后重新创建。
-        self._anchor = parent
-        while True:
-            try:
-                self._state = self._anchor.stat()
-                break
-            except FileNotFoundError:
-                if self._anchor == self._anchor.parent:
-                    raise
-                self._anchor = self._anchor.parent
+        self._anchor, self._state = directory_anchor(parent)
 
     def _check_parent(self) -> None:
         parent = _directory(self._requested.parent)

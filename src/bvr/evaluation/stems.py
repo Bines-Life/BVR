@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .._paths import io_path
 from ..audio import load_audio
 from ..errors import AudioLoadError
 from .separation import si_sdr
@@ -87,6 +88,7 @@ def evaluate_project_stems(project: Path, references: list[Path]) -> dict:
     """
     if not references:
         raise ValueError("至少需要一条参考轨")
+    project = io_path(project)
     timeline = json.loads((project / "timeline.json").read_text(encoding="utf-8"))
     if not isinstance(timeline, dict) or not isinstance(timeline.get("tracks"), list):
         raise AudioLoadError("工程的 timeline.json 缺少 tracks 列表")

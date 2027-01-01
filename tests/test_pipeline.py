@@ -418,7 +418,9 @@ def test_link_then_parent_is_resolved_once_for_staging_and_cleanup(
         assert not (real / "新工程").exists()
     else:
         result = BVRPipeline().process("input.wav", target)
-        output = alias / ".." / "新工程"
+        # Win32 的原生 open/samefile 会先折叠 ..，按链接的真实父级读回。
+        parent = alias.resolve(strict=True).parent if os.name == "nt" else alias / ".."
+        output = parent / "新工程"
         assert output.samefile(real / "新工程")
         assert json.loads((output / "timeline.asr.json").read_text("utf-8")) == result
     assert not list(real.glob(".bvr-*")) and list(local.iterdir()) == [alias]
@@ -447,12 +449,15 @@ def test_parent_alias_cannot_redirect_publication(engines, tmp_path, restore):
     engines[1].return_value.transcribe_project.side_effect = redirect
     if restore:
         BVRPipeline().process("input.wav", target)
-        assert target.samefile(real / "project")
+        output = alias.resolve(strict=True).parent / "project" if os.name == "nt" else target
+        assert output.samefile(real / "project")
+        assert (output / "timeline.asr.json").is_file()
     else:
         with pytest.raises(BvrError, match="已更改"):
             BVRPipeline().process("input.wav", target)
         assert not (real / "project").exists()
     assert list(occupied.iterdir()) == [note] and note.read_bytes() == b"keep"
+    assert not (local / "project").exists()
     assert not list(real.glob(".bvr-*")) and not list(local.glob(".bvr-*"))
 
 
