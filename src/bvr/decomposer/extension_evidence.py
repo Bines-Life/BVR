@@ -12,6 +12,18 @@ from .shift_consensus import one_dominant_stream
 from .sung_evidence import correlation
 from .types import _SpeechCandidate
 
+_SHORT = 160  # 16 kHz 的 10 ms
+
+
+def _short_sums(values: np.ndarray) -> np.ndarray:
+    """10 ms 窗逐样本滑动，避免弱插话恰好跨过检查格而被相邻强声掩盖。"""
+    # 每个滑窗等于一块的后缀加下一块的前缀。避免相减两个长前缀，
+    # 否则响亮峰值之后的短促弱声可能因浮点精度损失而归零。
+    blocks = np.pad(values, (0, -len(values) % _SHORT)).reshape(-1, _SHORT)
+    sums = np.cumsum(blocks[:, ::-1], axis=1, dtype=np.float64)[:, ::-1]
+    sums[:-1, 1:] += np.cumsum(blocks[1:, :-1], axis=1, dtype=np.float64)
+    return sums.ravel()[: max(0, len(values) - _SHORT + 1)]
+
 
 def _wave(y: np.ndarray, shape: tuple[int, ...]) -> bool:
     return (
@@ -19,7 +31,8 @@ def _wave(y: np.ndarray, shape: tuple[int, ...]) -> bool:
         and not np.ma.isMaskedArray(y)
         and y.shape == shape
         and y.dtype.kind == "f"
-        and bool(np.isfinite(y).all())
+        # 拒绝非有限值以及足以让波形能量在 float64 中溢出的幅度。
+        and bool(np.max(np.abs(y)) < np.sqrt(np.finfo(np.float64).max / y.size))
     )
 
 
@@ -54,7 +67,7 @@ def _claimed(track: _SpeechCandidate, rate: int) -> np.ndarray:
 
 def _extensions(
     old: _SpeechCandidate, candidate: _SpeechCandidate, rate: int
-) -> list[slice]:
+) -> tuple[list[slice], np.ndarray]:
     y = candidate.audio.astype(np.float64)
     power = np.square(y)
     # 使用工程选区确定增量，不让旧轨在选区外残留的非零底噪挡住复核。
@@ -67,20 +80,48 @@ def _extensions(
     # 分别检查瞬态、音节和连续语音。各档沿用同窗长的峰功率门槛，
     # 防止短词与其余静音一起平均后被长窗忽略。
     spans: list[slice] = []
+    short = np.empty(0, dtype=np.intp)
     for ms in (10, 80, 320):
         width = round(ms * rate / 1000)
+        # 峰功率仍按照原来的半重叠参考窗计算，逐样本复核不提高门槛。
         peak = max(power[s].mean() for s in _windows(0, len(y), width))
         if not 0 < peak < np.inf:
             raise ValueError("缺少可用的候选语音")
         if np.any(power[~selected] > 1e-4 * peak):
             raise ValueError("候选语音超出声明片段")
+        if ms == 10:
+            short = np.flatnonzero(
+                (_short_sums(added) == width)
+                & (_short_sums(power) > 1e-4 * peak * width)
+            )
         for start, end in gaps:
+            if ms == 10 and end - start >= width:
+                continue
             spans.extend(
                 s
                 for s in _windows(int(start), int(end), width)
                 if power[s].mean() > 1e-4 * peak
             )
-    return spans
+    return spans, short
+
+
+def _weakest_spans(
+    target: np.ndarray, main: np.ndarray, other: np.ndarray, starts: np.ndarray
+) -> list[slice]:
+    # one_dominant_stream 分别限制主槽幅度下界、副槽幅度上界、同向相关下界。
+    # 逐样本计算三项相对值，将各自最弱的实窗交给原判据，减少重复范数计算。
+    energy = _short_sums(target * target)[starts]
+    primary = _short_sums(main * main)[starts]
+    secondary = _short_sums(other * other)[starts]
+    dot = _short_sums(main * target)[starts]
+    if np.any(primary <= secondary):
+        return []
+    worst = (
+        np.argmin(primary / energy),
+        np.argmax(secondary / energy),
+        np.argmin(dot / (np.sqrt(primary) * np.sqrt(energy))),
+    )
+    return [slice(i, i + _SHORT) for i in starts[list(worst)]]
 
 
 def confirms_extensions(
@@ -105,10 +146,10 @@ def confirms_extensions(
     ):
         return False
     try:
-        spans = _extensions(old, candidate, rate)
+        spans, short = _extensions(old, candidate, rate)
     except (ValueError, TypeError, OverflowError):
         return False
-    if not spans:
+    if not spans and not short.size:
         return True
     if separator is None or not callable(getattr(separator, "separate_cached", None)):
         return False
@@ -139,5 +180,10 @@ def confirms_extensions(
             )
         ):
             return False
+        if short.size:
+            worst = _weakest_spans(target, view[lead], view[rival], short)
+            if not worst:
+                return False
+            spans.extend(worst)
         views.append(view)
     return all(one_dominant_stream([v[:, s] for v in views], target[s]) for s in spans)

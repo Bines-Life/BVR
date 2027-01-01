@@ -5,11 +5,19 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from bvr.decomposer.extension_evidence import confirms_extensions
+from bvr.decomposer.extension_evidence import _short_sums, confirms_extensions
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.errors import ModelError
 
 RATE = 16_000
+
+
+@pytest.mark.parametrize("length", [159, 160, 161, 319, 320, 321, 16079])
+def test_short_window_sums_retain_the_quiet_tail_after_a_peak(length):
+    values = np.full(length, 1e-24)
+    values[0] = 1
+    expected = [values[i : i + 160].sum() for i in range(length - 159)]
+    np.testing.assert_allclose(_short_sums(values), expected, rtol=1e-13, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -72,6 +80,38 @@ def test_low_level_short_extension_requires_a_witness_even_when_320ms_is_quiet(t
     assert confirms_extensions(Witness(), old, proposed)
     tail[-1280:] = 0.1 * 10 ** (-45 / 20)
     assert confirms_extensions(None, old, proposed)
+
+
+@pytest.mark.parametrize("offset", [20, 40, 60])
+@pytest.mark.parametrize("fault", ["switch", "lost", "overlap", "phase", "quiet"])
+def test_weak_10ms_extension_between_louder_frames(tracks, offset, fault):
+    old, new = tracks
+    voice = np.full(2 * RATE, 0.05)
+    old = replace(old, audio=voice.copy(), clips=((0, 1, 1),))
+    old.audio[RATE:] = 0
+    start = 22560 + offset
+    if fault == "quiet":
+        voice[RATE:] = 0
+    voice[start : start + 160] = 0.05 * 10 ** ((-39 if fault == "quiet" else -35) / 20)
+    proposed = replace(new, audio=voice)
+
+    def conflict(n, pair):
+        if n != 2:
+            return pair
+        burst = slice(start + 12800, start + 12800 + 160)
+        if fault == "switch":
+            pair[:, burst] = pair[::-1, burst]
+        elif fault == "lost":
+            pair[0, burst] *= 0.80
+        elif fault == "overlap":
+            pair[1, burst] = pair[0, burst] * 0.15
+        else:
+            pair[0, burst] *= -1
+        return pair
+
+    assert confirms_extensions(Witness(), old, proposed)
+    separator = None if fault == "quiet" else Witness(conflict)
+    assert not confirms_extensions(separator, old, proposed)
 
 
 @pytest.fixture
@@ -147,6 +187,7 @@ def test_any_new_span_can_reveal_another_voice_including_last_window(
         "duplicate",
         "no_agreement",
         "bad_tail",
+        "overflow",
         "nan",
         "mask",
         "missing",
@@ -174,6 +215,8 @@ def test_invalid_or_conflicting_evidence_cannot_authorize_a_word(tracks, fault):
             pair[0, loc] = np.roll(pair[0, loc], 100)
         elif fault == "bad_tail":
             pair[1, -1] = np.inf
+        elif fault == "overflow":
+            return np.sign(pair) * np.finfo(np.float64).max
         elif fault == "nan":
             pair[0, loc] = np.nan
         elif fault == "mask":
@@ -222,6 +265,7 @@ def test_cannot_hide_extra_audio_by_reusing_old_selection(tracks):
         new.audio[:, None],
         new.audio.astype(int),
         new.audio * np.nan,
+        np.sign(new.audio) * np.finfo(np.float64).max,
     ):
         assert not confirms_extensions(witness, old, replace(new, audio=bad))
         assert not confirms_extensions(witness, replace(old, audio=bad), new)
