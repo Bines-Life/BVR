@@ -72,6 +72,9 @@ class SoundscapeAnalyzer:
         # 可选的逐帧进度回调，每算完一帧回调一次 `(已完成帧数, 总帧数)`喵。
         self.progress = progress
 
+    def _family_scores(self, probabilities: dict[str, float]) -> dict[str, float]:
+        return family_scores(probabilities)
+
     def frames(
         self,
         samples: np.ndarray,
@@ -129,7 +132,7 @@ class SoundscapeAnalyzer:
                 )
             ):
                 raise ValueError("导出背景的标签概率无效")
-            scores = family_scores(probabilities)
+            scores = self._family_scores(probabilities)
             # speech 单独拎出来汇报，不参与后面「非语音 family」的竞争。
             speech = scores.pop("speech")
             family, confidence = max(scores.items(), key=lambda item: item[1])

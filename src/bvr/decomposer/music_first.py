@@ -44,6 +44,7 @@ from .music_first_turns import (
     _signal_residual_ratio,
     _split_music_first_speech_regions,
 )
+from .music_gap_warning import MusicGapAnalyzer
 from .spoken_music import spoken_turn
 from .types import (
     _MusicFirstState,
@@ -92,7 +93,8 @@ class MusicFirstMixin(_DecomposerContext):
                 f"扫描音频帧 {done}/{total}",
             )
 
-        analyzer = SoundscapeAnalyzer(
+        analyzer_type = MusicGapAnalyzer if cfg.single == "all" else SoundscapeAnalyzer
+        analyzer = analyzer_type(
             semantic,
             window_seconds=cfg.event_window_seconds,
             hop_seconds=cfg.event_hop_seconds,
@@ -454,6 +456,8 @@ class MusicFirstMixin(_DecomposerContext):
             music_intervals=music_intervals,
             unclassified_intervals=unclassified_intervals,
             mixture_frames=mixture_frames,
+            mixture_labels_valid=isinstance(analyzer, MusicGapAnalyzer)
+            and analyzer.labels_valid,
             vocal_music_confidence=vocal_music_confidence,
             music_confidence=float(np.mean(strong_music_scores)),
             reconstruction_error=reconstruction_error,

@@ -1,6 +1,6 @@
 """配乐下的漏录提示只依赖同一处未认领的对白证据。"""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 
 from bvr import Decomposer, DecompositionConfig
-from bvr.decomposer.music_gap_warning import missed_dialogue
+from bvr.decomposer.music_gap_warning import MusicGapAnalyzer, missed_dialogue
 from bvr.decomposer.types import _MusicFirstState, _RenderedTrack
 from bvr.errors import ModelError
-from bvr.soundscape import SoundscapeFrame
+from bvr.soundscape import SoundscapeAnalyzer, SoundscapeFrame
 from bvr.timeline import RenderMode, TimelineClip, TrackKind
 from bvr.vad import SpeechSegment
 
@@ -86,6 +86,8 @@ def test_only_real_unclaimed_audio_reaches_vad(scene):
         {"speech_probability": 0.649},
         {"speech_probability": float("nan")},
         {"confidence": float("nan")},
+        {"family": "singing"},
+        {"events": (("Singing", 0.96),)},
         {"scores": (("music", 0.649), ("singing", 0.01))},
         {"scores": (("music", 1), ("singing", 0.10))},
         {"scores": (("music", 1), ("singing", 0), ("animal", 0.75))},
@@ -120,6 +122,7 @@ def test_both_observations_must_support_same_time(scene, which, change):
         "reversed",
         "after end",
         "silent",
+        "direct current",
         "extra sample",
         "threshold",
         "song",
@@ -152,6 +155,8 @@ def test_ineligible_cases_skip_the_detector(scene, reason):
         tracks[0] = replace(tracks[0], clips=(TimelineClip(3000, 3001),))
     elif reason == "silent":
         scene[3][:] = scene[4][:] = 0
+    elif reason == "direct current":
+        scene[3][:] = scene[4][:] = 0.02
     elif reason == "extra sample":
         frames[-1] = state.mixture_frames[-1] = replace(frames[-1], end=3 + 1 / RATE)
     elif reason == "threshold":
@@ -196,6 +201,10 @@ def test_physical_level_and_unpadded_last_sample(scene, gain, dbfs, expected):
         ModelError("vad"),
         OSError("vad"),
         RuntimeError("vad"),
+        IndexError("vad"),
+        KeyError("vad"),
+        AttributeError("vad"),
+        FloatingPointError("vad"),
     ],
 )
 def test_missing_or_invalid_voice_evidence_does_not_warn(scene, bad):
@@ -212,18 +221,15 @@ def test_host_error_is_not_a_detector_failure(scene):
     scene[0]._segmenter.segments.assert_not_called()
 
 
-@pytest.mark.parametrize("old_warning", [False, True])
-def test_reuses_existing_labels_and_reports_once(scene, monkeypatch, old_warning):
-    d, tracks, frames, mixture, residual, gain = scene
-    d._semantic = object()
-    d._extractor = None
-    d._music_first_state = _MusicFirstState(
+def _fitted_state(mixture, residual, frames):
+    return _MusicFirstState(
         vocals_scaled=mixture - residual,
         accompaniment_scaled=residual,
         vocal_music_intervals=(),
         music_intervals=((0, 3),),
         unclassified_intervals=(),
         mixture_frames=tuple(frames),
+        mixture_labels_valid=True,
         vocal_music_confidence=0,
         music_confidence=0.96,
         reconstruction_error=0.01,
@@ -231,6 +237,14 @@ def test_reuses_existing_labels_and_reports_once(scene, monkeypatch, old_warning
         speech_turns=3,
         background_models=("spleeter", "audio-tagger"),
     )
+
+
+@pytest.mark.parametrize("old_warning", [False, True])
+def test_reuses_existing_labels_and_reports_once(scene, monkeypatch, old_warning):
+    d, tracks, frames, mixture, residual, gain = scene
+    d._semantic = object()
+    d._extractor = None
+    d._music_first_state = _fitted_state(mixture, residual, frames)
     if old_warning:
         frames = [replace(f, confidence=0.2, scores=(("music", 0.2),)) for f in frames]
     labels = Mock(return_value=frames)
@@ -241,3 +255,51 @@ def test_reuses_existing_labels_and_reports_once(scene, monkeypatch, old_warning
     assert warnings == ["possible_unresolved_speech_in_background"]
     labels.assert_called_once_with(residual, RATE)
     assert d._segmenter.segments.call_count == (0 if old_warning else 2)
+
+
+@pytest.mark.parametrize("which", ["mix", "background"])
+@pytest.mark.parametrize("singing", [0.02, 0.10, None, np.nan, -0.80, -np.inf, False])
+def test_missing_or_invalid_raw_singing_score_cannot_become_a_zero(
+    scene, singing, which
+):
+    d, tracks, frames, mixture, residual, gain = scene
+    probabilities = {"Music": 0.96, "Speech": 0.85}
+    # 让原始的歌声分数落在前五个标签外，不能只凭 events 判断。
+    probabilities.update({f"noise {i}": 0.15 for i in range(5)})
+    if singing is not None:
+        probabilities["Singing"] = singing
+    good = {"Music": 0.96, "Speech": 0.85, "Singing": 0.02}
+    primary, background = (
+        (probabilities, good) if which == "mix" else (good, probabilities)
+    )
+    d._semantic = SimpleNamespace(
+        probabilities=Mock(side_effect=[primary] * 3 + [background] * 3)
+    )
+    d._extractor = None
+    analyzer = MusicGapAnalyzer(d._semantic)
+    frames = analyzer.frames(mixture, RATE)
+    d._music_first_state = replace(
+        _fitted_state(mixture, residual, frames),
+        mixture_labels_valid=analyzer.labels_valid,
+    )
+    rendered, warnings = d._background_tracks(
+        residual, mixture, gain, 3.0, speech_tracks=tracks
+    )
+    assert rendered[0].kind == TrackKind.BACKGROUND
+    assert d._semantic.probabilities.call_count == 6
+    assert bool(warnings) == (singing == 0.02)
+    assert d._segmenter.segments.call_count == (2 if singing == 0.02 else 0)
+
+
+@pytest.mark.parametrize("bad", [np.nan, 1.1, -0.8])
+def test_validation_never_changes_public_frames(scene, bad):
+    raw = {"Speech": 0.85, "Music": 0.96, "Singing": 0.02, "Cat": bad}
+    assessor = SimpleNamespace(probabilities=Mock(return_value=raw))
+    check = MusicGapAnalyzer(assessor)
+    frames = check.frames(scene[3])
+    assert not check.labels_valid
+    assert assessor.probabilities.call_count == len(frames)
+    old = SoundscapeAnalyzer(assessor).frames(scene[3])
+    assert frames == old
+    assert [asdict(f) for f in frames] == [asdict(f) for f in old]
+    assert MusicGapAnalyzer(assessor).labels_valid

@@ -9,11 +9,37 @@ import numpy as np
 from .._audio_clock import finite_real, integer
 from ..audio import rms_dbfs
 from ..errors import ModelError
-from ..soundscape import SoundscapeFrame
+from ..soundscape import SoundscapeAnalyzer, SoundscapeFrame
 from ..timeline import TrackKind
 from ..vad import SpeechSegment
 from .context import _DecomposerContext
 from .types import _RenderedTrack
+
+
+class MusicGapAnalyzer(SoundscapeAnalyzer):
+    """只对可能触发配乐提示的帧留一个可信性标志，不改变事件分数。"""
+
+    labels_valid = True
+
+    def _family_scores(self, probabilities: dict[str, float]) -> dict[str, float]:
+        scores = super()._family_scores(probabilities)
+        if not self.labels_valid or scores["speech"] < 0.65 or scores["music"] < 0.65:
+            return scores
+        # 大类取 max(0, p)，歌声的负数或 NaN 会与真实的低分混淆。
+        try:
+            self.labels_valid = {
+                "Speech",
+                "Music",
+                "Singing",
+            } <= probabilities.keys() and all(
+                isinstance(label, str)
+                and label.strip()
+                and 0 <= finite_real(p, "标签概率") <= 1
+                for label, p in probabilities.items()
+            )
+        except (ValueError, TypeError, OverflowError):
+            self.labels_valid = False
+        return scores
 
 
 def _speech_with_music(frame: SoundscapeFrame) -> bool:
@@ -21,12 +47,21 @@ def _speech_with_music(frame: SoundscapeFrame) -> bool:
     scores = dict(frame.scores)
     speech = finite_real(frame.speech_probability, "语音概率")
     return (
-        len(scores) == len(frame.scores)
+        frame.family != "singing"
+        and len(scores) == len(frame.scores)
         and 0 <= finite_real(frame.confidence, "非语音概率") <= 1
-        and all(0 <= finite_real(v, "标签概率") <= 1 for v in scores.values())
+        and all(
+            isinstance(k, str) and k.strip() and 0 <= finite_real(v, "标签概率") <= 1
+            for k, v in scores.items()
+        )
         and 0.65 <= speech <= 1
         and scores.get("music", 0) >= 0.65
         and scores.get("singing", 1) < 0.10
+        and all(
+            0 <= finite_real(v, "歌声概率") < 0.10
+            for k, v in frame.events
+            if k == "Singing"
+        )
         and all(k == "music" or speech > v + 0.10 for k, v in scores.items())
     )
 
@@ -116,6 +151,7 @@ def missed_dialogue(
             audio = residual[start:end]
             if (
                 not np.isfinite(audio).all()
+                or np.ptp(audio) == 0
                 or np.max(np.abs(audio)) < gain * 10 ** (-55.0 / 20)
                 or not np.array_equal(audio, mixture[start:end])
                 or any(np.any(t.audio[start:end]) for t in tracks)
@@ -128,6 +164,18 @@ def missed_dialogue(
             )
             try:
                 segments = engine._segmenter.segments(audio.copy(), rate)
+            except (
+                ModelError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+                ArithmeticError,
+                AttributeError,
+                LookupError,
+            ):
+                return False
+            try:
                 last = 0
                 for seg in segments:
                     if not isinstance(seg, SpeechSegment):
@@ -140,14 +188,7 @@ def missed_dialogue(
                     level = rms_dbfs(audio[a:b] / gain)
                     if level is not None and level >= -55.0:
                         count += b - a
-            except (
-                ModelError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                ValueError,
-                OverflowError,
-            ):
+            except (TypeError, ValueError, OverflowError):
                 return False
             if count / rate >= minimum:
                 return True
