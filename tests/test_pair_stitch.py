@@ -1,0 +1,266 @@
+"""双路盲拼只使用合成波形，不加载分离器、声纹或 ASR 模型。"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from bvr.errors import BvrError, ModelError, PairSeparationError
+from bvr.separation._pair_stitch import stitch_pair, window_starts
+
+SIZE = 64000
+STEP = 32000
+
+
+def _pair(n=SIZE + STEP):
+    # 两路独立且电平不同。首尾保留非零印记以发现错一采样和补零回卷。
+    y = np.random.default_rng(641).uniform(-0.15, 0.15, (2, n)).astype("f")
+    y[1] *= 0.25
+    y[:, 0] = [0.1, -0.02]
+    y[:, -1] = [-0.1, 0.03]
+    return y
+
+
+def _windows(y):
+    for i, at in enumerate(window_starts(y.shape[1])):
+        audio = y[:, at : at + SIZE]
+        z = np.pad(audio, ((0, 0), (0, SIZE - audio.shape[1])))
+        yield at, z * (75, 0.5, 10)[i % 3]
+
+
+@pytest.mark.parametrize(
+    "n,expected",
+    [
+        (1, (0,)),
+        (63999, (0,)),
+        (64000, (0,)),
+        (64001, (0, 1)),
+        (95999, (0, 31999)),
+        (96000, (0, 32000)),
+        (96001, (0, 16000, 32001)),
+        (121969, (0, 28984, 57969)),
+    ],
+)
+def test_window_clock(n, expected):
+    assert window_starts(np.int64(n)) == expected
+
+
+def test_long_clock_keeps_exact_integer_end():
+    n = 2**31 + 917
+    starts = window_starts(n)
+    assert starts[0] == 0 and starts[-1] + SIZE == n
+    assert np.all((np.diff(starts) > 0) & (np.diff(starts) <= STEP))
+
+
+@pytest.mark.parametrize(
+    "n", [True, np.bool_(True), 0, -1, 50.5, 10**90, np.timedelta64(3, "ns")]
+)
+def test_invalid_lengths(n):
+    with pytest.raises(PairSeparationError):
+        window_starts(n)
+
+
+@pytest.mark.parametrize(
+    "n", [5120, 15999, 63999, SIZE, SIZE + 1, 95999, 96000, 96001, 196000]
+)
+def test_common_calibration_and_anonymous_slots_with_reused_buffer(n):
+    y = _pair(n)
+    x = y.sum(axis=0)
+    x.setflags(write=False)
+    buffer = np.empty((2, SIZE * 2), dtype=">f4")[:, ::-2]
+
+    def windows():
+        for i, (at, z) in enumerate(_windows(y)):
+            buffer[:] = z[::-1] if i % 2 else z
+            buffer[:, n:] = 1e30  # 只有真实样本可以左右校准
+            value = buffer.view()
+            value.setflags(write=False)
+            yield at, value
+
+    a, b = stitch_pair(x, windows())
+    assert a.shape == b.shape == (n,) and a.dtype == b.dtype == np.float32
+    assert not np.shares_memory(a, b) and not np.shares_memory(a, x)
+    assert not np.shares_memory(a, buffer)
+    np.testing.assert_allclose([a, b], y, atol=2e-8)
+    np.testing.assert_allclose(a + b, x, atol=3e-8)
+    np.testing.assert_array_equal(x, y.sum(axis=0))
+
+
+def test_one_continuing_waveform_is_enough_to_align():
+    y = _pair()
+    y[0, STEP:SIZE] = 0.0
+    windows = [(at, v if at else v[::-1]) for at, v in _windows(y)]
+    result = stitch_pair(y.sum(axis=0), windows)
+    np.testing.assert_allclose(result, y[::-1], atol=2e-8)
+
+
+@pytest.mark.parametrize("n", [0, 1, 399, 5119])
+def test_short_input_never_consumes_windows(n):
+    def invalid():
+        raise AssertionError("不应读取模型")
+        yield
+
+    with pytest.raises(PairSeparationError):
+        stitch_pair(np.ones(n, "f"), invalid())
+
+
+@pytest.mark.parametrize("value", [0.0, 0.1, 1.1, np.nan, np.inf])
+def test_bad_input_rejected_before_iteration(value):
+    x = _pair(SIZE)[0]
+    if value in (0.0, 0.1):
+        x.fill(value)
+    else:
+        x[0] = value
+    with pytest.raises(PairSeparationError):
+        stitch_pair(x, iter(()))
+
+
+@pytest.mark.parametrize(
+    "kind", ["one", "same", "dc", "spike", "quiet", "cancel", "tiny", "pulse-train"]
+)
+def test_reject_insufficient_independent_signal(kind):
+    y = _pair()
+    if kind == "one":
+        y[1] = 0
+    elif kind == "same":
+        y[1] = y[0] * 0.2
+    elif kind == "dc":
+        y[1] = 0.025
+    elif kind == "spike":
+        y[1] = 0
+        y[1, -1] = 0.5
+    elif kind == "quiet":
+        y[1] *= 0.01
+    elif kind == "tiny":
+        y *= 1e-15
+    elif kind == "pulse-train":
+        y[:] = 0
+        y[0, ::640] = 0.1
+        y[1, 320::640] = 0.1
+    else:
+        y[1] -= y[0] * 0.99
+    with pytest.raises(PairSeparationError):
+        stitch_pair(y.sum(axis=0), _windows(y))
+
+
+@pytest.mark.parametrize("kind", ["silence", "dc", "faint", "brief", "duplicate"])
+def test_no_blind_assignment_when_overlap_is_uninformative(kind):
+    y = _pair()
+    common = y[:, STEP:SIZE]
+    if kind == "silence":
+        common[:] = 0
+    elif kind == "dc":
+        common[:] = 0.005
+    elif kind == "faint":
+        common *= 0.005
+    elif kind == "brief":
+        common[:, 4480:] = 0.0
+    else:
+        common[1] = common[0]
+    windows = [(at, z[::-1] if at else z) for at, z in _windows(y)]
+    with pytest.raises(PairSeparationError, match="共同信号"):
+        stitch_pair(y.sum(axis=0), windows)
+
+
+@pytest.mark.parametrize("offset", [0, 160, 378, STEP // 2, STEP - 640])
+def test_short_role_swap_vetoes_correct_whole_window(offset):
+    y = _pair()
+    windows = list(_windows(y))
+    z = windows[-1][1]
+    z[:, offset : offset + 640] = z[::-1, offset : offset + 640]
+    with pytest.raises(PairSeparationError, match="相互矛盾"):
+        stitch_pair(y.sum(axis=0), windows)
+
+
+@pytest.mark.parametrize("at", [0, SIZE // 2, SIZE - 640])
+def test_missing_real_samples_or_local_cancellation(at):
+    y = _pair(SIZE)
+    for mode in ("blank", "cancel"):
+        z = y.copy()
+        fragment = z[:, at : at + 640]
+        if mode == "blank":
+            fragment[:] = 0.0
+        else:
+            fragment[0] += 0.30 * np.tile([1, -1], 320)
+            fragment[1] -= 0.30 * np.tile([1, -1], 320)
+        with pytest.raises(PairSeparationError, match="局部"):
+            stitch_pair(y.sum(axis=0), [(0, z)])
+
+
+@pytest.mark.parametrize("gain", [0, -1, -75, 1e-20])
+def test_invalid_common_gain(gain):
+    y = _pair(SIZE)
+    with pytest.raises(PairSeparationError):
+        stitch_pair(y.sum(axis=0), [(0, gain * y)])
+
+
+def test_reject_overshoot_without_clipping_or_silent_rescaling():
+    y = _pair(SIZE)
+    y[:, 1] = [1.1, -0.25]
+    with pytest.raises(PairSeparationError, match="幅度"):
+        stitch_pair(y.sum(axis=0), [(0, y)])
+
+
+def test_reject_missing_duplicate_excess_or_malformed_windows():
+    y = _pair()
+    x = y.sum(axis=0)
+    first, second = list(_windows(y))
+    bad = [[], [first], [first, first], [second, first], [first, second, ()]]
+    bad.extend([[(at, first[1]), second] for at in [False, np.bool_(False), 0.0, 1]])
+    for item in bad:
+        with pytest.raises(PairSeparationError):
+            stitch_pair(x, iter(item))
+
+
+def test_reject_malformed_estimates_including_padding():
+    y = _pair(15999)
+    z = next(_windows(y))[1]
+    for raw in (z[0], z[:, :15999], z.T, z.astype(float), np.ma.array(z), None):
+        with pytest.raises(PairSeparationError):
+            stitch_pair(y.sum(axis=0), [(0, raw)])
+    z[0, -1] = np.nan
+    with pytest.raises(PairSeparationError):
+        stitch_pair(y.sum(axis=0), [(0, z)])
+
+
+def test_model_exception_preserved_after_first_window():
+    y = _pair()
+    problem = ModelError("session")
+
+    def windows():
+        yield next(_windows(y))
+        raise problem
+
+    assert issubclass(PairSeparationError, BvrError)
+    with pytest.raises(ModelError) as exc:
+        stitch_pair(y.sum(axis=0), windows())
+    assert exc.value is problem
+
+
+def test_dc_cancellation_cannot_be_hidden_by_centering():
+    y = _pair(SIZE)
+    fake = y.copy()
+    fake[0] += 0.3
+    fake[1] -= 0.3
+    with pytest.raises(PairSeparationError, match="抵消"):
+        stitch_pair(y.sum(axis=0), [(0, fake)])
+
+
+def test_same_artifact_in_silent_overlap_cannot_be_an_anchor():
+    y = _pair()
+    y[1] *= 4
+    y[:, STEP:SIZE] = 0
+    x = y.sum(axis=0)
+    y[0, STEP:SIZE] = np.tile([-0.011, 0.011], STEP // 2)
+    with pytest.raises(PairSeparationError, match="共同信号"):
+        stitch_pair(x, _windows(y))
+
+
+def test_whole_silent_windows_only_allowed_at_edges():
+    y = _pair(3 * SIZE)
+    y[:, :SIZE] = 0
+    y[:, -SIZE:] = 0
+    np.testing.assert_allclose(stitch_pair(y.sum(axis=0), _windows(y)), y, atol=2e-8)
+    shifted = np.roll(y, SIZE + STEP, axis=1)
+    with pytest.raises(PairSeparationError):
+        stitch_pair(shifted.sum(axis=0), _windows(shifted))

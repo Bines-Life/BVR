@@ -1,0 +1,208 @@
+"""在原始采样时钟上复原双路估计的电平，按重叠区波形确定匿名槽位。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+import numpy as np
+
+from ..errors import PairSeparationError
+
+_WINDOW = 64000
+_STEP = _WINDOW // 2
+_FRAME = 320  # 16 kHz 下 20 ms；任意 40 ms 的换位至少有一帧完全落在其中。
+_SUPPORT = 16  # 至少 320 ms，不重复累计相交帧
+
+
+def _integer(value: object) -> bool:
+    return isinstance(value, (int, np.integer)) and not isinstance(
+        value, (bool, np.timedelta64)
+    )
+
+
+def window_starts(n: int) -> tuple[int, ...]:
+    """首尾对齐，至多每两秒起一窗。只有不足四秒的录音需要补零。"""
+    # 两路 float64 累加缓冲的字节数必须能用 np.intp 表示。
+    if not _integer(n) or not 0 < int(n) <= np.iinfo(np.intp).max // 16:
+        raise PairSeparationError("双路分离需要正整数采样数")
+    last = int(n) - _WINDOW
+    if last <= 0:
+        return (0,)
+    steps = (last + _STEP - 1) // _STEP
+    return tuple(round(i * last / steps) for i in range(steps + 1))
+
+
+def _valid(data: np.ndarray, shape: tuple[int, ...]) -> bool:
+    return (
+        issubclass(type(data), np.ndarray)
+        and not np.ma.isMaskedArray(data)
+        and data.shape == shape
+        and data.dtype.kind == "f"
+        and data.itemsize == 4
+        and bool(np.isfinite(data).all())
+    )
+
+
+def _calibrate(x: np.ndarray, raw: np.ndarray) -> np.ndarray:
+    # 只拟合一个正增益，保持两路之间的相对响度；补零区不参与拟合。
+    pair = raw[:, : len(x)].astype(np.float64, subok=False)
+    mix = pair.sum(axis=0)
+    energy = float(mix @ mix)
+    if np.ptp(x) == 0 or energy <= float(np.finfo(np.float32).eps) ** 2 * float(x @ x):
+        raise PairSeparationError("分离窗没有可用的合成信号")
+    gain = float(mix @ x) / energy
+    # 沿用常规分离触发重试的幅度比。残差达到录音三成时不信任此窗。
+    if gain <= 0 or np.linalg.norm(x - gain * mix) >= 0.30 * np.linalg.norm(x):
+        raise PairSeparationError("分离窗与录音的极性或能量不符")
+    # 聚合增益正确也可能是两路大幅反向直流抵消，不能仅校验去均值后的波形。
+    norms = np.linalg.norm(pair, axis=1)
+    if float(pair[0] @ pair[1]) < -0.40 * norms[0] * norms[1]:
+        raise PairSeparationError("分离窗的两路估计互相抵消")
+    return pair * gain
+
+
+def _frames(data: np.ndarray) -> np.ndarray:
+    """不重叠的完整帧；多出的尾帧仅用于否决局部冲突。"""
+    whole = data.shape[1] // _FRAME
+    frames = data[:, : whole * _FRAME].reshape(len(data), whole, _FRAME)
+    if data.shape[1] % _FRAME:
+        frames = np.concatenate((frames, data[:, None, -_FRAME:]), axis=1)
+    return frames - frames.mean(axis=2, keepdims=True)
+
+
+def _sustained(frames: np.ndarray) -> np.ndarray:
+    # 至少有同帧峰值功率的 1% 作为平均功率，排除单个离群点充当整帧证据。
+    return (
+        np.mean(frames * frames, axis=-1) > 0.01 * np.max(np.abs(frames), axis=-1) ** 2
+    )
+
+
+def _swapped(
+    old: np.ndarray, new: np.ndarray, source: np.ndarray, floor: float
+) -> bool:
+    """一个持续的唯一对应即可定序，两种排列都获支持时拒绝拼接。"""
+    a, b = _frames(old), _frames(new)
+    left = np.linalg.norm(a, axis=2)[:, None, :]
+    right = np.linalg.norm(b, axis=2)[None, :, :]
+    corr = np.einsum("itf,jtf->ijt", a, b) / np.maximum(left * right, 1e-20)
+    # 相邻两窗中，至少达到较响窗峰值帧功率的 1%，且相互幅度差不超过一倍。
+    # 重叠区的原声也必须存在；相邻两窗可能恰好给出相同的分离伪影。
+    heard = np.linalg.norm(source, axis=2) >= floor
+    audible = (np.minimum(left, right) >= floor) & heard & _sustained(source)
+    comparable = audible & (np.minimum(left, right) >= 0.5 * np.maximum(left, right))
+    comparable &= _sustained(a)[:, None, :] & _sustained(b)[None, :, :]
+    if np.any(comparable & (corr <= -0.90)):
+        raise PairSeparationError("相邻分离窗存在反相冲突")
+    # 沿用稳定候选的 .90 同向相关门槛及独立双人估计的 .20 竞争上限。
+    # 另一行、另一列都不能出现强竞争者；暂时空闲的槽不参与投票。
+    rivals = audible & (np.abs(corr) > 0.20)
+    same = comparable & (corr >= 0.90) & ~rivals[::-1] & ~rivals[:, ::-1]
+    keep = same[0, 0] | same[1, 1]
+    swap = same[0, 1] | same[1, 0]
+    count = old.shape[1] // _FRAME
+    if keep.any() and swap.any():
+        raise PairSeparationError("相邻分离窗的局部槽位相互矛盾")
+    if np.count_nonzero((keep | swap)[:count]) < _SUPPORT:
+        raise PairSeparationError("相邻分离窗缺少可确认顺序的共同信号")
+    return bool(swap.any())
+
+
+def _verify(x: np.ndarray, audio: np.ndarray) -> None:
+    if not (-1 <= audio.min() and audio.max() <= 1):
+        raise PairSeparationError("双路波形超出可用幅度")
+    # 按块核对实际交付的声部。既要防两路重复同一信号，也要防局部对消和丢音。
+    levels = []
+    sustained = []
+    cross = 0.0
+    count = len(x) // _FRAME
+    for start in range(0, len(x), _WINDOW):
+        end = min(start + _WINDOW, len(x))
+        complete = (end - start) // _FRAME
+        first_sample = min(start, end - _FRAME)
+        a, b, mix = _frames(
+            np.vstack((audio[:, first_sample:end], x[first_sample:end]))
+        )
+        cross += float(np.sum(a[:complete] * b[:complete]))
+        sustained.append(_sustained(np.stack((a, b))))
+        levels.append(
+            np.stack([np.linalg.norm(z, axis=1) for z in (a, b, mix, mix - a - b)])
+        )
+    first, second, mix_level, residual = np.concatenate(levels, axis=1)
+    limit = np.maximum(0.1 * mix_level.max(), 0.5 * mix_level)
+    # 局部合成误差不能盖过有效信号的一半；单路过大而合成后很小则疑似相消。
+    if np.any(residual > limit) or np.any(np.maximum(first, second) > 4 * limit):
+        raise PairSeparationError("拼接后存在局部丢音或相消")
+    # 有效时长只算完整帧。沿用常规分轨的 10% 空路幅度和 0.40 波形去重界限。
+    norm = np.linalg.norm(mix_level[:count])
+    if norm <= 1e-9 * np.sqrt(count * _FRAME):  # 和音频归一化的静音下限一致。
+        raise PairSeparationError("录音没有足够的有效波形")
+    product = 1.0
+    for level, valid in zip(
+        (first, second), np.concatenate(sustained, axis=1), strict=True
+    ):
+        strength = float(np.linalg.norm(level[:count]))
+        active = valid & (level > 0.10 * level.max())
+        if strength < 0.10 * norm or np.count_nonzero(active[:count]) < _SUPPORT:
+            raise PairSeparationError("双路分离缺少足量独立信号")
+        product *= strength
+    if abs(cross) >= 0.40 * product:
+        raise PairSeparationError("双路估计过于相似")
+
+
+def stitch_pair(
+    x: np.ndarray, windows: Iterable[tuple[int, np.ndarray]]
+) -> tuple[np.ndarray, np.ndarray]:
+    """依次消费 (窗口起点, 双路估计)，返回与 16 kHz 输入等长的两个独立数组。
+
+    第一处非静音估计确定匿名顺序。跨静音无法确认相邻槽位时报告失败；
+    这里不判断录音中的真实人数或说话人身份。
+    """
+    if (
+        not issubclass(type(x), np.ndarray)
+        or x.ndim != 1
+        or len(x) < _FRAME * _SUPPORT
+        or not _valid(x, x.shape)
+        or np.max(np.abs(x)) > 1
+        or np.ptp(x) == 0
+    ):
+        raise PairSeparationError("双路分离需要至少 320 ms 的有效单声道 float32 录音")
+    total = np.zeros((2, len(x)), dtype=np.float64)
+    weight = np.zeros(len(x), dtype=np.float64)
+    size = min(len(x), _WINDOW)
+    taper = np.maximum(1e-5, np.sin(np.pi * (np.arange(size) + 0.5) / size) ** 2)
+    it = iter(windows)
+    end = 0
+    previous_peak = 0.0
+    for start in window_starts(len(x)):
+        item = next(it, None)
+        if (
+            not isinstance(item, tuple)
+            or len(item) != 2
+            or not _integer(item[0])
+            or int(item[0]) != start
+            or not _valid(item[1], (2, _WINDOW))
+        ):
+            raise PairSeparationError("分离窗缺失、时钟错位或输出格式错误")
+        stop = start + size
+        source = x[start:stop].astype(np.float64, subok=False)
+        if np.any(source):
+            signal = _calibrate(source, item[1])
+            peak = float(np.max(np.linalg.norm(_frames(source[None, :]), axis=2)))
+            if not peak:
+                raise PairSeparationError("分离窗无有效波形")
+            if previous_peak:
+                old = total[:, start:end] / weight[start:end]
+                floor = 0.1 * max(previous_peak, peak)
+                shared = _frames(source[None, : end - start])
+                if _swapped(old, signal[:, : end - start], shared, floor):
+                    signal = signal[::-1]
+            total[:, start:stop] += taper * signal
+            previous_peak = peak
+        weight[start:stop] += taper
+        end = stop
+    extra = object()
+    if next(it, extra) is not extra:
+        raise PairSeparationError("分离窗数量多于录音需要")
+    total /= weight
+    _verify(x, total)
+    return total[0].astype(np.float32), total[1].astype(np.float32)

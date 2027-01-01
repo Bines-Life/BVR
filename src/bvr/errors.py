@@ -12,6 +12,10 @@ class PipelineCancelledError(BvrError):
     """联合分轨转写任务在工程发布前被取消。"""
 
 
+class PairSeparationError(BvrError):
+    """分离结果不可用或无法可靠对齐双路波形。"""
+
+
 class AudioLoadError(BvrError):
     """输入无法被解码成音频时抛出喵。"""
 
