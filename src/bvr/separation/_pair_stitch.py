@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import numpy as np
 
@@ -214,7 +214,10 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
 
 
 def stitch_pair(
-    x: np.ndarray, windows: Iterable[tuple[int, np.ndarray]]
+    x: np.ndarray,
+    windows: Iterable[tuple[int, np.ndarray]],
+    *,
+    before_window: Callable[[int, int], None] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """依次消费 (窗口起点, 双路估计)，返回与 16 kHz 输入等长的两个独立数组。
 
@@ -237,7 +240,11 @@ def stitch_pair(
     it = iter(windows)
     end = 0
     previous_peak = 0.0
-    for start in window_starts(len(x)):
+    starts = window_starts(len(x))
+    for index, start in enumerate(starts):
+        # 回调在生成器外执行，避免 StopIteration 被吞掉或转换成 RuntimeError。
+        if before_window is not None:
+            before_window(index, len(starts))
         item = next(it, None)
         if (
             item is None

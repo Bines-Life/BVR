@@ -9,7 +9,7 @@ class BvrError(Exception):
 
 
 class PipelineCancelledError(BvrError):
-    """联合分轨转写任务在工程发布前被取消。"""
+    """任务在交付音频或发布工程前被取消。"""
 
 
 class PairSeparationError(BvrError):
