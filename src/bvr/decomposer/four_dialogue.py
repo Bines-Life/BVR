@@ -1,4 +1,4 @@
-"""在现有分离路线都拒绝之后，专门抢救剩下的短小单声道对话喵。
+"""对短单声道对话核验四条独立人声。
 
 适用条件很窄：16 kHz、2~8 秒、旧轨道有 3 或 4 条且都匿名，再配合宽带分离器和 diarizer 复核。
 """
@@ -18,7 +18,11 @@ ORIGIN = "mono:verified_four_speakers"
 
 
 def recover_four(
-    engine: _DecomposerContext, mix: np.ndarray, old: list[_SpeechCandidate]
+    engine: _DecomposerContext,
+    mix: np.ndarray,
+    old: list[_SpeechCandidate],
+    *,
+    local_only: bool = False,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """尝试把短单声道混音重建成 4 条已验证的人声，成功返回 (候选列表, 残差)，否则 None喵。"""
     rate, wide = engine.sample_rate, getattr(engine, "_wideband", None)
@@ -30,17 +34,23 @@ def recover_four(
         or len(old) not in (3, 4)
         or engine.config.max_speakers < 4
         or wide is None
-        or not wide.available
+        or not (wide.has_local_weights if local_only else wide.available)
         or engine._blind_separator is None
         or engine._diarizer is None
         or any(c.identity_ambiguous or c.speaker_id for c in old)
-        or not consistent_role(engine, mix, "speech")
+        or not consistent_role(engine, mix, "speech", strict=local_only)
     ):
         return None
     guides = np.stack([c.audio for c in old])
     # 以旧轨道为 guide 做递归镜像分离；解释不了混音就直接放弃。
     signals = recursive_images(
-        mix, guides, wide, engine._blind_separator, rate, **pulse_options(engine)
+        mix,
+        guides,
+        wide,
+        engine._blind_separator,
+        rate,
+        local_only=local_only,
+        **pulse_options(engine),
     )
     if signals is None or not explains(mix, signals, rate):
         return None
@@ -57,12 +67,14 @@ def recover_four(
         if c is None:
             return None
         c = _restore_turn_edges(c, y, rate, engine.config.fade_ms)
-        if not consistent_role(engine, c.audio, "speech"):
+        if not consistent_role(engine, c.audio, "speech", strict=local_only):
             return None
         result.append(c)
     actual = np.stack([c.audio for c in result])
     # 重建后的 4 条轨道既要能解释混音，也要通过活动与声纹双重校验。
-    if not explains(mix, actual, rate) or not supports_activity(engine, mix, result):
+    if not explains(mix, actual, rate) or not supports_activity(
+        engine, mix, result, strict=local_only
+    ):
         return None
     engine._assign_known_identities(result)
     known = [c.speaker_id for c in result if c.speaker_id]

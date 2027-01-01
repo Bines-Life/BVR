@@ -34,6 +34,7 @@ from .role_context import ORIGIN as CONTEXT_ORIGIN
 from .subset_progress import _PulseFailure
 from .subset_recovery import recover_subsets
 from .sung_evidence import consistent_role, correlation
+from .trio_challenge import challenge_trio
 from .types import _SpeechCandidate
 from .wideband_dialogue import verified_render, wideband_dialogue
 from .wideband_merge import split_verified_pair
@@ -165,6 +166,13 @@ def _recover_sources(
                 ):
                     continue
                 if accepted is not None:
+                    if usual_retry and len(old) == 3:
+                        return (
+                            challenge_trio(
+                                engine, x, old, residual, candidates, accepted
+                            )
+                            or accepted
+                        )
                     return accepted
                 # 两条候选 + 多于两条旧 guide 时，试试片段重混
                 if views and len(candidates) == 2 and len(old) > 2:

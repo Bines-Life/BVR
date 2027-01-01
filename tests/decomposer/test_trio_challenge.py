@@ -1,0 +1,310 @@
+"""A fourth voice needs two independent mixed tracks and one protected anchor."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from bvr import Decomposer, DecompositionConfig, EngineConfig
+from bvr.decomposer import (
+    activity_identity,
+    four_challenge,
+    four_dialogue,
+    mono_consensus,
+    trio_challenge,
+)
+from bvr.decomposer.independent_speech import ORIGIN
+from bvr.decomposer.replacement_guards import BLIND
+from bvr.decomposer.types import _SpeechCandidate
+
+RATE = 16000
+
+
+def _identity(wave):
+    index = np.argmax(np.abs(np.fft.rfft(wave)))
+    hz = round(index * RATE / len(wave))
+    return np.eye(4, dtype="f")[round(hz / 100) - 2]
+
+
+def _track(wave, origin):
+    return _SpeechCandidate(
+        wave, ((0, len(wave) / RATE, 0.95),), _identity(wave), 0.95, (origin,)
+    )
+
+
+def _activity(inputs, offset):
+    centers = np.arange(495, 160000, 270) - offset
+    centers = centers[(centers >= 0) & (centers < len(inputs[0]))]
+    rows = np.zeros((len(inputs), len(centers), 3), bool)
+    rows[:, :, 0] = True
+    rows[0, :, 1] = rows[5:, :, 1] = True
+    return rows, centers, 270 / RATE
+
+
+@pytest.fixture
+def scene(monkeypatch):
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(fade_ms=0)
+    engine._engine_config = EngineConfig()
+    engine._gallery = engine._gallery_warning = None
+    engine._music_first_state = engine._pending_speech_bus = None
+    engine._diarizer = SimpleNamespace(local_activity=Mock(side_effect=_activity))
+    engine._semantic = Mock()
+    engine._semantic.probabilities.return_value = {"Speech": 0.95}
+    engine._blind_separator = object()
+    engine._wideband = SimpleNamespace(has_local_weights=True)
+    engine._analyze_candidate = _track
+    engine._speech_probability = Mock(return_value=0.95)
+    engine._embed_track = Mock(side_effect=lambda y, spans: _identity(y))
+    monkeypatch.setattr(
+        activity_identity, "_embed_engine_bounded", lambda e, y, r: _identity(y)
+    )
+    t = np.arange(3 * RATE) / RATE
+    waves = np.array(
+        [0.04 * np.sin(2 * np.pi * f * t) for f in (200, 300, 400, 500)], dtype="f"
+    )
+    a, b, c, d = waves
+    # The fourth voice can be reconstructed perfectly from three stems only
+    # because two of those stems alternate ownership of that voice.
+    half = np.where(t < 1.5, d, 0).astype("f")
+    current = [_track(w, ORIGIN) for w in (a, b + half, c + d - half)]
+    old = [_track(v.audio * 0.5, BLIND) for v in current]
+    x = waves.sum(0)
+    remaining = x - sum(v.audio for v in old)
+    monkeypatch.setattr(
+        mono_consensus, "source_proposals", lambda *_a, **_k: [(current, None)]
+    )
+    monkeypatch.setattr(
+        four_dialogue, "recursive_images", Mock(return_value=waves[[2, 3, 1, 0]])
+    )
+    return engine, x, old, remaining, current, waves
+
+
+def test_first_accepted_trio_can_expose_a_fourth_person(scene):
+    engine, x, old, remaining, _current, waves = scene
+    result, rem = mono_consensus.recover_mono(engine, x, old, remaining)
+    assert len(result) == 4
+    assert result[0].origins == (four_dialogue.ORIGIN, "mono:protected_anchor")
+    assert all(c.origins == (four_dialogue.ORIGIN,) for c in result[1:])
+    assert four_dialogue.recursive_images.call_args.kwargs == {"local_only": True}
+    assert engine._diarizer.local_activity.call_count == 4
+    np.testing.assert_array_equal(np.stack([v.audio for v in result]), waves)
+    np.testing.assert_array_equal(rem, 0)
+    for calls, c in zip(engine._embed_track.call_args_list, result, strict=True):
+        assert calls.args[0] is c.audio
+
+
+def test_guarded_trio_never_downloads_when_optional_model_is_missing(scene):
+    engine, x, old, remaining, current, _ = scene
+    engine._wideband.has_local_weights = False
+    result, rem = mono_consensus.recover_mono(engine, x, old, remaining)
+    four_dialogue.recursive_images.assert_not_called()
+    assert all(a is b for a, b in zip(result, current, strict=True))
+    np.testing.assert_array_equal(rem, x - sum(c.audio for c in current))
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"num_speakers": 3},
+        {"max_speakers": 3},
+        {"identity_review": "off"},
+        {"single": "speech"},
+        {"refine_crowded_speech": True},
+        {"enable_diarization": False},
+        {"enable_target_extraction": False},
+        {"legacy_raw_context": True},
+        {"enable_crosstalk_gating": False},
+        {"continuous_sepformer_stems": True},
+    ],
+)
+def test_config_bypass(scene, cfg):
+    engine, x, old, remaining, current, _ = scene
+    engine.config = replace(engine.config, **cfg)
+    accepted = (current, x - sum(c.audio for c in current))
+    assert (
+        trio_challenge.challenge_trio(engine, x, old, remaining, current, accepted)
+        is None
+    )
+    four_dialogue.recursive_images.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "same_norm",
+        "unknown_origin",
+        "missing_guide",
+        "other_proposal",
+        "retained",
+        "gallery",
+        "invalid_gallery",
+        "snapshot",
+        "mask",
+        "confidence",
+        "invalid_voice",
+        "misaligned",
+        "old_name",
+        "accepted_name",
+        "low_residual",
+    ],
+)
+def test_ineligible_trio_never_calls_separator(scene, fault):
+    e, x, old, rem, c, _ = scene
+    accepted = c.copy()
+    if fault == "same_norm":
+        rem = -rem
+    elif fault == "missing_guide":
+        old[2] = None
+    elif fault == "unknown_origin":
+        old[2].origins = ("other",)
+    elif fault == "other_proposal":
+        c[1].origins = ("sepformer:activity_checked",)
+    elif fault == "retained":
+        for i in (0, 2):
+            accepted[i] = replace(old[i], origins=(BLIND, "retained_consensus_guide"))
+    elif fault == "gallery":
+        e._gallery = object()
+    elif fault == "invalid_gallery":
+        e._gallery_warning = "not loaded"
+    elif fault == "snapshot":
+        e._gallery_snapshot = object()
+    elif fault == "mask":
+        c[0].audio = np.ma.array(c[0].audio)
+    elif fault == "confidence":
+        c[1].confidence = True
+    elif fault == "invalid_voice":
+        c[1].embedding = np.zeros(4)
+    elif fault == "misaligned":
+        c[1].embedding = np.ones(2)
+    elif fault == "old_name":
+        old[1].speaker_id = "A"
+    elif fault == "accepted_name":
+        c[0].display_name = "A"
+    elif fault == "low_residual":
+        old = [replace(w, audio=w.audio * 1.6) for w in old]
+        rem = x - sum(w.audio for w in old)
+    assert (
+        trio_challenge.challenge_trio(
+            e, x, old, rem, c, (accepted, x - sum(w.audio for w in accepted))
+        )
+        is None
+    )
+    four_dialogue.recursive_images.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "exception",
+        "swap",
+        "last_offset",
+        "one_voice",
+        "invalid_score",
+        "invalid_tag",
+        "bad_anchor",
+    ],
+)
+def test_late_failure_keeps_the_exact_accepted_audio_and_order(
+    scene, monkeypatch, fault
+):
+    e, x, old, remaining, current, _ = scene
+    if fault == "exception":
+        four_dialogue.recursive_images.side_effect = OSError()
+    elif fault == "swap":
+        e._embed_track.side_effect = lambda y, _: _identity(y)[::-1]
+    elif fault == "last_offset":
+
+        def reject(inputs, offset):
+            return (
+                _activity(inputs, offset)
+                if e._diarizer.local_activity.call_count < 4
+                else None
+            )
+
+        e._diarizer.local_activity.side_effect = reject
+    elif fault == "one_voice":
+        e._embed_track.side_effect = lambda y, _: np.array([1.0, 0.0, 0.0, 0.0])
+    elif fault == "invalid_score":
+        e._speech_probability.return_value = float("nan")
+    elif fault == "invalid_tag":
+        e._semantic.probabilities.return_value = {"Speech": 0.95, "Music": float("nan")}
+    elif fault == "bad_anchor":
+        monkeypatch.setattr(four_challenge, "protect_anchor", lambda *a, **kw: None)
+    before = np.stack([w.audio for w in current])
+    out, rem = mono_consensus.recover_mono(e, x, old, remaining)
+    assert all(a is b for a, b in zip(out, current, strict=True))
+    np.testing.assert_array_equal(np.stack([w.audio for w in out]), before)
+    np.testing.assert_array_equal(rem, x - before.sum(0))
+
+
+@pytest.mark.parametrize(
+    "defect", ["one_owner", "iterated", "weak_both", "swapped", "same", "different"]
+)
+def test_a_fourth_source_must_belong_to_two_other_mixed_stems(scene, defect):
+    _, _, _, _, current, waves = scene
+    a, b, c, d = waves
+    prior = np.stack([v.audio for v in current])
+    assert four_challenge._anchor(prior, waves, RATE) == 0
+    if defect == "one_owner":
+        prior = np.stack([a, b + d, c])
+    elif defect == "iterated":
+        # A single 80 ms hint on either of two mixed stems is inconclusive.
+        for i in range(2):
+            s = slice(i * len(d) // 2, (i + 1) * len(d) // 2)
+            shifted = np.roll(d[s], 16)
+            shifted[:1280] = d[s][:1280]
+            prior[i + 1, s] = waves[i + 1, s] + shifted
+    elif defect == "weak_both":
+        prior = np.stack([a, b + 0.2 * d, c + 0.2 * d])
+    elif defect == "swapped":
+        prior = prior[[0, 2, 1]]
+    elif defect == "same":
+        waves[3] = waves[2]
+    elif defect == "different":
+        prior[1] += 0.2 * c
+    assert four_challenge._anchor(prior, waves, RATE) is None
+
+
+def test_transfer_in_alternating_micro_turns_does_not_prove_overlap(scene):
+    *_, waves = scene
+    a, b = waves[:2].copy()
+    alternate = (np.arange(len(a)) // 320) % 2
+    a[alternate == 0] = 0
+    b[alternate == 1] = 0
+    assert not four_challenge._local_overlap(a + b, a, b, RATE)
+    # Opposite DC offsets leave the complete mixture unchanged.
+    assert not four_challenge._local_overlap(a + b, a + 0.005, b - 0.005, RATE)
+    assert not four_challenge._local_overlap(a - b, a, b, RATE)
+    assert not four_challenge._local_overlap(a + b, a, b * 0, RATE)
+
+
+def test_losing_a_late_check_cannot_discard_the_accepted_stems(scene, monkeypatch):
+    e, x, old, rem, current, _ = scene
+    # The first proof is valid. Only the final (post-anchor) proof fails.
+    anchor = Mock(side_effect=[0, None])
+    monkeypatch.setattr(four_challenge, "_anchor", anchor)
+    result, _ = mono_consensus.recover_mono(e, x, old, rem)
+    assert anchor.call_count == 2
+    assert all(a is b for a, b in zip(result, current, strict=True))
+
+
+@pytest.mark.parametrize("which", ["candidate", "guide", "accepted"])
+def test_do_not_trust_audio_outside_declared_spans(scene, which):
+    e, x, old, rem, current, _ = scene
+    accepted = current.copy()
+    if which == "candidate":
+        current[0].clips = ((1.0, 2.0, 0.9),)
+    elif which == "guide":
+        old[2].clips = ((1.0, 2.0, 0.9),)
+    else:
+        accepted[0] = replace(
+            old[0],
+            clips=((1.0, 2.0, 0.9),),
+            origins=(BLIND, "retained_consensus_guide"),
+        )
+    output = (accepted, x - sum(c.audio for c in accepted))
+    assert trio_challenge.challenge_trio(e, x, old, rem, current, output) is None
+    four_dialogue.recursive_images.assert_not_called()
