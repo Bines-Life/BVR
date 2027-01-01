@@ -37,20 +37,21 @@ def preserves_speech(
     # 前缀和用于计算原轨功率与新轨在原波形方向上的投影。分别检查
     # 瞬态和音节，窗口重叠一半，最后一窗对齐录音末尾。
     old = before.astype(np.float64)
-    sums = np.cumsum(
-        np.pad(np.stack((old * old, old * after)), ((0, 0), (1, 0))), axis=1
-    )
+    # 先逐样本减掉允许的衰减量。恰好减半的一整窗会精确累加零，
+    # 避免两个大前缀分别相减后在临界值附近误判。
+    values = np.stack((old * old, old * (after - 0.5 * old)))
+    sums = np.cumsum(np.pad(values, ((0, 0), (1, 0))), axis=1)
     for seconds in (0.01, 0.08):
         width = round(rate * seconds)
         last = len(old) - width
         if width < 1 or last < 0:
             return False
         starts = np.r_[np.arange(0, last, max(1, width // 2)), last]
-        energy, projection = sums[:, starts + width] - sums[:, starts]
+        energy, margin = sums[:, starts + width] - sums[:, starts]
         # 默认保护低至该轨峰值功率以下 40 dB 的语音。任何一个活跃窗
         # 里原声同向分量衰减超过一半，就保留原先的整组轨道。
         active = energy > relative_floor * energy.max()
-        if not active.any() or not np.all(projection[active] >= 0.5 * energy[active]):
+        if not active.any() or not np.all(margin[active] >= 0):
             return False
     return True
 

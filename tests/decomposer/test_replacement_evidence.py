@@ -41,16 +41,28 @@ def test_checks_both_transients_and_syllables_and_rejects_bad_waves():
         assert not preserves_speech(x, bad, RATE)
 
 
+def test_exact_half_gain_in_a_single_short_window():
+    x = np.random.default_rng(387).normal(size=RATE).astype("float32")
+    for i in range(1, 91):
+        section = slice(160 * i, 160 * (i + 1))
+        y = x.copy()
+        y[section] *= 0.5
+        assert preserves_speech(x, y, RATE)
+        y[section] *= 0.9999
+        assert not preserves_speech(x, y, RATE)
+
+
 def activity_fixture(monkeypatch, count, fault=None):
     from bvr.decomposer import activity_identity
 
     size = 3 * RATE
     voices = np.eye(count)
     centers = 495 + 270 * np.arange(589)
-    x = np.ones(size, dtype=np.float32)
-    sources = [x] * count
+    sources = list(np.random.default_rng(83).normal(0, 0.04, (count, size)).astype("f"))
+    x = sum(sources)
     candidates = [
-        _SpeechCandidate(x, ((0, 3, 1.0),), e, 1.0, ("test",)) for e in voices
+        _SpeechCandidate(a.copy(), ((0, 3, 1.0),), e, 1.0, ("test",))
+        for a, e in zip(sources, voices, strict=True)
     ]
 
     def read(signals, offset):
@@ -109,7 +121,92 @@ def test_strict_replacement_cannot_use_the_short_interjection_exception(monkeypa
 def test_strict_replacement_requires_whole_wave_and_matching_embedding(monkeypatch):
     engine, x, sources, candidates = activity_fixture(monkeypatch, 3)
     for bad in (x[:-1], x * np.nan, np.ma.array(x)):
-        assert not confirms_activity(engine, x, [bad, x, x], candidates, strict=True)
-    for bad in (np.ones(2), np.zeros(3), np.ma.array(np.ones(3))):
+        assert not confirms_activity(
+            engine, x, [bad, *sources[1:]], candidates, strict=True
+        )
+    for bad in (np.ones(2), np.zeros(3), np.ma.array(np.ones(3)), np.full(3, 1e-18)):
         candidates[1].embedding = bad
         assert not confirms_activity(engine, x, sources, candidates, strict=True)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "different",
+        "masked",
+        "short",
+        "nan",
+        "silence",
+        "zero_mix",
+        "dc",
+        "2d",
+        "rate",
+        "dimension",
+        "confidence",
+        "boolean",
+        "quiet",
+    ],
+)
+def test_strict_checks_candidate_and_activity_use_same_signal_before_inference(
+    monkeypatch, fault
+):
+    engine, x, signals, cs = activity_fixture(monkeypatch, 2)
+    engine._diarizer.local_activity = lambda *_: pytest.fail("unexpected inference")
+    if fault == "different":
+        cs[0].audio = -signals[0]
+    elif fault == "masked":
+        cs[0].audio = np.ma.array(signals[0])
+    elif fault == "short":
+        cs[0].audio = signals[0][:-1]
+    elif fault == "nan":
+        cs[0].audio[0] = np.nan
+    elif fault == "silence":
+        cs[0].audio[:] = signals[0][:] = 0
+    elif fault == "zero_mix":
+        x[:] = 0
+    elif fault == "dc":
+        cs[0].audio[:] = signals[0][:] = 1
+    elif fault == "2d":
+        x = x[:, None]
+        for k, c in enumerate(cs):
+            c.audio = signals[k] = c.audio[:, None]
+    elif fault == "rate":
+        engine.sample_rate = 15500
+    elif fault == "dimension":
+        engine._embedder = SimpleNamespace(dim=192)
+    elif fault == "confidence":
+        cs[1].confidence = np.nan
+    elif fault == "boolean":
+        cs[1].confidence = True
+    elif fault == "quiet":
+        cs[0].audio = signals[0] = signals[0] * 1e-18
+    assert not confirms_activity(engine, x, signals, cs, strict=True)
+
+
+@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("fault", ["unsigned", "disjoint", "third", "score"])
+def test_strict_observations_share_sample_time_but_not_slot_numbers(
+    monkeypatch, count, fault
+):
+    engine, x, signals, cs = activity_fixture(monkeypatch, count)
+    original = engine._diarizer.local_activity
+
+    def read(data, offset):
+        labels, centers, hop = original(data, offset)
+        if fault == "disjoint":
+            if offset:
+                labels[:, :94] = False
+            else:
+                labels[:, 86:] = False
+        if fault == "third":
+            labels[0, -80:, 1] = False
+            labels[0, -80:, 2] = True
+        if offset:
+            labels = np.roll(labels, 1, axis=2)
+        return labels, centers.astype("uint64"), hop
+
+    engine._diarizer.local_activity = read
+    if fault == "score":
+        engine._target_match = lambda *_: (5.0, -5.0, 10.0)
+    expected = fault == "unsigned" or (count == 3 and fault == "third")
+    assert confirms_activity(engine, x, signals, cs, strict=True) is expected
