@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .._options import boolean
-from .._paths import check_parent_steps, io_path, raw_path
+from .._paths import io_path, raw_path, resolve_directory
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import (
     ASR_CORE_ASSETS,
@@ -130,8 +130,9 @@ def _model_root(models_dir: Path | str | None) -> Path:
             else raw_path(models_dir).expanduser()
         )
         root = io_path(root)
-        # 下载锁会递归创建父目录，不能因此让 missing/.. 变成有效路径。
-        check_parent_steps(root)
+        # 取锁会递归建目录。先确认已有前缀都能实际穿过，避免创建 missing/..，
+        # 只允许普通末级目录缺失。保留 root 本身，兼容相对路径的显示约定。
+        resolve_directory(root)
         return root
     except (OSError, RuntimeError, ValueError) as exc:
         raise ModelError(f"无法解析模型目录：{exc}") from exc

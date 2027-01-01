@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
@@ -333,20 +334,30 @@ def test_model_commands_share_the_physical_cache(
 
 
 @pytest.mark.parametrize("env", [False, True])
-@pytest.mark.parametrize("component", ["missing", "file", "broken"])
+@pytest.mark.parametrize(
+    "component", ["missing", "file", "broken", "leaf", "link", "nul"]
+)
 def test_model_commands_reject_invalid_parents_before_lock(
     tmp_path, monkeypatch, component, env
 ):
     entry = tmp_path / component
-    if component == "file":
+    if component in ("file", "leaf"):
         entry.touch()
-    elif component == "broken":
+    elif component in ("broken", "link"):
         try:
             entry.symlink_to(tmp_path / "absent", target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("directory links unavailable")
     path = entry / ".." / "cache"
-    monkeypatch.setenv("BVR_MODELS_DIR", str(path))
+    if component in ("leaf", "link"):
+        path = entry / "cache"
+    elif component == "nul":
+        path = tmp_path / "bad\0" / "cache"
+    if env and component == "nul":
+        # 环境变量自身不能含 NUL，模拟默认目录解析器返回的无效路径。
+        monkeypatch.setattr(sync, "default_models_dir", lambda: path)
+    elif env:
+        monkeypatch.setenv("BVR_MODELS_DIR", str(path))
     request = None if env else path
     monkeypatch.setattr(sync, "_DownloadLock", Mock(side_effect=AssertionError))
     monkeypatch.setattr(storage, "urlopen", Mock(side_effect=AssertionError))
@@ -356,6 +367,22 @@ def test_model_commands_reject_invalid_parents_before_lock(
     assert not (tmp_path / "cache").exists()
     if component == "missing":
         assert not entry.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="需要 POSIX 目录搜索权限")
+def test_model_commands_cannot_traverse_inaccessible_parent(tmp_path, monkeypatch):
+    denied = tmp_path / "denied"
+    denied.mkdir(mode=0o000)
+    try:
+        if os.access(denied, os.X_OK):
+            pytest.skip("当前账户可穿过无权限目录")
+        monkeypatch.setattr(sync, "_DownloadLock", Mock(side_effect=AssertionError))
+        for command in (model_status, ensure_models, sync.ensure_asr_models):
+            with pytest.raises(ModelError):
+                command(denied / ".." / "cache")
+        assert not (tmp_path / "cache").exists()
+    finally:
+        denied.chmod(0o700)
 
 
 def test_model_commands_keep_relative_paths_without_dotdot(
