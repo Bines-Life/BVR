@@ -9,17 +9,31 @@ from typing import Literal
 
 import numpy as np
 
+from .._audio_clock import finite_real
 from .._soundscape_taxonomy import family_scores
 from ..audio import normalize_level
 from .context import _DecomposerContext
 
 
-def scores(engine: _DecomposerContext, x: np.ndarray) -> dict[str, float]:
+def scores(
+    engine: _DecomposerContext, x: np.ndarray, *, strict: bool = False
+) -> dict[str, float]:
     """先归一化电平，再返回语义模型给出的各家族概率字典喵。"""
     assert engine._semantic is not None
-    return family_scores(
-        engine._semantic.probabilities(normalize_level(x), engine.sample_rate)
-    )
+    labels = engine._semantic.probabilities(normalize_level(x), engine.sample_rate)
+    if strict and (
+        not isinstance(labels, dict)
+        or not labels
+        or any(
+            not isinstance(label, str)
+            or not label.strip()
+            or not 0 <= finite_real(value, "tag probability") <= 1
+            for label, value in labels.items()
+        )
+    ):
+        # 不能让 NaN 在按类别取最大值时悄悄消失。
+        raise ValueError("无有效的语义分类证据")
+    return family_scores(labels)
 
 
 def sung_confidence(engine: _DecomposerContext, x: np.ndarray) -> float:
@@ -53,7 +67,11 @@ def correlation(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def consistent_role(
-    engine: _DecomposerContext, x: np.ndarray, role: Literal["speech", "music"]
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    role: Literal["speech", "music"],
+    *,
+    strict: bool = False,
 ) -> bool:
     """检查这条声像在整段节目里的各个时间片是否始终扮演同一角色喵。
 
@@ -69,7 +87,7 @@ def consistent_role(
     for chunk in np.array_split(x, max(2, round(len(x) / (2.5 * rate)))):
         if not len(chunk) or np.mean(chunk * chunk) <= max(1e-14, floor):
             continue
-        s = scores(engine, chunk)
+        s = scores(engine, chunk, strict=strict)
         if role == "speech":
             if s["speech"] < 0.68 or max(s["music"], s["singing"]) > s["speech"] - 0.18:
                 return False

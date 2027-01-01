@@ -27,6 +27,7 @@ from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .overlap_complement import WEAK_ORIGIN
+from .pair_refresh import PAIR_ORIGIN
 from .partial_music import ORIGIN as PARTIAL_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
@@ -260,6 +261,14 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             # 先按来源标签汇总转移模型，再按特殊路线追加对应的 VAD/分离/提取模型。
             models: list[str] = transfer_models(candidate.origins, self.config)
+            if PAIR_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "convtasnet-libri2mix-16k",
+                        "convtasnet-libri3mix-16k",
+                        "pyannote-segmentation-3.0",
+                    )
+                )
             if VARIABLE_MODEL_ID in candidate.origins:
                 models.extend((VARIABLE_MODEL_ID, "spleeter"))
             # `guide:` 前缀只是标记引导来源，不参与模型名匹配。

@@ -70,18 +70,34 @@ def aligned_observations(
     return aligned
 
 
-def explains_mixture(x: np.ndarray, sources: np.ndarray, rate: int) -> bool:
-    """检查 sources 之和能否解释混音 x：残差总能量 <= 4%，且逐帧残差 <= 混音帧功率的 9% 喵。"""
+def _powers(x: np.ndarray, residual: np.ndarray, rate: int):
+    """320 毫秒分帧，末尾补零。窗口检查保留峰功率 1% 的静音下限。"""
     width = round(0.32 * rate)
 
     def energy(z):
-        """按 0.32 秒分帧求每帧能量，末尾补零喵。"""
         return (np.pad(z, (0, -len(z) % width)).reshape(-1, width) ** 2).sum(axis=1)
 
     power = energy(x)
-    rem = energy(x - sources.sum(axis=0))
-    # 混音功率下限取 1% 峰值，避免安静帧上相对误差被放大
-    return bool(
-        rem.sum() <= 0.04 * power.sum()
-        and np.all(rem <= 0.09 * np.maximum(power, 0.01 * power.max()))
-    )
+    rem = energy(residual)
+    return power, rem, 0.09 * np.maximum(power, 0.01 * power.max())
+
+
+def unexplained_regions(
+    x: np.ndarray, residual: np.ndarray, rate: int
+) -> list[tuple[float, float]]:
+    """找出与最终混音检查相同的超限窗，两端各保留一个 80 ms 短音窗。"""
+    _, rem, limit = _powers(x, residual, rate)
+    width = round(0.32 * rate)
+    return [
+        (
+            max(0.0, i * width / rate - 0.08),
+            min(len(x) / rate, (i + 1) * width / rate + 0.08),
+        )
+        for i in np.flatnonzero(rem > limit).tolist()
+    ]
+
+
+def explains_mixture(x: np.ndarray, sources: np.ndarray, rate: int) -> bool:
+    """检查 sources 之和能否解释混音 x：残差总能量 <= 4%，且逐帧残差 <= 混音帧功率的 9% 喵。"""
+    power, rem, limit = _powers(x, x - sources.sum(axis=0), rate)
+    return bool(rem.sum() <= 0.04 * power.sum() and np.all(rem <= limit))

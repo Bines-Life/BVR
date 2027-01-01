@@ -76,6 +76,17 @@ class WidebandSeparator:
             return self._net is not None
         return self.download or (self.root / self.asset.filename).is_file()
 
+    @property
+    def has_local_weights(self) -> bool:
+        """只做本地预检，首次实际读取时仍须校验内容，不触发下载或加载。"""
+        with self._lock:
+            if self._net is not None:
+                return True
+            try:
+                return (self.root / self.asset.filename).is_file()
+            except (OSError, ValueError):
+                return False
+
     def separate_cached(self, audio: np.ndarray) -> np.ndarray | None:
         """仅用现有权重复核。失败不消耗常规分离的加载机会，不改变下载策略。"""
         with self._lock:
