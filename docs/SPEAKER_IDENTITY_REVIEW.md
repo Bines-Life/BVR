@@ -55,4 +55,4 @@ python benchmarks/identity_trials.py score /tmp/voice-bank.npz
 python benchmarks/identity_replay.py "$MODELS" "$PROJECT" "$TURNS"/projects/TURN-*
 ```
 
-`SHARD_CACHE` 使用 BVR-Dialogue-46 缓存的 `en.parquet`、`zh0.parquet`、`zh1.parquet`、`zh2.parquet`；提取工具需要 PyArrow。声纹库仅在本地用于实验，不应提交或分享；报告和工程仅记分数，不写声纹。`identity_replay.py` 只回放末端，不会覆盖工程，也不会替代从原始音频的集成验证。
+`SHARD_CACHE` 使用 BVR-Dialogue-46 缓存的 `en.parquet`、`zh0.parquet`、`zh1.parquet`、`zh2.parquet`；提取工具需要 PyArrow。声纹库仅在本地用于实验，不应提交或分享；报告和工程仅记分数，不写声纹。`identity_replay.py` 只回放末端，不会覆盖工程，也不会替代从原始音频的集成验证。重放按轨道 `notes` 的 `origin=` 标签恢复四人路线的复核资格。缺少来源记录的旧工程仍按原来的 `render_mode` 判定。

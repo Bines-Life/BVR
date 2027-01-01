@@ -11,6 +11,7 @@ import numpy as np
 from bvr.audio import load_audio
 from bvr.config import EngineConfig
 from bvr.decomposer.identity_review import review_tracks
+from bvr.decomposer.speech_rendering import _stem_metadata
 from bvr.decomposer.types import _RenderedTrack
 from bvr.embedding import CamPlusEmbedder
 from bvr.models import ERES2NET_BASE_MODEL, WESPEAKER_EN_R34_LM_MODEL
@@ -23,6 +24,13 @@ def replay(project, nets):
     for t in tl["tracks"]:
         if t["kind"] != "speech":
             continue
+        origins = tuple(
+            origin
+            for note in t.get("notes") or ()
+            if isinstance(note, str) and note.startswith("origin=")
+            for origin in note.removeprefix("origin=").split(",")
+        )
+        _, eligible = _stem_metadata(origins)
         tracks.append(
             _RenderedTrack(
                 track_id=t["track_id"],
@@ -34,6 +42,7 @@ def replay(project, nets):
                     TimelineClip(c["start_ms"], c["end_ms"]) for c in t["clips"]
                 ),
                 speaker_id=t.get("speaker_id"),
+                identity_review_eligible=eligible,
             )
         )
     out, events = review_tracks(tracks, 16000, nets, tl["metadata"]["max_speakers"])

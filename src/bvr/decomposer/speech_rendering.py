@@ -49,6 +49,22 @@ from .vocal_bus import ORIGIN as VOCAL_BUS_ORIGIN
 from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
 
 
+def _stem_metadata(origins: tuple[str, ...]) -> tuple[RenderMode, bool]:
+    """分离标记与末端复核资格，供实时导出和离线重放共用。"""
+    if any(
+        item in (DENOISE_ORIGIN, STEREO_ORIGIN, ECHO_ORIGIN, VARIABLE_MODEL_ID, TURN_ORIGIN)
+        or "voxlock" in item
+        or item.startswith(("sepformer:", "spleeter:"))
+        for item in origins
+    ):
+        return RenderMode.SEPARATED_STEM, True
+    if FOUR_ORIGIN in origins:
+        # 四人路线已做两两活动与身份核验，保持原有的末端复核决策。
+        return RenderMode.SEPARATED_STEM, False
+    # 区间切片由 render_mode 排除。重放缺来源的旧 stem 时保留默认资格。
+    return RenderMode.REGION_SLICE, True
+
+
 class SpeechRenderingMixin(_DecomposerContext):
     """负责 speech 候选到时间线 track 的渲染以及归属解析诊断。"""
 
@@ -379,21 +395,7 @@ class SpeechRenderingMixin(_DecomposerContext):
             models.append(self.config.voiceprint_model)
             if candidate.identity_model is not None:
                 models.append(candidate.identity_model)
-            # 单独通过四人验证的轨已做两两活动与身份核验。它属于分离结果，
-            # 但不能因导出标记改变而再次拆分。其他分离来源仍按原规则复核。
-            reviewable_stem = any(
-                item
-                in (
-                    DENOISE_ORIGIN,
-                    STEREO_ORIGIN,
-                    ECHO_ORIGIN,
-                    VARIABLE_MODEL_ID,
-                    TURN_ORIGIN,
-                )
-                or "voxlock" in item
-                or item.startswith(("sepformer:", "spleeter:"))
-                for item in candidate.origins
-            )
+            mode, eligible = _stem_metadata(candidate.origins)
             # 音频先除掉整体 `gain` 恢复原始电平，再以连续 float32 数组写入 track。
             rendered.append(
                 _RenderedTrack(
@@ -403,13 +405,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                     audio=np.ascontiguousarray(
                         candidate.audio / gain, dtype=np.float32
                     ),
-                    # 真正的分离 stem 标 SEPARATED_STEM，其余只裁剪区间的标 REGION_SLICE。
-                    render_mode=(
-                        RenderMode.SEPARATED_STEM
-                        if reviewable_stem or FOUR_ORIGIN in candidate.origins
-                        else RenderMode.REGION_SLICE
-                    ),
-                    identity_review_eligible=reviewable_stem,
+                    render_mode=mode,
+                    identity_review_eligible=eligible,
                     clips=clips,
                     confidence=candidate.confidence,
                     speaker_id=track_speaker,
