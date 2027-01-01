@@ -327,3 +327,59 @@ def test_background_audio_must_be_mono_or_stereo_regardless_of_master(tmp_path):
     data["tracks"][1]["channels"] = 3
     with pytest.raises(BvrError):
         uncovered_project(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("field", ["track_id", "speaker_id"])
+@pytest.mark.parametrize("idx", range(7))
+def test_identifiers_must_round_trip_without_nul(tmp_path, field, idx):
+    data = _project(tmp_path)
+    data["tracks"][idx][field] = "前\0后"
+    with pytest.raises(BvrError):
+        uncovered_project(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    "name", ["timeline.asr.json", "TiMeLiNe.ASR.JSON", "other.json"]
+)
+def test_only_the_current_timeline_supplies_occupied_intervals(tmp_path, name):
+    data = _project(tmp_path)
+    _write(tmp_path, data)
+    for track in data["tracks"]:
+        track["clips"] = []
+    other = tmp_path / name
+    other.write_text(json.dumps(data), encoding="utf-8")
+    assert uncovered_project(tmp_path).gaps != ((0, 1000),)
+    with pytest.raises(BvrError):
+        uncovered_project(other)
+
+
+@pytest.mark.parametrize("via_alias", [False, True])
+def test_rejects_sidecar_case_variants_before_reading_audio(
+    tmp_path, via_alias, monkeypatch
+):
+    data = _project(tmp_path)
+    wave = tmp_path / "背景.wav"
+    sidecar = tmp_path / "TiMeLiNe.AsR.jSoN"
+    wave.rename(sidecar)
+    if via_alias:
+        _symlink(wave, sidecar)
+    else:
+        data["tracks"][1]["file"] = sidecar.name
+    manifest = _write(tmp_path, data)
+    before = sf.info
+
+    def guard(path):
+        assert Path(path).name.casefold() != "timeline.asr.json"
+        return before(path)
+
+    monkeypatch.setattr(sf, "info", guard)
+    with pytest.raises(BvrError):
+        uncovered_project(manifest)
+
+
+def test_invalid_path_types_raise_a_project_error():
+    from unittest.mock import Mock
+
+    for invalid in (False, None, Mock(spec=Path), Mock(spec=str)):
+        with pytest.raises(BvrError):
+            uncovered_project(invalid)

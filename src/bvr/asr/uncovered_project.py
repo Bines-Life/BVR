@@ -20,7 +20,7 @@ from .project import (
     _read_clips,
     _requested_manifest,
 )
-from .project_io import Version, read_json, version
+from .project_io import SIDECAR, Version, read_json, version
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,13 @@ class UncoveredProject:
     channels: int
     gaps: tuple[tuple[int, int], ...]
     check: Callable[[], None] = field(repr=False, compare=False)
+
+
+def _identifier(value: object, name: str) -> str:
+    identifier = _text(value, name)
+    if "\0" in identifier:
+        raise BvrError(f"{name} 不能含 NUL")
+    return identifier
 
 
 def _gaps(
@@ -50,8 +57,16 @@ def _gaps(
     return tuple(gaps)
 
 
+def _reject_sidecar(path: Path) -> None:
+    # 在大小写不敏感卷上也保留字幕文件名。无需为此探测既有字幕。
+    if path.name.rstrip(" .").casefold() == SIDECAR:
+        raise BvrError("不能用已有字幕作为背景复核的工程或音频")
+
+
 def _wave(root: Path, file: str, *, background: bool) -> tuple[Path, Version]:
+    _reject_sidecar(Path(file))
     path = _audio_path(root, file)
+    _reject_sidecar(path)
     # 背景是唯一会被解码的文件，额外拒绝可能隐藏其他录音的硬链接。
     state = version(path, output=background)
     if state is None:
@@ -80,7 +95,7 @@ def _clock(path: Path, data: dict) -> tuple[int, int, int]:
 
 def uncovered_project(project: Path | str) -> UncoveredProject:
     """按原工程时钟取补集，保留原路径与物理文件的绑定，不访问字幕输出。"""
-    if not isinstance(project, (str, Path)):
+    if not issubclass(type(project), (str, Path)):
         raise BvrError("背景复核需要工程路径")
     try:
         return _read_project(project)
@@ -89,7 +104,10 @@ def uncovered_project(project: Path | str) -> UncoveredProject:
 
 
 def _read_project(project: Path | str) -> UncoveredProject:
+    _reject_sidecar(Path(project))
     requested = _requested_manifest(project)
+    if requested.name != "timeline.json":
+        raise BvrError("请选择工程目录或原始 timeline.json")
     root, root_state = _project_root(requested.parent)
     manifest = root / requested.name
     original = version(manifest)
@@ -122,7 +140,9 @@ def _read_project(project: Path | str) -> UncoveredProject:
     for track in tracks:
         if not isinstance(track, dict):
             raise BvrError("工程轨道信息无效")
-        key = _text(track.get("track_id"), "track_id")
+        key = _identifier(track.get("track_id"), "track_id")
+        if track.get("speaker_id") is not None:
+            _identifier(track["speaker_id"], "speaker_id")
         kind = TrackKind(track.get("kind"))
         if key in ids or kind == TrackKind.UNKNOWN:
             raise BvrError(f"无效或重复的工程轨道：{key}")
@@ -152,8 +172,6 @@ def _read_project(project: Path | str) -> UncoveredProject:
         elif mode not in ("separated_stem", "region_slice"):
             raise BvrError(f"工程轨道的渲染方式无效：{key}")
         elif kind in (TrackKind.SPEECH, TrackKind.MUSIC_VOCALS):
-            if track.get("speaker_id") is not None:
-                _text(track["speaker_id"], "speaker_id")
             clips = _read_clips(track, duration)
             if clips is None:
                 occupied.append((0, duration))
