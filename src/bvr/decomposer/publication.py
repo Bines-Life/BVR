@@ -338,13 +338,28 @@ class StagedProject:
 
     def accept(self, project: TimelineProject | None = None) -> None:
         """分轨或转写成功返回后，才接管其清单以及分轨器声明的文件。"""
+        self._accept_files(
+            [t.file for t in project.tracks] if project is not None else None
+        )
+
+    def accept_export(self) -> list[str]:
+        """子进程完成分轨后，从原始清单中接收通过 v1 文件名校验的相对路径。"""
         self._check_dirs()
-        if project is not None:
+        manifest = self.path / "timeline.json"
+        if _inspect(manifest) is None:
+            raise BvrError("分轨完成后缺少工程清单")
+        files = _manifest_files(manifest)
+        self._accept_files(files)
+        return files
+
+    def _accept_files(self, files: list[str] | None) -> None:
+        self._check_dirs()
+        if files is not None:
             tracks = self.path / "tracks"
             info = _inspect(tracks, directory=True)
             if info is not None:
                 self._dirs[tracks] = info
-            names = ["timeline.json", *(track.file for track in project.tracks)]
+            names = ["timeline.json", *files]
         else:
             names = ["timeline.asr.json"]
         for name in names:
