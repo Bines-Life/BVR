@@ -10,56 +10,69 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 
 返回 [文档索引](README.md)。
 
-## 1. 不 clone 仓库安装
+## 1. 安装与自检
 
-### 从固定提交安装
+开发中的提交可能共用版本号和文件名，例如 `bvr-0.7.0-py3-none-any.whl`。给 Bines 交付时，请一起记录**完整提交 SHA、实际交付的 wheel 的 SHA-256、Python 版本和所选依赖**。仅看 `bvr --version` 无法判断是否包含 `BVRPipeline` 和常驻进程。
 
-```bash
-python -m pip install "bvr @ git+https://github.com/Bines-Life/BVR.git@58e2735"
-```
+### 拿到与提交对应的 wheel
 
-目标机需要 `git` 并能访问 GitHub 与 PyPI。把 `@58e2735` 换成要锁定的提交或 tag，避免跟随 `main` 漂移。需要可选组件时在包名后加 extras：
-
-```bash
-python -m pip install "bvr[gui] @ git+https://github.com/Bines-Life/BVR.git@58e2735"
-```
-
-### 使用 CI 构建的 wheel（不发布 PyPI）
-
-GitHub Actions 的 `ci` workflow 在每次 push 和 PR 时运行 `package` job，构建 sdist 与 wheel 并上传为 artifact `bvr-dist`（保留 30 天）。在 Actions 页面打开对应 run，下载 `bvr-dist.zip`，解压后安装：
+- **从 CI 下载**。在 GitHub Actions 选择与目标提交 SHA 相同的 `ci` 运行。`package` 成功后，从 `bvr-dist` 解压 wheel。该构建产物保留 30 天。Release 中的同名文件可能来自较早的提交。
+- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例提交含本页的联合流水线、字幕排序、未归属对白复核和常驻进程。部署其他修订时请更换 `REV`。
 
 ```bash
-python -m pip install bvr-0.7.0-py3-none-any.whl
+set -e
+REV=ce092c994e660612979e174165a595a0c0f8a8a4
+OUT=$(mktemp -d)
+mkdir "$OUT/src"
+git archive --format=tar --output="$OUT/source.tar" "$REV"
+tar -xf "$OUT/source.tar" -C "$OUT/src"
+python -m pip wheel --no-deps --wheel-dir "$OUT" "$OUT/src"
+printf '%s\n' "$REV" > "$OUT/commit.txt"
+python -m pip hash "$OUT"/*.whl > "$OUT/wheel.sha256"
+printf '构建目录 %s\n' "$OUT"
 ```
 
-合并到 `main` 后，测试和打包通过时 `release` job 会读取 `pyproject.toml` 的版本号。如果对应的 `v<version>` tag 还不存在，CI 会自动创建该 tag，并把 wheel 和 sdist 附到同名 GitHub Release，可以直接用 URL 安装：
+将 wheel、`commit.txt` 和 `wheel.sha256` 一起交给宿主。相同提交分次构建的压缩包字节也可能不同，请核对收到的那份 wheel 和构建方提供的摘要。
+
+### 在宿主的新环境安装
+
+目标机无需源码。进入只放有这次构建产物的目录，使用 Python 3.11–3.13 新建虚拟环境。下面以 Bash 为例。Windows PowerShell 用 `.\.venv\Scripts\Activate.ps1` 激活。
 
 ```bash
-python -m pip install https://github.com/Bines-Life/BVR/releases/download/v0.7.0/bvr-0.7.0-py3-none-any.whl
+python -m venv .venv
+source .venv/bin/activate
+python -m pip hash bvr-0.7.0-py3-none-any.whl
 ```
 
-发版只需要更新 `pyproject.toml` 的版本并合入 `main`，不需要手动推 tag。相同版本的后续 main 推送会跳过已存在的 tag 和 Release。手动推送 `v*` tag 仍会触发 `release` job 创建或更新对应 Release。
-
-这条路径不向 PyPI 发布包，发行名保持 `bvr`，安装后同样提供 `bvr` 命令。
-
-### 构建 wheel 分发（推荐生产环境）
-
-在打包机执行：
+确认输出中的 `--hash=sha256:…` 与构建方给出的值相同，再按需要安装。以下两种安装命令任选其一。
 
 ```bash
-uv build --wheel
-# 生成 dist/bvr-0.7.0-py3-none-any.whl，约 0.65 MB
+# 多人重叠分离
+python -m pip install "./bvr-0.7.0-py3-none-any.whl[sepformer]"
+
+# 基础安装
+python -m pip install ./bvr-0.7.0-py3-none-any.whl
 ```
 
-把 wheel 拷贝到目标机后安装：
+wheel 包含 Python 代码和命令行入口。PyAV、NumPy、SciPy、SoundFile、sherpa-onnx、ONNX Runtime 等依赖由 pip 按平台安装。目标机断网时，先在匹配目标系统、架构和 Python 版本的联网环境中备好依赖，例如 `python -m pip download --only-binary=:all: -d packages "./bvr-0.7.0-py3-none-any.whl[sepformer]"`。把 `packages` 一起复制过去，在安装命令的 `install` 后加 `--no-index --find-links packages`。模型权重另外准备。
+
+如果目标提交已能从 GitHub 访问，且机器有 Git 和网络，也可以在新环境中直接安装该提交。
 
 ```bash
-python -m pip install /opt/bvr/bvr-0.7.0-py3-none-any.whl
-# 需要可选组件时：
-python -m pip install "bvr[gui] @ file:///opt/bvr/bvr-0.7.0-py3-none-any.whl"
+python -m pip install "bvr[sepformer] @ git+https://github.com/Bines-Life/BVR.git@ce092c994e660612979e174165a595a0c0f8a8a4"
 ```
 
-wheel 是纯 Python 包（`py3-none-any`），包含 `bvr` 包和 `bvr` 命令入口。`av`、`numpy`、`scipy`、`soundfile`、`sherpa-onnx`、`onnxruntime` 由 pip 按目标平台安装对应的原生包。支持 Python 3.11–3.13，以及 macOS、Windows、Linux。默认使用 CPU 推理，CLI 不提供 GPU 选项。
+### 不加载模型的自检
+
+在仓库外运行。`-I` 避免当前目录的同名模块或 `PYTHONPATH` 干扰导入。确认输出路径位于新环境的 `site-packages`。以下第三条命令通过标准输入发送一行 UTF-8 JSON，预期收到 `{"id": 1, "ok": true}` 并正常退出。请将日志所在的标准错误流与协议输出分开。最后一条命令使用 Bash 的 `printf`。
+
+```bash
+python -m pip check
+python -I -c "import bvr; from bvr import BVRPipeline; from bvr.asr import Transcriber, ordered_utterances; assert callable(Transcriber.review_uncovered_speech); print(bvr.__file__)"
+printf '%s\n' '{"id":1,"method":"shutdown"}' | python -I -m bvr.examples.stdio
+```
+
+这一步只检查依赖、导入和协议。完成模型准备后还需运行一段已知包含清晰对白的录音。默认使用 CPU。在 Apple Silicon 上可以为 `bvr decompose` 添加 `--separator-device mps`，单独为 SepFormer 选用 MPS。
 
 可选依赖：
 
@@ -87,7 +100,7 @@ bvr transcribe /data/project --models-dir /opt/bvr/models --offline
 - 模型目录保持相对结构整体复制，运行时用 `--models-dir` 或环境变量 `BVR_MODELS_DIR` 指向它。
 - `BVRPipeline`、`Decomposer`、`Transcriber` 和 `VoiceprintEngine` 在构造时绑定模型目录，分轨器和声纹引擎同时绑定声纹库路径。宿主之后切换工作目录或修改环境变量不会改变这些路径。请保持实际目录及其文件可用，部分模型会在首次使用时加载。
 - `--offline`（CLI）或 `auto_download=False`（Python）禁止联网补下载。
-- 启动自检：`bvr models status --models-dir /opt/bvr/models --json`。每项含 `key`、`path`、`present`、`valid`、`size`、`sha256`，`valid=true` 表示大小和 SHA-256 均匹配。
+- 用 `bvr models status --models-dir /opt/bvr/models --json` 检查选用的模型。每项的 `valid=true` 表示大小和 SHA-256 均匹配。命令成功退出只代表查询完成。未使用的可选模型可能缺失。
 - 声纹库用 `--gallery /data/bvr/voices.sqlite3` 或 `BVR_DATA_DIR` 指定，只保存聚合向量、模型指纹和质量元数据。
 
 ## 2. 方式一：Python 系统进程内接入
@@ -96,7 +109,7 @@ SDK 的布尔选项（如 `auto_download`、`overwrite`、`write`、`replace` �
 
 ### 一次调用生成分轨与字幕
 
-在 Bines 等宿主中，若任务完成的条件是同时取得音轨和逐轨字幕，可以常驻一个 `BVRPipeline`。先从包含该入口的提交安装或构建 wheel，再准备分轨和 ASR 模型。上文的历史提交示例仅用于说明安装语法。
+在 Bines 等宿主中，若任务完成的条件是同时取得音轨和逐轨字幕，可以常驻一个 `BVRPipeline`。先用 `bvr models download` 和 `bvr models download --asr-only` 在同一目录备齐两套权重。首次验收建议用一段已知内容的清晰录音，核对工程里的 `timeline.asr.json`、实际说话人数和字幕原文。
 
 ```python
 from bvr import BVRPipeline, DecompositionConfig
@@ -430,7 +443,7 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 ## 5. 部署与依赖隔离
 
 - 分发物是 wheel、模型目录和可选的声纹库文件。目标机不需要 clone 仓库，也不需要源码目录。
-- 固定版本：Git 安装写提交哈希，wheel 保留版本号；模型由 BVR 按清单 SHA-256 校验。`bvr --version` 可确认运行时版本。
+- 固定代码提交和 wheel 摘要。`bvr --version` 显示包版本，模型由 BVR 按清单 SHA-256 校验。
 - 目标机自检：
 
   ```bash
