@@ -12,6 +12,68 @@ from bvr.errors import ModelError
 RATE = 16_000
 
 
+@pytest.mark.parametrize(
+    "ms,db", [(10, -6), (40, -10), (80, -15), (120, -16), (240, -24)]
+)
+@pytest.mark.parametrize("position", ["start", "middle", "end"])
+@pytest.mark.parametrize("begin", [1, 1.5])
+def test_short_speaker_change_cannot_hide_under_a_louder_syllable(
+    ms, db, position, begin
+):
+    t = np.arange(2 * RATE) / RATE
+    voice = 0.05 * np.sin(2 * np.pi * 190 * t)
+    boundary = round(RATE * begin)
+    old = _SpeechCandidate(voice.copy(), ((0, begin, 1),), np.ones(2), 1, ("test",))
+    old.audio[boundary:] = 0
+    width = ms * 16
+    start = {
+        "start": boundary,
+        "middle": (boundary + len(t)) // 2,
+        "end": len(t) - width,
+    }[position]
+    gap = slice(start, start + width)
+    voice[gap] = 0.05 * 10 ** (db / 20) * np.sin(2 * np.pi * 280 * t[gap])
+    proposed = replace(old, audio=voice, clips=((0, 2, 1),))
+
+    def other_speaker(n, pair):
+        # 两次偏移都把短句完整分给另一人，整段相加仍逐点等于输入。
+        i = start + (12800 if n % 2 == 0 else 0)
+        pair[:, i : i + width] = pair[::-1, i : i + width]
+        return pair
+
+    assert not confirms_extensions(Witness(other_speaker), old, proposed)
+    assert confirms_extensions(Witness(), old, proposed)
+
+
+def test_a_short_second_voice_cannot_overlap_the_new_utterance(tracks):
+    old, new = tracks
+    rival = np.zeros_like(new.audio)
+    rival[-1280:] = np.roll(new.audio[-1280:], 144) * 0.25
+    proposed = replace(new, audio=new.audio + rival)
+
+    def concurrent(n, pair):
+        padding = (0, 0) if n == 1 else (12800, 6400)
+        pair[1] = np.pad(rival, padding)
+        pair[0] -= pair[1]
+        return pair
+
+    assert not confirms_extensions(Witness(concurrent), old, proposed)
+
+
+def test_low_level_short_extension_requires_a_witness_even_when_320ms_is_quiet(tracks):
+    first, second = tracks
+    voice = np.full(2 * RATE, 0.1)
+    voice[RATE:] = 0
+    old = replace(first, audio=voice, clips=((0, 1, 1),))
+    tail = voice.copy()
+    tail[-1280:] = 0.1 * 10 ** (-35 / 20)
+    proposed = replace(second, audio=tail)
+    assert not confirms_extensions(None, old, proposed)
+    assert confirms_extensions(Witness(), old, proposed)
+    tail[-1280:] = 0.1 * 10 ** (-45 / 20)
+    assert confirms_extensions(None, old, proposed)
+
+
 @pytest.fixture
 def tracks():
     voice = np.random.default_rng(549).normal(0, 0.04, 2 * RATE).astype("f")
@@ -41,20 +103,13 @@ class Witness:
         return pair[::-1] if len(self.calls) % 2 == 0 else pair
 
 
-def test_recheck_offsets_and_residual_with_same_input_clock(tracks):
+def test_recheck_offsets_with_same_input_clock(tracks):
     old, new = tracks
     witness = Witness()
     assert confirms_extensions(witness, old, new)
     assert len(witness.calls) == 2
-    witness = Witness()
-    r = new.audio * 0.03
-    assert confirms_extensions(witness, old, new, residual=r)
-    assert len(witness.calls) == 4
-    for i, y in enumerate([new.audio, new.audio + r]):
-        np.testing.assert_array_equal(witness.calls[2 * i], y)
-        np.testing.assert_array_equal(
-            witness.calls[2 * i + 1], np.pad(y, (12800, 6400))
-        )
+    np.testing.assert_array_equal(witness.calls[0], new.audio)
+    np.testing.assert_array_equal(witness.calls[1], np.pad(new.audio, (12800, 6400)))
 
 
 def test_no_new_voice_skips_all_models_even_when_labels_change(tracks):
@@ -67,7 +122,7 @@ def test_no_new_voice_skips_all_models_even_when_labels_change(tracks):
     assert not confirms_extensions(object(), old, new)
 
 
-@pytest.mark.parametrize("call", [1, 2, 3, 4])
+@pytest.mark.parametrize("call", [1, 2])
 @pytest.mark.parametrize("start", [0, 8000, 19100, 31840])
 def test_any_new_span_can_reveal_another_voice_including_last_window(
     tracks, call, start
@@ -80,9 +135,7 @@ def test_any_new_span_can_reveal_another_voice_including_last_window(
             pair[1, loc : loc + 100] = 0.1
         return pair
 
-    assert not confirms_extensions(
-        Witness(corrupt), old, new, residual=new.audio * 0.02
-    )
+    assert not confirms_extensions(Witness(corrupt), old, new)
 
 
 @pytest.mark.parametrize(
@@ -172,5 +225,4 @@ def test_cannot_hide_extra_audio_by_reusing_old_selection(tracks):
     ):
         assert not confirms_extensions(witness, old, replace(new, audio=bad))
         assert not confirms_extensions(witness, replace(old, audio=bad), new)
-        assert not confirms_extensions(witness, old, new, residual=bad)
     assert not witness.calls

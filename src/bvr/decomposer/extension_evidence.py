@@ -24,7 +24,7 @@ def _wave(y: np.ndarray, shape: tuple[int, ...]) -> bool:
 
 
 def _windows(start: int, end: int, width: int) -> Iterator[slice]:
-    """320ms 半重叠。短片段整段检查，最后一窗贴合选区末端。"""
+    """半重叠分窗。短片段整段检查，最后一窗贴合选区末端。"""
     last = max(start, end - width)
     for i in range(start, last, width // 2):
         yield slice(i, i + width)
@@ -56,25 +56,31 @@ def _extensions(
     old: _SpeechCandidate, candidate: _SpeechCandidate, rate: int
 ) -> list[slice]:
     y = candidate.audio.astype(np.float64)
-    width = round(0.32 * rate)
     power = np.square(y)
-    peak = max(power[s].mean() for s in _windows(0, len(y), width))
-    if not 0 < peak < np.inf:
-        raise ValueError("缺少可用的候选语音")
     # 使用工程选区确定增量，不让旧轨在选区外残留的非零底噪挡住复核。
-    added = _claimed(candidate, rate)
-    if np.any(power[~added] > 1e-4 * peak):
-        raise ValueError("候选语音超出声明片段")
-    added &= ~_claimed(old, rate)
+    selected = _claimed(candidate, rate)
+    added = selected & ~_claimed(old, rate)
     edges = np.diff(np.r_[False, added, False].astype(int))
-    return [
-        s
-        for start, end in zip(
-            np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True
-        )
-        for s in _windows(int(start), int(end), width)
-        if power[s].mean() > 1e-4 * peak
-    ]
+    gaps = list(
+        zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)
+    )
+    # 分别检查瞬态、音节和连续语音。各档沿用同窗长的峰功率门槛，
+    # 防止短词与其余静音一起平均后被长窗忽略。
+    spans: list[slice] = []
+    for ms in (10, 80, 320):
+        width = round(ms * rate / 1000)
+        peak = max(power[s].mean() for s in _windows(0, len(y), width))
+        if not 0 < peak < np.inf:
+            raise ValueError("缺少可用的候选语音")
+        if np.any(power[~selected] > 1e-4 * peak):
+            raise ValueError("候选语音超出声明片段")
+        for start, end in gaps:
+            spans.extend(
+                s
+                for s in _windows(int(start), int(end), width)
+                if power[s].mean() > 1e-4 * peak
+            )
+    return spans
 
 
 def confirms_extensions(
@@ -82,12 +88,10 @@ def confirms_extensions(
     old: _SpeechCandidate,
     candidate: _SpeechCandidate,
     *,
-    residual: np.ndarray | None = None,
     rate: int = 16000,
 ) -> bool:
     """只用本地双路分离器。在每个新增窗，复核全轨的主声源仍独占该窗。
 
-    传入最终残差时，在原候选和加回残差的两个上下文中都须得到支持。
     无实质新增时不运行模型。原轨保留和说话人身份由调用方另行核验。
     """
     y = candidate.audio
@@ -98,7 +102,6 @@ def confirms_extensions(
         or not len(y)
         or not _wave(y, y.shape)
         or not _wave(old.audio, y.shape)
-        or (residual is not None and not _wave(residual, y.shape))
     ):
         return False
     try:
@@ -112,32 +115,29 @@ def confirms_extensions(
 
     target = y.astype(np.float64)
     views = []
-    for signal in (y,) if residual is None else (y, y + residual):
-        if not np.isfinite(signal).all():
+    for offset in (0, round(0.80 * rate)):
+        padded = np.pad(y, (offset, offset // 2))
+        try:
+            pair = separator.separate_cached(padded)
+        except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
             return False
-        for offset in (0, round(0.80 * rate)):
-            padded = np.pad(signal, (offset, offset // 2))
-            try:
-                pair = separator.separate_cached(padded)
-            except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
-                return False
-            if pair is None or not _wave(pair, (2, len(padded))):
-                return False
-            view = pair[:, offset : offset + len(y)].astype(np.float64)
-            levels = np.linalg.norm(view, axis=1)
-            lead = int(np.argmax(levels))
-            rival = 1 - lead
-            score = correlation(target, view[lead])
-            competitor = correlation(target, view[rival])
-            if (
-                levels[lead] <= levels[rival]
-                or score <= max(0, competitor)
-                or np.isclose(score, competitor)
-                or any(
-                    np.linalg.norm(view[lead, s]) <= np.linalg.norm(view[rival, s])
-                    for s in spans
-                )
-            ):
-                return False
-            views.append(view)
+        if pair is None or not _wave(pair, (2, len(padded))):
+            return False
+        view = pair[:, offset : offset + len(y)].astype(np.float64)
+        levels = np.linalg.norm(view, axis=1)
+        lead = int(np.argmax(levels))
+        rival = 1 - lead
+        score = correlation(target, view[lead])
+        competitor = correlation(target, view[rival])
+        if (
+            levels[lead] <= levels[rival]
+            or score <= max(0, competitor)
+            or np.isclose(score, competitor)
+            or any(
+                np.linalg.norm(view[lead, s]) <= np.linalg.norm(view[rival, s])
+                for s in spans
+            )
+        ):
+            return False
+        views.append(view)
     return all(one_dominant_stream([v[:, s] for v in views], target[s]) for s in spans)
