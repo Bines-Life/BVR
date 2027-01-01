@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 import numpy as np
 
-from .. import BVRPipeline, DecompositionConfig, PairSeparationError
+from .. import BVRPipeline, DecompositionConfig, PairSeparationError, TimelineClip
 from ..asr import Transcriber, TranscriptionStream
 from ..asr._stream_gain import stream_vad_gain
 from ..asr.service import LANGUAGES
@@ -22,8 +22,7 @@ from ..asr.service import LANGUAGES
 if TYPE_CHECKING:
     from ..separation import MossFormer2Separator
 
-_PAIR_RATE = 16_000
-_PAIR_MAX_SAMPLES = 60 * _PAIR_RATE
+_PCM_RATE = 16_000
 
 # 跳过未知字段可能误转选区外的录音，或把多声道数据当成单声道接收。
 _FIELDS = {
@@ -39,6 +38,15 @@ _FIELDS = {
     "process": {"audio", "encoding", "output_dir", "source_name", "overwrite"},
     "transcribe_project": {"project", "write"},
     "review_uncovered_speech": {"project"},
+    "transcribe_confirmed_speech": {
+        "pcm",
+        "sample_rate",
+        "channels",
+        "confirmed_speech",
+        "offset_ms",
+        "track_id",
+        "speaker_id",
+    },
     "transcribe_confirmed_pair": {
         "pcm",
         "sample_rate",
@@ -101,12 +109,12 @@ def _audio(request: dict[str, Any]) -> str | bytes:
     return _text(request.get("audio"), "audio")
 
 
-def _pair_pcm(request: dict[str, Any]) -> tuple[np.ndarray, int]:
-    """仅接受宿主确认的整段裸 PCM，在载入任何模型前校验。"""
-    if request.get("confirmed_overlap") is not True:
-        raise _RequestError("请确认录音中恰有两人且存在持续重叠")
+def _mono_pcm(
+    request: dict[str, Any], *, min_ms: int, max_seconds: int
+) -> tuple[np.ndarray, int]:
+    """校验有限长度的整段裸 PCM，避免解码超长请求或截去半个采样。"""
     rate, channels = request.get("sample_rate"), request.get("channels")
-    if type(rate) is not int or rate != _PAIR_RATE:
+    if type(rate) is not int or rate != _PCM_RATE:
         raise _RequestError("sample_rate 须为整数 16000")
     if type(channels) is not int or channels != 1:
         raise _RequestError("channels 须为整数 1")
@@ -114,19 +122,18 @@ def _pair_pcm(request: dict[str, Any]) -> tuple[np.ndarray, int]:
     if type(offset) is not int or offset < 0:
         raise _RequestError("offset_ms 须为非负整数")
     raw = request.get("pcm")
-    if not isinstance(raw, str) or len(raw) > 4 * ((2 * _PAIR_MAX_SAMPLES + 2) // 3):
-        raise _RequestError("pcm 须为不超过 60 秒的 Base64 字符串")
+    limit = max_seconds * _PCM_RATE
+    if not isinstance(raw, str) or len(raw) > 4 * ((2 * limit + 2) // 3):
+        raise _RequestError(f"pcm 须为不超过 {max_seconds} 秒的 Base64 字符串")
     data = _base64(raw)
-    if len(data) % 2 or not 5120 <= len(data) // 2 <= _PAIR_MAX_SAMPLES:
-        raise _RequestError("需要 320 毫秒至 60 秒的完整 PCM16LE 采样")
+    if len(data) % 2 or not min_ms * 16 <= len(data) // 2 <= limit:
+        raise _RequestError(f"需要 {min_ms} 毫秒至 {max_seconds} 秒的完整 PCM16LE 采样")
     if base64.b64encode(data).decode("ascii") != raw:
         raise _RequestError("pcm 须使用规范的标准 Base64")
     # 给以双精度数表示 JSON 整数的宿主留出整段时间轴。
     if offset + (len(data) // 2 + 15) // 16 > 2**53 - 1:
         raise _RequestError("整段时间戳须在安全整数范围内")
     samples = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
-    if np.ptp(samples) == 0:
-        raise PairSeparationError("录音没有变化")
     return samples, offset
 
 
@@ -160,19 +167,57 @@ class _Worker:
 
         return MossFormer2Separator(self.args.pair_model)
 
+    def _confirmed_speech(self, request: dict[str, Any]) -> dict[str, Any]:
+        if self.streams:
+            raise _RequestError("有尚未关闭的实时流，请使用独立进程")
+        if request.get("confirmed_speech") is not True:
+            raise _RequestError("请确认已选定一段包含真实语音的完整短句")
+        track = _text(request.get("track_id", "speech"), "track_id")
+        speaker = request.get("speaker_id")
+        if speaker is not None:
+            speaker = _text(speaker, "speaker_id")
+        samples, offset = _mono_pcm(request, min_ms=25, max_seconds=2)
+        utterances = []
+        if np.ptp(samples) != 0:
+            # 选区从本段零点计时。末毫秒向上取整以覆盖最后一个样本，
+            # 实际解码终点由 SDK 依据原声长度裁定。偏移仅在输出时加一次。
+            rows = self.asr.transcribe(
+                (samples, _PCM_RATE),
+                clips=[TimelineClip(0, (len(samples) + 15) // 16)],
+                track_id=track,
+                speaker_id=speaker,
+                offset_ms=offset,
+            )
+            utterances = [row.to_dict() for row in rows]
+        return {
+            "result": {
+                "candidate_only": True,
+                "sample_rate": _PCM_RATE,
+                "samples": len(samples),
+                "offset_ms": offset,
+                "track_id": track,
+                "speaker_id": speaker,
+                "utterances": utterances,
+            }
+        }
+
     def _transcribe_pair(self, request: dict[str, Any]) -> dict[str, Any]:
         if not getattr(self.args, "pair_model", None):
             raise _RequestError("启动时未指定 --pair-model")
         if self.streams:
             raise _RequestError("有尚未关闭的实时流，请使用独立进程")
-        samples, offset = _pair_pcm(request)
-        first, second = self.pair_separator.separate(samples, sample_rate=_PAIR_RATE)
+        if request.get("confirmed_overlap") is not True:
+            raise _RequestError("请确认录音中恰有两人且存在持续重叠")
+        samples, offset = _mono_pcm(request, min_ms=320, max_seconds=60)
+        if np.ptp(samples) == 0:
+            raise PairSeparationError("录音没有变化")
+        first, second = self.pair_separator.separate(samples, sample_rate=_PCM_RATE)
         # 两路均完成后才向宿主交付，不把槽位当成已核实的说话人。
         tracks = []
         for i, wave in enumerate((first, second), 1):
             track = f"pair-{i}"
             rows = self.asr.transcribe(
-                (wave, _PAIR_RATE), track_id=track, speaker_id=None, offset_ms=offset
+                (wave, _PCM_RATE), track_id=track, speaker_id=None, offset_ms=offset
             )
             tracks.append(
                 {
@@ -184,7 +229,7 @@ class _Worker:
         return {
             "result": {
                 "candidate_only": True,
-                "sample_rate": _PAIR_RATE,
+                "sample_rate": _PCM_RATE,
                 "samples": len(samples),
                 "offset_ms": offset,
                 "tracks": tracks,
@@ -193,6 +238,8 @@ class _Worker:
 
     def call(self, request: dict[str, Any]) -> dict[str, Any]:
         method = request.get("method")
+        if method == "transcribe_confirmed_speech":
+            return self._confirmed_speech(request)
         if method == "transcribe_confirmed_pair":
             return self._transcribe_pair(request)
         if method == "process":

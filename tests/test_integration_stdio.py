@@ -165,6 +165,16 @@ def test_stdio_installed_wheel(tmp_path):
         requests[3],
         {**requests[3], "stream_id": "2"},
         {**review, "project": "新工程"},
+        {
+            "method": "transcribe_confirmed_speech",
+            "confirmed_speech": True,
+            "sample_rate": 16000,
+            "channels": 1,
+            "offset_ms": 2000,
+            "pcm": base64.b64encode(
+                samples[32000:52800].astype("<i2").tobytes()
+            ).decode(),
+        },
         {"method": "shutdown"},
     ]
     requests.extend(extra_requests)
@@ -199,6 +209,12 @@ def test_stdio_installed_wheel(tmp_path):
     assert "待复核" not in extra[5]["error"]
     assert extra[4]["result"] == extra[6]["result"]
     assert extra[9]["result"] == []
+    short = extra[10]["result"]
+    assert short["candidate_only"] and short["samples"] == 20800
+    (sentence,) = short["utterances"]
+    assert sentence["start_ms"] == 2000 and sentence["end_ms"] == 3300
+    assert "早上9点" in sentence["text"] and sentence["tokens"]
+    assert all(2000 <= t["time_ms"] <= 3300 for t in sentence["tokens"])
     candidates = extra[4]["result"]
     assert candidates and all(
         u["track_id"] == "底轨" and u["speaker_id"] is None and u["tokens"]
