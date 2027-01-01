@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import operator
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from math import isfinite
 from pathlib import Path
@@ -20,7 +21,7 @@ from .._options import boolean
 from .._pitch import has_varying_pitch
 from ..audio import AudioInput, load_audio
 from ..config import EngineConfig
-from ..errors import ModelError
+from ..errors import ModelError, ModelUnavailableError
 from ..models import ensure_asr_models
 from ..models.manifest import (
     SENSE_VOICE_MODEL,
@@ -114,6 +115,18 @@ def _quiet_vad_levels(samples: np.ndarray) -> tuple[float, float] | None:
     ramp = min(1.0, peak / _VAD_NOISE_PEAK - 1.0)
     gain = min(_VAD_TARGET_PEAK / peak, 1.0 + ramp * (_VAD_MAX_GAIN - 1.0))
     return mean, gain
+
+
+def _detected_regions(
+    vad: SileroSegmenter, samples: np.ndarray, *, quiet_vad: bool
+) -> list[tuple[int, int]]:
+    levels = _quiet_vad_levels(samples) if quiet_vad else None
+    if levels is None:
+        detected = vad.segments(samples)
+    else:
+        mean, gain = levels
+        detected = vad.segments(samples, input_mean=mean, input_gain=gain)
+    return [(s.start_sample, s.end_sample) for s in detected]
 
 
 def _windows(
@@ -256,15 +269,7 @@ class Transcriber:
             audio = load_audio(source, target_rate=RATE)
             if progress is not None:
                 progress(None, "正在检测语音区间")
-            levels = _quiet_vad_levels(audio.samples) if quiet_vad else None
-            if levels is None:
-                detected = self._vad.segments(audio.samples)
-            else:
-                mean, gain = levels
-                detected = self._vad.segments(
-                    audio.samples, input_mean=mean, input_gain=gain
-                )
-            regions = [(s.start_sample, s.end_sample) for s in detected]
+            regions = _detected_regions(self._vad, audio.samples, quiet_vad=quiet_vad)
             blocks = [
                 (start, audio.samples[start:end])
                 for start, end in _windows(audio.samples, regions)
@@ -441,6 +446,28 @@ class Transcriber:
             semantic_gate=semantic_gate,
         )
 
+    def _load_cached_semantic(self) -> SemanticAssessor | None:
+        files = stream_semantic_files(self._models_root)
+        if files is None:
+            return None
+        return SemanticAssessor(
+            *files,
+            EngineConfig(num_threads=self._num_threads, max_speech_seconds=30),
+        )
+
+    def _review_semantic(self) -> SemanticAssessor:
+        # 复核是显式请求，必须有语义正证据。开流时曾缺模型也允许本地补齐后重试。
+        with self._semantic_lock:
+            if self._stream_semantic is None:
+                model = self._load_cached_semantic()
+                if model is None:
+                    raise ModelUnavailableError(
+                        "复核背景对白需要本地 AudioSet 标签模型"
+                    )
+                self._stream_semantic = model
+                self._stream_semantic_loaded = True
+            return self._stream_semantic
+
     def _get_stream_semantic(self) -> SemanticAssessor | None:
         """首次开流才从缓存加载可选标签器，缺失或损坏时保留 VAD 和时长上限。"""
         if not self.stream_semantic:
@@ -451,14 +478,7 @@ class Transcriber:
         with self._semantic_lock:
             if not self._stream_semantic_loaded:
                 try:
-                    files = stream_semantic_files(self._models_root)
-                    if files is not None:
-                        self._stream_semantic = SemanticAssessor(
-                            *files,
-                            EngineConfig(
-                                num_threads=self._num_threads, max_speech_seconds=30
-                            ),
-                        )
+                    self._stream_semantic = self._load_cached_semantic()
                 except (ModelError, OSError, RuntimeError, ValueError) as exc:
                     warning = exc
                 self._stream_semantic_loaded = True
@@ -467,6 +487,41 @@ class Transcriber:
                 "流式语义门控不可用，已退回 VAD 和时长上限：%s", warning
             )
         return self._stream_semantic
+
+    @contextmanager
+    def _project_task(
+        self, progress: ProgressCallback | None
+    ) -> Iterator[ProgressTracker | None]:
+        base = (
+            self._tracker if progress is None else ProgressTracker(progress, ASR_STAGES)
+        )
+        tracker = base.fork(completed=("prepare",)) if base is not None else None
+        if self._project_progress is None:
+            yield tracker
+            return
+        # 嵌套调用只继承构造时的回调，不能把内部任务进度发给外部调用者。
+        parent = getattr(self._project_progress, "tracker", None)
+        self._project_progress.tracker = tracker
+        try:
+            yield tracker
+        finally:
+            self._project_progress.tracker = parent
+
+    def review_uncovered_speech(
+        self,
+        project: Path | str,
+        *,
+        progress: ProgressCallback | None = None,
+    ) -> tuple[Utterance, ...]:
+        """只读复核对白和歌声选区之外的背景。候选保留工程时标，不作说话人归属。
+
+        只使用本地已缓存的 VAD、标签器和识别器。返回的句子属于原背景轨，
+        可能是残留或误判，不会写入工程，也不改变分轨及转写结果。
+        """
+        from .uncovered import review
+
+        with self._project_task(progress) as tracker:
+            return review(self, project, tracker)
 
     def transcribe_project(
         self,
@@ -479,16 +534,5 @@ class Transcriber:
         write = boolean(write, "write")
         if self._project_progress is None:
             return write_project_transcript(self, project, write=write)
-        # 同一回调可以发起嵌套转写。内层未指定回调时只读构造参数，
-        # 即使构造时未设回调，也不能向外层任务发送进度。
-        parent = getattr(self._project_progress, "tracker", None)
-        tracker = (
-            self._tracker if progress is None else ProgressTracker(progress, ASR_STAGES)
-        )
-        self._project_progress.tracker = (
-            tracker.fork(completed=("prepare",)) if tracker is not None else None
-        )
-        try:
+        with self._project_task(progress):
             return write_project_transcript(self, project, write=write)
-        finally:
-            self._project_progress.tracker = parent

@@ -1,0 +1,226 @@
+"""只读复核尚未分给对白或歌声的背景，不更改工程。"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import soundfile as sf
+
+from .._audio_clock import finite_real, integer, minimum_tagger_samples
+from .._soundscape_taxonomy import family_scores
+from ..audio import _inverted_stereo, _polarity_dtype, _sample_rate, normalize_level
+from ..config import EngineConfig
+from ..errors import AudioLoadError, ModelError
+from ..progress import ProgressTracker
+from ..semantic import SemanticAssessor
+from ..timeline import Utterance
+from .clip_audio import RATE, aligned_samples, split_long_region
+from .ordered import ordered_utterances
+from .service import _SENTENCE_PUNCTUATION, _detected_regions, _windows
+
+if TYPE_CHECKING:
+    from .service import Transcriber
+    from .uncovered_project import UncoveredProject
+
+
+def _native(start: int, rate: int) -> int:
+    """原采样时钟上首个不早于指定 16 kHz 采样位置的点。"""
+    return (start * rate + RATE - 1) // RATE
+
+
+def _stereo(stream: sf.SoundFile, first: int, last: int) -> Iterator[np.ndarray]:
+    """反相判定也只能使用本次空档中的音频。"""
+    stream.seek(first)
+    while first < last:
+        n = min(last - first, 65536)
+        wave = stream.read(n, dtype=_polarity_dtype(stream), always_2d=True)
+        if len(wave) != n:
+            raise AudioLoadError("无法读取完整的背景声道")
+        yield wave
+        first += n
+
+
+def _blocks(
+    stream: sf.SoundFile, start_ms: int, end_ms: int
+) -> Iterator[tuple[int, np.ndarray]]:
+    """不跨已有选区。长空档每次只读至下一处切分所需的上下文。"""
+    sr = _sample_rate(stream.samplerate)
+    start = start_ms * (RATE // 1000)
+    end = min(end_ms * (RATE // 1000), (stream.frames * RATE + sr - 1) // sr)
+    if end <= start:
+        return
+    inverted = stream.channels == 2 and _inverted_stereo(
+        _stereo(stream, _native(start, sr), min(stream.frames, _native(end, sr)))
+    )
+    selected = [(start, end)]
+    while start < end:
+        stop = min(end, start + 31 * RATE)
+        audio = aligned_samples(stream, start, stop, inverted, selected, strict=True)
+        if len(audio) != stop - start or not np.isfinite(audio).all():
+            raise AudioLoadError("背景音频的采样或时间轴无效")
+        # 每次均按整条录音时钟定位，不能在分数采样率上逐段取整累积误差。
+        _, cut = next(split_long_region(audio, 0, len(audio)))
+        yield start, audio[:cut]
+        start += cut
+
+
+def _spoken(semantic: SemanticAssessor, samples: np.ndarray) -> bool:
+    """仅接受有明确语音证据的候选，防止标签缺失或唱词混入。"""
+    if len(samples) < minimum_tagger_samples(RATE) or not np.any(samples):
+        return False
+    # 与分离阶段的说话角色核验保持相同的分数和领先幅度。
+    for part in np.array_split(samples, max(1, round(len(samples) / (2.5 * RATE)))):
+        labels = semantic.probabilities(normalize_level(part), RATE)
+        if not isinstance(labels, dict) or not labels:
+            raise ModelError("背景对白复核缺少有效的标签结果")
+        try:
+            invalid = any(
+                not isinstance(key, str)
+                or not key.strip()
+                or not 0 <= finite_real(value, "tag probability") <= 1
+                for key, value in labels.items()
+            )
+        except ValueError as exc:
+            raise ModelError("背景对白复核的标签概率无效") from exc
+        if invalid:
+            raise ModelError("背景对白复核的标签结果无效")
+        scores = family_scores(labels)
+        speech = scores.pop("speech")
+        if speech < 0.68 or max(scores.values()) > speech - 0.18:
+            return False
+    return True
+
+
+def _stable_fragment(
+    transcriber: Transcriber,
+    row: Utterance,
+    samples: np.ndarray,
+    clipped: int,
+) -> bool:
+    """短句紧邻已确认的发言时，加静音重听，绝不借用相邻选区。"""
+    if not clipped or len(samples) > 2.5 * RATE:
+        return True
+    repeated = transcriber._decode(
+        np.pad(samples, RATE // 10), 0, 0, row.track_id, None
+    )
+    # 单侧边界上要求判语种稳定。两侧均可能是半词时，还要求正文稳定。
+    if repeated is None or not row.language or row.language != repeated.language:
+        return False
+    punctuation = "".join(_SENTENCE_PUNCTUATION)
+    return clipped == 1 or row.text.rstrip(punctuation) == repeated.text.rstrip(
+        punctuation
+    )
+
+
+def _review_block(
+    transcriber: Transcriber,
+    semantic: SemanticAssessor,
+    audio: np.ndarray,
+    start: int,
+    track_id: str,
+    end_ms: int,
+    *,
+    previous_ms: int | None = None,
+    next_ms: int | None = None,
+) -> Iterator[Utterance]:
+    # 仅 VAD 对轻声尝试提升电平。没有来自相邻选区的上下文。
+    regions = _detected_regions(transcriber._vad, audio, quiet_vad=True)
+    valid = []
+    previous = 0
+    for a, b in regions:
+        try:
+            lo = integer(a, "start_sample")
+            hi = integer(b, "end_sample")
+        except ValueError as exc:
+            raise ModelError("背景语音检测区间无效") from exc
+        if not previous <= lo < hi <= len(audio):
+            raise ModelError("背景语音检测区间越界或重叠")
+        valid.append((lo, hi))
+        previous = hi
+    for left, right in _windows(audio, valid):
+        samples = audio[left:right]
+        if _spoken(semantic, samples):
+            row = transcriber._decode(
+                samples, start + left, 0, track_id, None, recording_end_ms=end_ms
+            )
+            clipped = int(
+                previous_ms is not None and start + left - previous_ms * 16 < RATE // 10
+            ) + int(next_ms is not None and next_ms * 16 - start - right < RATE // 10)
+            if row is not None and _stable_fragment(transcriber, row, samples, clipped):
+                yield row
+
+
+def _candidates(
+    transcriber: Transcriber, data: UncoveredProject, tracker: ProgressTracker | None
+) -> Iterator[Utterance]:
+    gaps = [(a, b) for a, b in data.gaps if b - a >= EngineConfig.min_speech_ms]
+    if not gaps:
+        return
+    semantic = transcriber._review_semantic()
+    data.check()
+    try:
+        source = sf.SoundFile(data.audio)
+    except (sf.LibsndfileError, OSError, ValueError) as exc:
+        raise AudioLoadError("无法打开工程的背景录音") from exc
+    with source:
+        if (
+            source.format not in ("WAV", "WAVEX", "RF64")
+            or source.frames != data.frames
+            or source.samplerate != data.sample_rate
+            or source.channels != data.channels
+        ):
+            raise AudioLoadError("背景录音与工程信息不一致")
+        duration = round(data.frames / data.sample_rate * 1000)
+        total = sum(b - a for a, b in gaps)
+        done = 0
+        for index, (a, b) in enumerate(gaps, 1):
+            blocks = _blocks(source, a, b)
+            while True:
+                try:
+                    start, wave = next(blocks)
+                except StopIteration:
+                    break
+                except (sf.LibsndfileError, OSError) as exc:
+                    raise AudioLoadError("读取背景录音失败") from exc
+                if tracker is not None:
+                    position = done + start * 1000 / RATE - a
+                    tracker.update(
+                        "decode",
+                        0.98 * position / total,
+                        detail=f"正在复核背景对白，第 {index}/{len(gaps)} 段",
+                    )
+                yield from _review_block(
+                    transcriber,
+                    semantic,
+                    wave,
+                    start,
+                    data.track_id,
+                    b,
+                    previous_ms=a if a > 0 else None,
+                    next_ms=b if b < duration else None,
+                )
+            done += b - a
+
+
+def review(
+    transcriber: Transcriber, project: Path | str, tracker: ProgressTracker | None
+) -> tuple[Utterance, ...]:
+    from .uncovered_project import uncovered_project
+
+    data = uncovered_project(project)
+    if tracker is not None:
+        tracker.start("decode", detail="正在复核未分配的背景对白")
+    result = ordered_utterances(list(_candidates(transcriber, data, tracker)))
+    data.check()
+    if tracker is not None:
+        try:
+            tracker.finish("decode", detail=f"找到 {len(result)} 条待复核字幕")
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "背景复核已完成，进度回调失败", exc_info=True
+            )
+    return result
