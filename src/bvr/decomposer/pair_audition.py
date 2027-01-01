@@ -8,6 +8,7 @@ from scipy.optimize import linear_sum_assignment
 from ..separation.wideband import WidebandSeparator
 from .recursive_four import affinity, cached_estimate
 from .shift_consensus import disputed_tiles
+from .subset_progress import Pulse
 
 
 def _active(wave: np.ndarray) -> bool:
@@ -127,6 +128,7 @@ def pair_auditions(
     rate: int,
     *,
     local_only: bool = False,
+    pulse: Pulse | None = None,
 ) -> np.ndarray | None:
     """每个 speaker 做出一条覆盖全长的独立估计，同时给它配一个对手做对照喵。
 
@@ -181,6 +183,8 @@ def pair_auditions(
         ):
             a, b = sources[indices, cue]
             samples = np.concatenate((a, gap, b, gap, pair[test]))
+            if pulse is not None:
+                pulse(f"正在交叉试听 {len(sources)} 人候选中的第 {i + 1}、{j + 1} 路")
             raw = (
                 cached_estimate(separator, samples, 2)
                 if local_only
@@ -202,4 +206,6 @@ def pair_auditions(
         # 正着跑的那次，第 0 路属于 i、第 1 路属于 j；反着跑那次正好对调喵。
         rows[i].append(np.concatenate((halves[1][1], halves[0][0])))
         rows[j].append(np.concatenate((halves[1][0], halves[0][1])))
+    if pulse is not None:
+        pulse(f"正在汇总 {len(sources)} 人候选的交叉试听结果")
     return np.asarray(rows)

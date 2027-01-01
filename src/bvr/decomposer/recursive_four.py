@@ -12,6 +12,7 @@ from scipy.signal import butter, sosfiltfilt
 from ..separation import SepFormerSeparator
 from ..separation.wideband import WidebandSeparator
 from .shift_consensus import disputed_tiles
+from .subset_progress import Pulse
 
 
 def affinity(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -118,6 +119,7 @@ def recursive_images(
     *,
     count: int = 4,
     local_only: bool = False,
+    pulse: Pulse | None = None,
 ) -> np.ndarray | None:
     """递归地给 count 个（4 或 5）声源找锚点并验证，成功返回 (count, 样本) 波形，否则 None喵。"""
     # 5 阶 3300 Hz 低通，只保留窄带模型可信的频段来做交叉验证
@@ -129,15 +131,18 @@ def recursive_images(
 
     def independent(a: np.ndarray) -> np.ndarray | None:
         """只走窄带模型的独立分离视图喵。"""
+        if pulse is not None:
+            pulse(f"正在用窄带模型复核 {count} 人候选")
         return _narrow(narrow, a, strict=local_only)
 
-    def cached(a: np.ndarray) -> np.ndarray | None:
-        return cached_estimate(wide, a, 3)
+    def separate(a: np.ndarray) -> np.ndarray | None:
+        if pulse is not None:
+            pulse(f"正在用宽带模型复核 {count} 人候选")
+        # 复核已经可用的结果时，所有递归分离（含逐个排除的子集）均不得下载。
+        return cached_estimate(wide, a, 3) if local_only else wide.separate(a)
 
     if count not in (4, 5):
         return None
-    # 复核已经可用的结果时，所有递归分离（含逐个排除的子集）均不得下载。
-    separate = cached if local_only else wide.separate
     remaining = x
     seeds: list[np.ndarray] = []
     # 要比 3 人多出几个，就先逐个扣掉几个锚点源
@@ -178,12 +183,16 @@ def recursive_images(
         views = _exclusions(x, y, separate, lambda a: a, minimum)
         if views is None:
             return None
+        if pulse is not None:
+            pulse(f"正在合并 {count} 人候选的分离结果")
         y = np.median(views, axis=1)
 
     # 窄带模型从没见过孤立的目标，它必须在任意两个竞争者都在场的情况下也能把目标找回来。
     views = _exclusions(x, y, independent, low, 0.90)
     if views is None:
         return None
+    if pulse is not None:
+        pulse(f"正在交叉核对 {count} 人候选")
     base = low(y)
     disputes = [disputed_tiles(base, low(v), rate) for v in views.transpose(1, 0, 2)]
     # 五人假设里有 6 个不同的三元组包含每个声音，四人则是 4 个；

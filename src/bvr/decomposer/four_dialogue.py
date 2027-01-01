@@ -10,6 +10,7 @@ from .context import _DecomposerContext
 from .four_activity import explains, supports_activity
 from .recursive_four import affinity, recursive_images
 from .stereo_recovery import _restore_turn_edges
+from .subset_progress import pulse_options
 from .sung_evidence import consistent_role
 from .types import _SpeechCandidate
 
@@ -38,7 +39,9 @@ def recover_four(
         return None
     guides = np.stack([c.audio for c in old])
     # 以旧轨道为 guide 做递归镜像分离；解释不了混音就直接放弃。
-    signals = recursive_images(mix, guides, wide, engine._blind_separator, rate)
+    signals = recursive_images(
+        mix, guides, wide, engine._blind_separator, rate, **pulse_options(engine)
+    )
     if signals is None or not explains(mix, signals, rate):
         return None
     # 用匈牙利算法把旧轨道和新信号一一配对，按相干度从高到低排。
