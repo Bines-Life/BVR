@@ -20,31 +20,15 @@ from .guide_coverage import accounted_speech, preserves_speech
 from .independent_speech import ORIGIN
 from .pair_spectrum import additions
 from .program_windows import independent_dialogue
+from .replacement_guards import BLIND as _BLIND
+from .replacement_guards import RECOVERED as _RECOVERED
+from .replacement_guards import anonymous, standard_session
 from .residual_windows import contains_two_voices
 from .residual_witness import explains_mixture, unexplained_regions
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 
 PAIR_ORIGIN = "sepformer:corroborated_pair"
-_BLIND = "sepformer:sepformer_3mix"
-_RECOVERED = "sepformer:voiceprint_recovery"
-
-
-def _anonymous(c: _SpeechCandidate, x: np.ndarray) -> bool:
-    return bool(
-        c.speaker_id is None
-        and not c.identity_ambiguous
-        and c.display_name is None
-        and bool(c.clips)
-        and 0.0 < finite_real(c.confidence, "speech confidence") <= 1
-        and valid_embedding(c.embedding)
-        and isinstance(c.audio, np.ndarray)
-        and not np.ma.isMaskedArray(c.audio)
-        and c.audio.shape == x.shape
-        and c.audio.dtype.kind == "f"
-        and np.isfinite(c.audio).all()
-        and np.any(c.audio)
-    )
 
 
 def propose_pair(
@@ -65,34 +49,13 @@ def propose_pair(
         or not 2 * engine.sample_rate <= len(x) <= 9.2 * engine.sample_rate
         or cfg.num_speakers != -1
         or cfg.max_speakers < 3
-        or cfg.speaker_count_mode != "adaptive"
-        or cfg.identity_review != "auto"
-        or cfg.single != "all"
-        or cfg.gallery_guided
-        or cfg.refine_crowded_speech
-        or cfg.cinematic_vocals
-        or cfg.recover_dialogue_gaps
-        or cfg.legacy_raw_context
-        or cfg.continuous_sepformer_stems
-        or not cfg.enable_blind_speaker_separation
-        or not cfg.enable_blind_speaker_discovery
-        or not cfg.enable_diarization
-        or not cfg.enable_target_extraction
-        or not cfg.enforce_extraction_consistency
-        or not cfg.enable_crosstalk_gating
-        or engine._music_first_state is not None
-        or engine._pending_speech_bus is not None
-        or engine._gallery is not None
-        or engine._gallery_warning
-        or engine._blind_separator is None
-        or engine._semantic is None
-        or engine._diarizer is None
+        or not standard_session(engine)
         or engine._pair_separator is None
         or engine._wideband is None
         or not engine._pair_separator.has_local_weights
         or not engine._wideband.has_local_weights
         or not all(
-            _anonymous(c, x) and c.origins in ((_BLIND,), (_BLIND, _RECOVERED))
+            anonymous(c, x) and c.origins in ((_BLIND,), (_BLIND, _RECOVERED))
             for c in old
         )
     ):
@@ -111,7 +74,7 @@ def propose_pair(
         not fresh
         or len(fresh) != 2
         or not all(
-            _anonymous(c, x) and (ORIGIN in c.origins or ACTIVITY_ORIGIN in c.origins)
+            anonymous(c, x) and (ORIGIN in c.origins or ACTIVITY_ORIGIN in c.origins)
             for c in fresh
         )
     ):

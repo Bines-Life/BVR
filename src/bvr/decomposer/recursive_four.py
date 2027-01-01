@@ -20,9 +20,21 @@ def affinity(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return (a @ b.T) / np.maximum(1e-12, np.outer(norm(a, axis=1), norm(b, axis=1)))
 
 
-def _narrow(separator: SepFormerSeparator, audio: np.ndarray) -> np.ndarray | None:
+def _narrow(
+    separator: SepFormerSeparator, audio: np.ndarray, *, strict: bool = False
+) -> np.ndarray | None:
     """用窄带 SepFormer 分出三路，输出形状必须是 (3, 样本) 且有限，否则 None 喵。"""
-    raw = np.asarray(separator.separate(audio))
+    readings = separator.separate(audio)
+    if strict and (
+        not isinstance(readings, (tuple, list, np.ndarray))
+        or np.ma.isMaskedArray(readings)
+        or (isinstance(readings, np.ndarray) and readings.ndim != 2)
+        or any(np.ma.isMaskedArray(r) for r in readings)
+    ):
+        return None
+    raw = np.asarray(readings)
+    if strict and raw.dtype.kind != "f":
+        return None
     if raw.shape != (3, len(audio)) or not np.isfinite(raw).all():
         return None
     gains, _, rank, _ = np.linalg.lstsq(raw.T.astype(float), audio, rcond=None)
@@ -81,6 +93,7 @@ def recursive_images(
     rate: int,
     *,
     count: int = 4,
+    local_only: bool = False,
 ) -> np.ndarray | None:
     """递归地给 count 个（4 或 5）声源找锚点并验证，成功返回 (count, 样本) 波形，否则 None喵。"""
     # 5 阶 3300 Hz 低通，只保留窄带模型可信的频段来做交叉验证
@@ -92,15 +105,29 @@ def recursive_images(
 
     def independent(a: np.ndarray) -> np.ndarray | None:
         """只走窄带模型的独立分离视图喵。"""
-        return _narrow(narrow, a)
+        return _narrow(narrow, a, strict=local_only)
+
+    def cached(a: np.ndarray) -> np.ndarray | None:
+        result = wide.separate_cached(a)
+        if (
+            not isinstance(result, np.ndarray)
+            or np.ma.isMaskedArray(result)
+            or result.dtype.kind != "f"
+            or result.shape != (3, len(a))
+            or not np.isfinite(result).all()
+        ):
+            return None
+        return result
 
     if count not in (4, 5):
         return None
+    # 复核已经可用的结果时，所有递归分离（含逐个排除的子集）均不得下载。
+    separate = cached if local_only else wide.separate
     remaining = x
     seeds: list[np.ndarray] = []
     # 要比 3 人多出几个，就先逐个扣掉几个锚点源
     for k in range(count - 3):
-        primary, witness = wide.separate(remaining), independent(remaining)
+        primary, witness = separate(remaining), independent(remaining)
         if primary is None or witness is None:
             return None
         # 第一轮只看 guide，之后把宽带分离结果也加进候选池
@@ -121,7 +148,7 @@ def recursive_images(
         anchor = pool[int(np.argmax(strength))]
         seeds.append(anchor)
         remaining = remaining - anchor
-    rest = wide.separate(remaining)
+    rest = separate(remaining)
     if rest is None:
         return None
     y = np.stack([*seeds, *rest])
@@ -133,7 +160,7 @@ def recursive_images(
         # 任何一路能量不到原始混音 8% 就当作空槽，直接放弃
         if np.min(norm(y, axis=1)) < 0.08 * norm(x):
             return None
-        views = _exclusions(x, y, wide.separate, lambda a: a, minimum)
+        views = _exclusions(x, y, separate, lambda a: a, minimum)
         if views is None:
             return None
         y = np.median(views, axis=1)
