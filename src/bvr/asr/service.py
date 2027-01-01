@@ -365,6 +365,7 @@ class Transcriber:
         min_silence_ms: SupportsIndex | None = None,
         max_speech_seconds: float | None = None,
         semantic_policy: SemanticCutPolicy | None = None,
+        recover_onset: bool = True,
     ) -> TranscriptionStream:
         """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。
 
@@ -375,7 +376,10 @@ class Transcriber:
         歌声和模糊窗口继续由 VAD 与上限处理。需要适配具体环境时可以用
         ``vad_threshold``、``min_silence_ms``、``max_speech_seconds`` 和
         ``semantic_policy`` 覆盖。静音时长须为正整数毫秒，单段上限为 0.8 至 60 秒。
+        自然端点与最终冲刷时，在上限内尝试补回 100 ms 未解码的真实起音。
+        设 ``recover_onset=False`` 可保留原 VAD 窗口。逐帧活动始终按 VAD 统计。
         """
+        recover_onset = boolean(recover_onset, "recover_onset")
         offset_ms = offset_millis(offset_ms)
         policy = (
             self.stream_semantic_policy if semantic_policy is None else semantic_policy
@@ -444,6 +448,7 @@ class Transcriber:
             max_speech_seconds=config.max_speech_seconds,
             offset_ms=offset_ms,
             semantic_gate=semantic_gate,
+            recover_onset=recover_onset,
         )
 
     def _load_cached_semantic(self) -> SemanticAssessor | None:

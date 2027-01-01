@@ -17,11 +17,11 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 ### 拿到与提交对应的 wheel
 
 - **从 CI 下载**。在 GitHub Actions 选择与目标提交 SHA 相同的 `ci` 运行。`package` 成功后，从 `bvr-dist` 解压 wheel。该构建产物保留 30 天。Release 中的同名文件可能来自较早的提交。
-- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例提交含本页的联合流水线、字幕排序、未归属对白复核、双人分离试验接口和常驻进程。部署其他修订时请更换 `REV`。
+- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例提交含本页的联合流水线、字幕排序、未归属对白复核、双人分离试验接口、流式起音恢复和常驻进程。部署其他修订时请更换 `REV`。
 
 ```bash
 set -e
-REV=dbfa858cccbd3b10ce43fe3a909e502ed9d8f039
+REV=22426c783c3713ba1cbdc5aa62b6f97eef2a334d
 OUT=$(mktemp -d)
 mkdir "$OUT/src"
 git archive --format=tar --output="$OUT/source.tar" "$REV"
@@ -324,6 +324,7 @@ for line in ordered_utterances(timeline):
 - `SemanticCutPolicy` 的窗口和步长至少为一个 16 kHz 采样，按最接近的整采样对齐，恰好半个采样时取偶数。开启流式语义门控时，`Transcriber` 要求窗口对齐后为 1360 点（85 ms）至 60 秒。项目锁定的 AudioSet 标签模型在 1359 点时会报卷积输入形状错误。关闭语义门控时没有这项模型长度限制。
 - `stream.activity` 在每次 `accept()`/`flush()` 后更新：`contains_speech` 表示本块内是否检测到语音，`speech_detected` 表示当前是否在语音中，`started_ms`/`active_ms` 是当前语音段的起点和已持续时长，`spans` 是本块内结束的语音段，`speech_ms` 是累计语音时长。持续背景声下宿主可在字幕定稿前用这个快照触发下游推理。
 - `open_stream` 默认用更短的流式端点参数（静音 200 ms、单段最长 8 秒），持续背景声不会让一条流无限期占在同一段里。AudioSet 标签模型可用时，语义门控每 0.5 秒检查最近 1 秒窗口，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口；切点之后的音频会重新送入 VAD，新起音不会丢。说话、歌声和模糊内容继续收集；可用 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy` 覆盖，或用 `Transcriber(stream_semantic=False)` 关闭。离线模式缺少标签模型时会自动退回 VAD 加单段上限。
+- `asr.open_stream(recover_onset=True)` 默认尝试在自然停顿或最终 `flush()` 时补回 100 ms 的真实起音，减少吞掉句首音节的情况。只取当前流中尚未解码的采样，保留原有收口时机和单段上限。字幕与 token 按实际解码窗口计时，起点可能比逐帧 VAD 活动更早，`stream.activity` 仍按 VAD 报告。在噪声或快速换人时可能带入前一句尾音。需要原有解码窗口时用 `asr.open_stream(recover_onset=False)`。直接构造低层 `TranscriptionStream` 默认关闭此选项。
 - `VoiceprintEngine` 共享的 ONNX 推理对象内部用锁串行化。声纹库每次操作使用独立 SQLite 连接，开启 WAL 和 30 秒 busy timeout，多进程共享同一个 `--gallery` 文件是设计内用法。
 - `VoiceprintEngine` 在首次使用声纹库时才打开 SQLite。新库可延迟创建。无效的库路径不会影响单独调用 `analyze`，访问库时会抛出 `GalleryError`。引擎和直接构造的 `Gallery` 都会固定已有符号链接的实际目标。已绑定的库丢失或被其他文件替换时，原实例会拒绝访问，已取出的内存快照仍可使用。
 - 分轨器在每次任务开始时读取一次声纹快照，同一任务中各条轨道看到相同的身份和阈值，正常注册的更新会在下次任务生效。构造时未能绑定可选声纹库的实例继续匿名分轨。已绑定的库在某次读取时不可用，该次分轨会保留告警并使用匿名轨道。
@@ -456,7 +457,7 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 | `process` | `audio` 同上，`output_dir` 必须尚不存在。可选 `source_name`。成功时发布新工程，返回与 `timeline.asr.json` 一致的对象。 |
 | `transcribe_project` | `project` 指向工程目录或清单。按 `write=False` 只读重转，返回带字幕的清单，既有字幕文件保持原样。 |
 | `review_uncovered_speech` | 仅接受 `project`，指向完整工程目录或原始 `timeline.json`。只读复核对白和歌声选区之外的背景，返回候选字幕数组，无候选时为 `[]`。 |
-| `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds`。成功返回空数组。 |
+| `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和布尔值 `recover_onset`。后者默认开启，传 `"recover_onset":false` 可关闭本流的起音恢复。成功返回空数组。 |
 | `stream_accept` | 传 `stream_id` 和 `pcm`。后者是 16 kHz 单声道、有符号 16 位小端 PCM 的标准 Base64，块长任意，须为完整采样。返回本块新定稿的字幕数组。 |
 | `stream_flush` | 传 `stream_id`，取完剩余字幕并关闭流。 |
 | `stream_cancel` | 传 `stream_id`，丢弃待处理内容并关闭流。返回空数组。 |
