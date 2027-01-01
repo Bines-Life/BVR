@@ -77,6 +77,26 @@ def _sustained(frames: np.ndarray) -> np.ndarray:
     )
 
 
+def _transferred(
+    before: np.ndarray, after: np.ndarray, audible: np.ndarray, count: int
+) -> bool:
+    """检查已有清晰分量是否被另一槽吸收，即使另一槽混有额外声音。"""
+    # 以原轨为基准算同相投影。分母是原轨能量，不能用新轨里无关的
+    # 另一个声音稀释它。原轨须占主导，并扣掉另一槽原有的同相信号。
+    power = np.sum(before * before, axis=2)
+    other = np.sum(before[0] * before[1], axis=1)
+    received = np.sum(before * after[::-1], axis=2)
+    retained = np.sum(before * after, axis=2)
+    added = received - np.maximum(other, 0.0)
+    moved = audible & (np.abs(other) < power) & (added >= 0.50 * power)
+    # 本人仅剩相当于竞争者上限的分量时，单帧即可否决。
+    if np.any(moved & (retained <= 0.20 * power)):
+        return True
+    # 有部分保留时，要求连续两个整帧都失去过半分量，避免边界瞬变。
+    loss = (moved & (retained < 0.50 * power))[:, :count]
+    return bool(np.any(loss[:, 1:] & loss[:, :-1]))
+
+
 def _swapped(
     old: np.ndarray, new: np.ndarray, source: np.ndarray, floor: float
 ) -> bool:
@@ -89,8 +109,8 @@ def _swapped(
     # 重叠区的原声也必须存在；相邻两窗可能恰好给出相同的分离伪影。
     heard = np.linalg.norm(source, axis=2) >= floor
     audible = (np.minimum(left, right) >= floor) & heard & _sustained(source)
-    comparable = audible & (np.minimum(left, right) >= 0.5 * np.maximum(left, right))
-    comparable &= _sustained(a)[:, None, :] & _sustained(b)[None, :, :]
+    active = audible & _sustained(a)[:, None, :] & _sustained(b)[None, :, :]
+    comparable = active & (np.minimum(left, right) >= 0.5 * np.maximum(left, right))
     if np.any(comparable & (corr <= -0.90)):
         raise PairSeparationError("相邻分离窗存在反相冲突")
     # 沿用稳定候选的 .90 同向相关门槛及独立双人估计的 .20 竞争上限。
@@ -109,7 +129,15 @@ def _swapped(
         raise PairSeparationError("相邻分离窗的局部槽位相互矛盾")
     if np.count_nonzero((keep | swap)[:count]) < _SUPPORT:
         raise PairSeparationError("相邻分离窗缺少可确认顺序的共同信号")
-    return bool(swap.any())
+    swapped = bool(swap.any())
+    if swapped:
+        b = b[::-1]
+        active = active[:, ::-1]
+    # 正反两个方向都验，不能假定先到的估计一定更准。
+    cross = np.stack((active[0, 1], active[1, 0]))
+    if _transferred(a, b, cross, count) or _transferred(b, a, cross[::-1], count):
+        raise PairSeparationError("相邻分离窗的局部声音转移到另一槽")
+    return swapped
 
 
 def _levels(a: np.ndarray, b: np.ndarray, mix: np.ndarray) -> np.ndarray:
@@ -118,9 +146,12 @@ def _levels(a: np.ndarray, b: np.ndarray, mix: np.ndarray) -> np.ndarray:
 
 def _verify_mix(levels: np.ndarray) -> None:
     first, second, mix_level, residual = levels
-    limit = np.maximum(0.1 * mix_level.max(), 0.5 * mix_level)
-    # 局部合成误差不能盖过有效信号的一半；单路过大而合成后很小则疑似相消。
-    if np.any(residual > limit) or np.any(np.maximum(first, second) > 4 * limit):
+    floor = 0.1 * mix_level.max()
+    # 残差至多为局部录音的一半，单轨至多为两倍。静音处两项共用
+    # 同一个底限，防止两条明显的反相信号在合成时相互抵消。
+    if np.any(residual > np.maximum(floor, 0.5 * mix_level)) or np.any(
+        np.maximum(first, second) > np.maximum(floor, 2 * mix_level)
+    ):
         raise PairSeparationError("拼接后存在局部丢音或相消")
 
 
@@ -144,7 +175,7 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
         raw_levels.append(_levels(*raw))
         a, b, mix = raw - raw.mean(axis=2, keepdims=True)
         cross += float(np.sum(a[:complete] * b[:complete]))
-        sustained.append(_sustained(np.stack((a, b))))
+        sustained.append(_sustained(np.stack((a, b, mix))))
         levels.append(_levels(a, b, mix))
     _verify_mix(np.concatenate(raw_levels, axis=1))
     centered = np.concatenate(levels, axis=1)
@@ -154,15 +185,16 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
     norm = np.linalg.norm(mix_level[:count])
     if norm <= 1e-9 * np.sqrt(count * _FRAME):  # 和音频归一化的静音下限一致。
         raise PairSeparationError("录音没有足够的有效波形")
+    valid = np.concatenate(sustained, axis=1)
+    heard = valid[2] & (mix_level >= 0.10 * mix_level.max())
     product = 1.0
-    for level, valid in zip(
-        (first, second), np.concatenate(sustained, axis=1), strict=True
-    ):
-        strength = float(np.linalg.norm(level[:count]))
-        active = valid & (level > 0.10 * level.max())
-        if strength < 0.10 * norm or np.count_nonzero(active[:count]) < _SUPPORT:
+    for level, clear in zip((first, second), valid[:2], strict=True):
+        # 静音里的分离伪影不能贡献第二路的有效时长或强度。
+        active = (heard & clear & (level > 0.10 * level.max()))[:count]
+        support = level[:count][active]
+        if len(support) < _SUPPORT or np.linalg.norm(support) < 0.10 * norm:
             raise PairSeparationError("双路分离缺少足量独立信号")
-        product *= strength
+        product *= float(np.linalg.norm(level[:count]))
     if abs(cross) >= 0.40 * product:
         raise PairSeparationError("双路估计过于相似")
 
@@ -194,7 +226,8 @@ def stitch_pair(
     for start in window_starts(len(x)):
         item = next(it, None)
         if (
-            not isinstance(item, tuple)
+            item is None
+            or not issubclass(type(item), tuple)
             or len(item) != 2
             or not _integer(item[0])
             or int(item[0]) != start

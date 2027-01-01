@@ -23,6 +23,11 @@ def _pair(n=SIZE + STEP):
     return y
 
 
+def _tones(n):
+    t = np.arange(n) / 16000
+    return np.array([0.12 * np.sin(2 * np.pi * hz * t) for hz in (250, 400)], "f")
+
+
 def _windows(y):
     for i, at in enumerate(window_starts(y.shape[1])):
         audio = y[:, at : at + SIZE]
@@ -307,8 +312,7 @@ def test_quiet_but_active_pair_keeps_both_levels(volume):
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("at", [0, STEP - 640])
 def test_strong_contradiction_is_not_hidden_by_a_competing_signal(case, reverse, at):
-    t = np.arange(SIZE + STEP) / 16000
-    y = np.array([0.12 * np.sin(2 * np.pi * hz * t) for hz in (250, 400)], "f")
+    y = _tones(SIZE + STEP)
     if case in ("solo", "inverted"):
         y[1, STEP:SIZE] = 0
     if case == "ambiguous":
@@ -340,8 +344,7 @@ def test_clock_requires_a_real_integer(factory):
 
 @pytest.mark.parametrize("frames", [15, 16])
 def test_a_competing_signal_never_counts_as_support(frames):
-    t = np.arange(SIZE + STEP) / 16000
-    y = np.array([0.12 * np.sin(2 * np.pi * hz * t) for hz in (250, 400)], "f")
+    y = _tones(SIZE + STEP)
     y[1, STEP:SIZE] = 0
     a, b = y[:, :SIZE].copy(), y[:, STEP:].copy()
     section = b[:, frames * 320 : STEP]
@@ -358,3 +361,61 @@ def test_a_competing_signal_never_counts_as_support(frames):
         np.testing.assert_allclose(
             [first[SIZE:], second[SIZE:]], y[:, SIZE:], atol=2e-8
         )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("mode", ["cross", "polarity", "majority", "silence"])
+def test_loud_transfer_can_be_mixed_into_a_different_active_lane(mode, first, reverse):
+    y = _tones(SIZE + STEP)
+    start = 0 if first else STEP - 8000
+    region = slice(STEP + start, STEP + start + 8000)
+    p, q = y[:, region].copy()
+    if mode == "silence":
+        y[:, region] = 0
+    a, b = y[:, :SIZE].copy(), y[:, STEP:].copy()
+    dst = a[:, region] if first else b[:, start : start + 8000]
+    if mode == "cross":
+        dst[0], dst[1] = q + 0.55 * p, 0.45 * p
+    elif mode == "polarity":
+        dst[0], dst[1] = q - 1.01 * p, 2.01 * p
+    elif mode == "majority":
+        dst[0], dst[1] = 0.55 * p + 0.75 * q, 0.45 * p + 0.25 * q
+    else:
+        dst[0], dst[1] = 0.55 * p, -0.55 * p
+    np.testing.assert_allclose(dst.sum(0), y[:, region].sum(0), atol=4e-8)
+    with pytest.raises(PairSeparationError):
+        stitch_pair(y.sum(0), [(0, a), (STEP, b[::-1] if reverse else b)])
+
+
+@pytest.mark.parametrize("gain", [0.085, 0.20, 0.35])
+def test_silence_cannot_prove_a_second_lane(gain):
+    x, tone = _tones(SIZE)
+    x[16000:] = 0
+    result = np.stack([x, np.zeros_like(x)])
+    result[0, 16000:] = gain * tone[16000:]
+    result[1, 16000:] = -result[0, 16000:]
+    np.testing.assert_array_equal(result.sum(0), x)
+    with pytest.raises(PairSeparationError):
+        stitch_pair(x, [(0, result)])
+
+
+def test_fake_tuple_is_not_a_window():
+    with pytest.raises(PairSeparationError):
+        stitch_pair(_pair(SIZE)[0], [Mock(spec=tuple)])
+
+
+@pytest.mark.parametrize("leak", [0.20, 0.35, 0.45])
+@pytest.mark.parametrize("first", [False, True])
+def test_an_existing_weaker_copy_cannot_hide_new_transfer(leak, first):
+    y = _tones(SIZE + STEP)
+    p, q = y[:, STEP:SIZE]
+    a, b = y[:, :SIZE].copy(), y[:, STEP:].copy()
+    left, right = a[:, STEP:], b[:, :STEP]
+    old, changed = (left, right) if first else (right, left)
+    old[0, -8000:] += leak * q[-8000:]
+    old[1, -8000:] *= 1 - leak
+    changed[0, -8000:] = (q + 0.55 * p)[-8000:]
+    changed[1, -8000:] = 0.45 * p[-8000:]
+    with pytest.raises(PairSeparationError):
+        stitch_pair(y.sum(0), [(0, a), (STEP, b)])
