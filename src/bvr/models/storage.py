@@ -13,11 +13,25 @@ import stat
 import tarfile
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.request import Request, urlopen
 
 from .._paths import resolve_directory
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import ArchiveAsset, ModelAsset
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    class _FileIdentity(Protocol):
+        @property
+        def key(self) -> str: ...
+
+        @property
+        def size(self) -> int: ...
+
+        @property
+        def sha256(self) -> str: ...
 
 
 def default_models_dir() -> Path:
@@ -63,7 +77,7 @@ def default_data_dir() -> Path:
     return base / "bvr"
 
 
-def _verified_bytes(path: Path, asset: ModelAsset) -> bytes:
+def _verified_bytes(path: Path, asset: _FileIdentity) -> bytes:
     """只读一次固定大小的本地文件，加载器直接使用已校验的同一份字节。"""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
