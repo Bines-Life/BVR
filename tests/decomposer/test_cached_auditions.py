@@ -151,3 +151,46 @@ def test_every_complementary_reconstruction_must_explain_all_guides():
         [np.full_like(mix, np.nan)],
     ):
         assert not _explains_guides(mix, guides, invalid, RATE)
+
+
+@pytest.mark.parametrize("count", [4, 5])
+@pytest.mark.parametrize("side", [slice(None, RATE // 2), slice(RATE // 2, None)])
+@pytest.mark.parametrize("fault", ["speaker", "blank", "dc", "gain"])
+def test_cue_and_actual_pair_need_speech_in_both_halves(count, side, fault):
+    y = _sources(count)
+    if fault == "speaker":
+        y[-1, side] = -0.005
+    x = y.sum(0)
+    if fault != "speaker":
+        x[side] = y[2:, side].sum(0)
+        if fault == "dc":
+            x[side] += 0.005
+        if fault == "gain":
+            x[side] += 2.5 * y[:2, side].sum(0)
+    sep = Mock()
+    sep.separate_cached.side_effect = _responses(y)
+    assert pair_auditions(x, y, sep, RATE, local_only=True) is None
+    assert not sep.mock_calls
+
+
+@pytest.mark.parametrize("index", [0, 1, 11])
+@pytest.mark.parametrize("fault", ["own", "opposite", "gap", "level", "tail"])
+def test_orthogonal_noise_and_excessive_gain_cannot_match_by_projection(index, fault):
+    y = _sources(4)
+    outputs = list(_responses(y))
+    q = outputs[index]
+    width = RATE // 2 + index % 2
+    if fault == "gap":
+        q[0, width : width + 1200] = 0.1
+    elif fault == "level":
+        q[1, :width] *= 2.5
+    elif fault == "tail":
+        q[:, -(y.shape[1] - width) :] *= 2.5
+    else:
+        bad = 0.08 * np.sin(2 * np.pi * 5920 * np.arange(width) / RATE)
+        q[int(fault == "own"), :width] += bad
+    sep = Mock()
+    sep.separate_cached.side_effect = outputs
+    assert pair_auditions(y.sum(0), y, sep, RATE, local_only=True) is None
+    assert sep.separate_cached.call_count == index + 1
+    sep.separate.assert_not_called()

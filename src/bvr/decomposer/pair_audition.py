@@ -10,6 +10,58 @@ from .recursive_four import affinity, cached_estimate
 from .shift_consensus import disputed_tiles
 
 
+def _active(wave: np.ndarray) -> bool:
+    """每半段都要有能作为配对依据的非直流信号。"""
+    ac = wave.astype(np.float64)
+    ac -= ac.mean(axis=-1, keepdims=True)
+    energy = np.square(ac).sum(axis=-1)
+    return bool(np.all(np.isfinite(energy) & (energy >= 1e-9)))
+
+
+def _matches_input(actual: np.ndarray, expected: np.ndarray, limit: float) -> bool:
+    # 偏差以去直流后的实际语音量为基准。不能靠同一偏置填满两个输入。
+    target = expected.astype(np.float64)
+    delta = actual - target
+    target -= target.mean(axis=-1, keepdims=True)
+    return bool(
+        np.all(
+            np.square(delta).sum(axis=-1) <= limit**2 * np.square(target).sum(axis=-1)
+        )
+    )
+
+
+def _physical_response(
+    aligned: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+    gap: int,
+    pair: np.ndarray,
+    target: np.ndarray,
+) -> bool:
+    """两个引导片段、静音和未参与定序的测试半句都必须与送入模型的音频相符。"""
+    for k, cue in enumerate((a, b)):
+        first = 0 if k == 0 else len(a) + gap
+        stop = first + len(cue)
+        # 点乘本身无法发现另一槽或静音处的不相关残音。
+        section = aligned[:, first:stop]
+        if not _matches_input(section[k], cue, 0.22):
+            return False
+        power = (
+            np.square(section[1 - k]).sum()
+            + np.square(aligned[:, stop : stop + gap]).sum()
+        )
+        if not power <= 0.22**2 * np.square(cue - cue.mean()).sum():
+            return False
+
+    # 逐人沿用独立观测的 42% 波形偏差上限，两路合计的残差功率至多 4%。
+    heard = aligned[:, -len(pair) :]
+    return (
+        _active(heard)
+        and _matches_input(heard, target, 0.42)
+        and _matches_input(heard.sum(0), pair, 0.20)
+    )
+
+
 def _response(
     raw: np.ndarray | None,
     a: np.ndarray,
@@ -18,6 +70,8 @@ def _response(
     pair: np.ndarray,
     target: np.ndarray,
     rate: int,
+    *,
+    strict: bool = False,
 ) -> np.ndarray | None:
     """排列方式只看两段 cue 就定死，绝不许偷看后半段测试语音再反推喵。
 
@@ -43,10 +97,16 @@ def _response(
         / powers[:, None]
     )
     # 匈牙利算法找最佳一对一配对；i 行 j 列是各自对应的响应，另一列是串到别人身上的响应。
+    if strict and not np.isfinite(cues).all():
+        return None
     i, j = linear_sum_assignment(-cues)
     own, other = cues[i, j], cues[i, 1 - j]
     # 自己的响应至少 0.88，串到对方那边最多 0.12，达不到就是没分干净喵。
     if np.min(own) < 0.88 or np.max(abs(other)) > 0.12:
+        return None
+    if strict and (
+        np.max(own) > 1.12 or not _physical_response(raw[j], a, b, gap, pair, target)
+    ):
         return None
     # 再拿排在后面的部分当测试语音，用分块相关检查身份一致、没有争议时间片。
     heard = raw[j, -len(pair) :]
@@ -87,22 +147,31 @@ def pair_auditions(
         or any(np.ma.isMaskedArray(a) or a.dtype.kind != "f" for a in (x, sources))
     ):
         return None
+    cut = len(x) // 2
     if local_only:
         x, sources = np.asarray(x), np.asarray(sources)
         with np.errstate(over="ignore", invalid="ignore"):
             if any(
-                not np.isfinite(np.square(a).sum()) or np.any(np.ptp(a, axis=-1) == 0)
+                not np.isfinite(np.square(a).sum())
+                or not _active(a[..., :cut])
+                or not _active(a[..., cut:])
                 for a in (x, sources)
             ):
                 return None
-    n = len(x)
-    cut = n // 2
     # 两次 separation 之间垫 75 ms 静音，防止两段 cue 在边界处串到一起喵。
     gap = np.zeros(round(0.075 * rate), dtype=np.float32)
     rows: list[list[np.ndarray]] = [[] for _ in sources]
     for i, j in combinations(range(len(sources)), 2):
         excluded = [k for k in range(len(sources)) if k not in (i, j)]
         pair = x - sources[excluded].sum(0)
+        if local_only:
+            target = sources[[i, j]].sum(0)
+            if any(
+                not _active(pair[half])
+                or not _matches_input(target[half], pair[half], 0.20)
+                for half in (slice(None, cut), slice(cut, None))
+            ):
+                return None
         # cue 顺序和 cue、测试的时间段要一起反过来，这样每个输出槽在切点两边
         # 对应的才是同一个人喵。
         halves = []
@@ -118,7 +187,14 @@ def pair_auditions(
                 else separator.separate(samples)
             )
             heard = _response(
-                raw, a, b, len(gap), pair[test], sources[indices, test], rate
+                raw,
+                a,
+                b,
+                len(gap),
+                pair[test],
+                sources[indices, test],
+                rate,
+                strict=local_only,
             )
             if heard is None:
                 return None
