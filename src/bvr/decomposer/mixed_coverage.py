@@ -67,8 +67,59 @@ def single_voice(
     return (views[0][0] + views[1][0]) * 0.5
 
 
+def _moved(
+    data: np.ndarray,
+    i: int,
+    rivals: list[int],
+    width: int,
+    floor: float,
+    projection: np.ndarray,
+) -> bool:
+    """只作否决。检查强势第四人是否掩盖了原说话人的移轨。"""
+    # 每窗从旧轨中减去与第四人同向的投影。直接算余量与各轨的
+    # 内积，避免生成所有重叠窗的副本。此余量不能再给任何人计分。
+    extra = _windows(data[:8] * data[7], width)
+    gain = np.divide(
+        np.maximum(projection[7], 0),
+        extra[7],
+        out=np.zeros_like(extra[7]),
+        where=extra[7] > 1e-12,
+    )
+    dot = projection[:8] - gain * extra
+    power = dot[i + 1]
+    # 余量在混音中可闻，原先仅归本人，现在本人连半幅也没有保住。
+    missing = (
+        (power > floor)
+        & (dot[0] > 0.5 * power)
+        & (dot[4 + i] < 0.5 * power)
+        & (np.abs(dot[1:4][rivals]).max(0) < 0.13 * power)
+    )
+    for j in rivals:
+        change = dot[4 + j] - dot[1 + j]
+        # 竞争者实际取走过半，超出部分达到同一能量下限，且增加的
+        # 波形与余量的相似度达到递归三人子集末轮的要求。
+        moved = (
+            missing
+            & (change > 0.5 * power)
+            & ((2 * change - power) ** 2 > floor * power)
+        )
+        if not moved.any():
+            continue
+        delta = data[4 + j] - data[1 + j]
+        energy = _windows(delta[None, :] ** 2, width)[0]
+        if np.any(moved & (change**2 > 0.93**2 * energy * power)):
+            return True
+    return False
+
+
 def _needed(
-    data: np.ndarray, i: int, width: int, peak: float, *, syllable: bool
+    data: np.ndarray,
+    i: int,
+    width: int,
+    peak: float,
+    transfer_floor: float,
+    *,
+    syllable: bool,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """计算欠幅窗。未抵消的原声与混音完全反向时，无法核实其归属。"""
     source = data[1 + i]
@@ -81,7 +132,9 @@ def _needed(
     cancelled = -np.minimum(previous, 0).sum(0)
     floor = 1e-4 * peak
     exposed = (energy > floor) & (cancelled < 0.5 * energy)
-    if np.any(exposed & (projection[0] <= 0)):
+    if np.any(exposed & (projection[0] <= 0)) or _moved(
+        data, i, rivals, width, transfer_floor, projection
+    ):
         return None
     heard = np.clip(projection[0], 0, energy)
     active = exposed | ((energy > floor) & (heard > floor))
@@ -96,20 +149,32 @@ def _needed(
     # 对明显有声或原归属几乎消失的窗，要求原有声源至少保住半幅。
     # 允许原轨间的串音，但不能把两位不同说话人的证据相加当作同一人。
     missing = retained < 0.13 * heard
-    if syllable:
-        # 80 ms 内只认同一个人前后都有的分量。先为他自己扣留半幅，
-        # 否则两条残片就能互相担保，把共同的整句话让给无关的人。
-        previous = np.minimum(previous, credit[rivals]) - 0.5 * np.maximum(previous, 0)
-    else:
-        # 单个瞬态可能被串音主导，原归属消失时仍须核对同一接收轨。
-        np.minimum(previous, credit[rivals], out=previous, where=missing)
-    supported = retained + np.maximum(previous.max(0), 0)
-    shortfall = heard - 2 * supported
-    # 即使轻声仍有少量保留，缺失分量在原声方向上的能量
-    # shortfall² / energy 超过同一保护下限时，也不能让别的轨道认领。
-    verify_owner = missing | (energy > 0.01 * peak) | (shortfall**2 > floor * energy)
+    # 同一对手前后都持有的同向成分，先替他保留半幅，才可用于佐证。
+    shared = np.minimum(previous, credit[rivals])
+    spare = np.maximum((shared - 0.5 * previous).max(0), 0.0)
+    strong = missing | (energy > 0.01 * peak)
+
+    def disputed(supported: np.ndarray) -> np.ndarray:
+        shortfall = heard - 2 * supported
+        audible = strong | (shortfall**2 > floor * energy)
+        return exposed & audible & (shortfall > 0)
+
+    # 同时满足原先的总量约束和单人约束，不能由两个不够的残片凑成。
+    separate = np.maximum(retained, 2 * spare)
     lost = active & (credit.sum(0) < 0.5 * heard)
-    return lost | (exposed & verify_owner & (shortfall > 0)), heard
+    at_risk = disputed(np.minimum(retained + spare, separate))
+    if not syllable:
+        # 单个 10 ms 瞬态可能是旧轨间串音。若连续两个完整窗都无同人证据，
+        # 即使 80 ms 平均后恢复也不能放过。
+        reassigned = at_risk & ~lost
+        if len(reassigned) > width and np.any(
+            _windows(reassigned[None, :], width + 1) == width + 1
+        ):
+            return None
+        other = np.where(missing, shared, previous)
+        at_risk = disputed(retained + np.maximum(other.max(0), 0))
+
+    return lost | at_risk, heard
 
 
 def _isolated(
@@ -168,8 +233,14 @@ def protect_mixed(
         for seconds in (0.01, 0.08):
             width = round(rate * seconds)
             peak = _windows(data[1 + i : 2 + i] ** 2, width).max()
+            # 旧轨还含第四人；否决移轨时取本人前后较低的全频峰窗作基准，
+            # 避免强势的第四人抬高对弱词的保护下限。
+            own_peak = _windows(data[4 + i : 5 + i] ** 2, width).max()
+            transfer_floor = 1e-4 * min(peak, own_peak)
             for band in (data, low, high):
-                check = _needed(band, i, width, peak, syllable=seconds == 0.08)
+                check = _needed(
+                    band, i, width, peak, transfer_floor, syllable=seconds == 0.08
+                )
                 if check is None:
                     return None
                 lost, heard = check

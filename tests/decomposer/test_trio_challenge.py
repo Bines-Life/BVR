@@ -469,3 +469,55 @@ def test_shared_phrase_cannot_be_taken_by_an_unrelated_anchor(scene, share, reta
     result, rem = mono_consensus.recover_mono(engine, x, old, x * 0.5)
     assert all(a is b for a, b in zip(result, current, strict=True))
     np.testing.assert_array_equal(rem, 0)
+
+
+@pytest.mark.parametrize("hz", [300, 3890])
+@pytest.mark.parametrize("keep", [0.0, 0.2, 0.4])
+@pytest.mark.parametrize("relative", [0.0625, 0.5, 1.0])
+def test_a_shared_loud_voice_cannot_mask_a_moved_word(scene, hz, keep, relative):
+    engine, _, _, _, current, original = scene
+    section = slice(12800, 16640)
+    proposed = original.copy()
+    t = np.arange(3840) / RATE
+    word = (0.04 * relative * np.sin(2 * np.pi * hz * t)).astype("f")
+    current[1].audio[section] = word + original[3, section]
+    # Keep the fourth person intact and move a word of B to C. The
+    # overall mixture is unchanged, including in the smooth transitions.
+    ramp = np.ones(len(t), dtype="f")
+    ramp[:160] = np.linspace(0, 1, 160)
+    ramp[-160:] = ramp[:160][::-1]
+    moved = word * (1 - keep) * ramp
+    proposed[1, section] = word - moved
+    proposed[2, section] += moved
+    x = sum(c.audio for c in current)
+    np.testing.assert_allclose(proposed.sum(0), x, atol=1e-7)
+    old = [_track(0.5 * c.audio, BLIND) for c in current]
+    four_dialogue.recursive_images.return_value = proposed[[2, 3, 1, 0]]
+    result, rem = mono_consensus.recover_mono(engine, x, old, x * 0.5)
+    assert all(a is b for a, b in zip(result, current, strict=True))
+    np.testing.assert_array_equal(rem, 0)
+
+
+@pytest.mark.parametrize("ms", [40, 120])
+@pytest.mark.parametrize("recipient", [0, 2])
+def test_two_short_windows_cannot_reassign_a_shared_phrase(scene, ms, recipient):
+    engine, _, _, _, current, original = scene
+    section = slice(33600, 33600 + ms * 16)
+    proposed = original.copy()
+    ramp = np.ones(ms * 16, dtype="f")
+    ramp[:160] = np.linspace(0, 1, 160)
+    ramp[-160:] = ramp[:160][::-1]
+    # C has a quiet copy of B. B should still keep at least half of its own
+    # share. The missing sound must not move to A or C during D's next turn.
+    phrase = original[1, section] * ramp
+    current[1].audio[section] -= 0.25 * phrase
+    current[2].audio[section] += 0.25 * phrase
+    proposed[1, section] -= 0.7 * phrase
+    proposed[recipient, section] += 0.7 * phrase
+    x = sum(c.audio for c in current)
+    old = [_track(0.5 * c.audio, BLIND) for c in current]
+    np.testing.assert_allclose(proposed.sum(0), x, atol=1e-7)
+    four_dialogue.recursive_images.return_value = proposed[[2, 3, 1, 0]]
+    result, rem = mono_consensus.recover_mono(engine, x, old, x * 0.5)
+    assert all(a is b for a, b in zip(result, current, strict=True))
+    np.testing.assert_array_equal(rem, 0)
