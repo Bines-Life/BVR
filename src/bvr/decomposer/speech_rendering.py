@@ -24,6 +24,7 @@ from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
+from .mixed_coverage import PAIR_CHECKED
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .overlap_complement import WEAK_ORIGIN
@@ -307,6 +308,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             if (
                 AUDITION_ORIGIN in candidate.origins
+                or PAIR_CHECKED in candidate.origins
                 or SUBSET_ORIGIN in candidate.origins
                 or TURN_ORIGIN in candidate.origins
             ):

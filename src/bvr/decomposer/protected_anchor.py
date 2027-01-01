@@ -37,6 +37,11 @@ def _protection(
             )
             weights = np.maximum(weights, local)
 
+    return smooth_protection(weights, fade)
+
+
+def smooth_protection(weights: np.ndarray, fade: int) -> np.ndarray:
+    """向两侧平滑过渡，并保留原窗的全部保护量。"""
     radius = fade // 2
     if not radius or not weights.any():
         return weights
