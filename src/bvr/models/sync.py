@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .._options import boolean
+from .._paths import check_parent_steps, io_path, raw_path
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import (
     ASR_CORE_ASSETS,
@@ -120,6 +121,22 @@ def stream_semantic_files(root: Path) -> tuple[Path, Path] | None:
     return root / AUDIO_TAGGER_MODEL.filename, root / AUDIO_TAGGER_LABELS.filename
 
 
+def _model_root(models_dir: Path | str | None) -> Path:
+    """按文件系统解释 ..，普通相对目录仍按原样返回给命令行和调用方。"""
+    try:
+        root = (
+            default_models_dir()
+            if models_dir is None
+            else raw_path(models_dir).expanduser()
+        )
+        root = io_path(root)
+        # 下载锁会递归创建父目录，不能因此让 missing/.. 变成有效路径。
+        check_parent_steps(root)
+        return root
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModelError(f"无法解析模型目录：{exc}") from exc
+
+
 def ensure_asr_models(
     models_dir: Path | str | None = None,
     *,
@@ -134,11 +151,7 @@ def ensure_asr_models(
     """
     download = boolean(download, "download")
     include_semantic = boolean(include_semantic, "include_semantic")
-    root = (
-        Path(models_dir).expanduser()
-        if models_dir is not None
-        else default_models_dir()
-    )
+    root = _model_root(models_dir)
     # 不下载就不需要加锁，用 `nullcontext` 占位保持分支结构一致。
     lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
     with lock:
@@ -198,11 +211,7 @@ def ensure_models(
     include_eres2net = boolean(include_eres2net, "include_eres2net")
     include_wespeaker_en = boolean(include_wespeaker_en, "include_wespeaker_en")
     include_titanet = boolean(include_titanet, "include_titanet")
-    root = (
-        Path(models_dir).expanduser()
-        if models_dir is not None
-        else default_models_dir()
-    )
+    root = _model_root(models_dir)
     # 必选的两个模型：说话人 embedding 与 VAD，缺了核心流程直接跑不起来。
     required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
     if include_eres2net:
@@ -332,11 +341,7 @@ def model_status(
     每行含 `key`、`path`、`present`、`valid`、`size`、`sha256`、`license`、`source`；
     文件不存在时 `valid` 恒为 `False`，不会去算哈希。
     """
-    root = (
-        Path(models_dir).expanduser()
-        if models_dir is not None
-        else default_models_dir()
-    )
+    root = _model_root(models_dir)
     rows = []
     for asset in assets:
         path = root / asset.filename
