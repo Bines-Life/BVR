@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import stat
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -66,7 +67,9 @@ def sepformer_uninstalled(root: Path) -> bool:
         except FileNotFoundError:
             return True
         # 目录链接允许指向只读缓存，断链和不可访问的目录不能当成未安装。
-        directory.stat()
+        # Win32 访问普通文件下的子项时也可能报 FileNotFoundError。
+        if not stat.S_ISDIR(directory.stat().st_mode):
+            raise NotADirectoryError(directory)
         for asset in _SEPFORMER_FILES:
             try:
                 (root / asset.filename).lstat()

@@ -504,6 +504,57 @@ def test_invalid_paths_never_mean_an_absent_separator(
     decomposition.SepFormerSeparator.assert_not_called()
 
 
+@pytest.mark.parametrize("link", [False, True])
+def test_separator_checks_parent_type_before_missing_children(
+    separator_cache, monkeypatch, link
+):
+    root = separator_cache
+    directory = root / "sepformer_libri3mix"
+    if link:
+        target = root / "regular-file"
+        target.touch()
+        try:
+            directory.symlink_to(target)
+        except OSError:
+            pytest.skip("file symlinks unavailable")
+    else:
+        directory.touch()
+
+    # Win32 可能把普通文件下的子路径当作缺失文件。父级必须先单独校验。
+    calls = []
+    lstat = Path.lstat
+
+    def missing_child(path):
+        if path.parent == directory:
+            calls.append(path)
+            raise FileNotFoundError(path)
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", missing_child)
+    with pytest.raises(ModelError, match="SepFormer"):
+        Decomposer(DecompositionConfig(auto_download=False), models_dir=root)
+    assert not calls
+    decomposition.SepFormerSeparator.assert_not_called()
+
+
+def test_optional_separator_accepts_real_directory_link(separator_cache):
+    root = separator_cache
+    directory = root / "sepformer_libri3mix"
+    target = root / "shared"
+    target.mkdir()
+    try:
+        directory.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+
+    cfg = DecompositionConfig(auto_download=False)
+    assert Decomposer(cfg, models_dir=root)._blind_separator is None
+    for asset in sync._SEPFORMER_FILES:
+        (root / asset.filename).write_bytes(asset.key.encode())
+    Decomposer(cfg, models_dir=root)
+    decomposition.SepFormerSeparator.assert_called_once_with(directory, device="cpu")
+
+
 def test_disabled_missing_dependencies_and_download_do_not_probe_optional_cache(
     separator_cache, monkeypatch
 ):
