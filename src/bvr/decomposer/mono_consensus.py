@@ -179,7 +179,6 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
     候选数少于旧 guide 时转交 `reassemble`；否则保持旧的命名和槽位顺序，
     必要时逐条保留已隔离好的旧波形，最后返回 (结果列表, 残差) 或 None。
     """
-    rate = engine.sample_rate
     if len(candidates) < len(old):
         return reassemble(engine, x, old, candidates, old_ratio)
     recovered_triple = len(candidates) == 3 and any(
@@ -188,6 +187,14 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
     # 非“常规重试”场景下，只有确实救回了三人的情况才继续
     if not usual_retry and not recovered_triple:
         return None
+    return _align_replacement(
+        engine, x, old, candidates, old_ratio, norm, recovered_triple=recovered_triple
+    )
+
+
+def _align_replacement(engine, x, old, candidates, old_ratio, norm, *, recovered_triple):
+    """按现有轨序对齐替代组，核对覆盖，保留可靠的原轨，再复算实际残差。"""
+    rate = engine.sample_rate
     empty = np.zeros_like(x)
     if not accounted_speech(old, candidates, empty, empty, rate):
         return None
