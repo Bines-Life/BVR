@@ -36,7 +36,17 @@ def output_paths(path: str | Path) -> tuple[Path, Path]:
     if os.path.basename(path) in ("", ".", "..") or "\0" in os.fspath(path):
         raise ValueError("输出路径必须指向文件")
     try:
-        requested = Path(path).expanduser().absolute()
+        source = Path(path)
+        parts = source.parts
+        if not source.anchor and parts and parts[0].startswith("~") and parts[0] != "~":
+            # Windows 可能将 ~用户名 推算为一个并不存在的同级目录。
+            home = Path(parts[0]).expanduser()
+            if not home.is_dir():
+                raise ValueError(f"用户主目录不存在或不可用：{parts[0]}")
+            source = home.joinpath(*parts[1:])
+        else:
+            source = source.expanduser()
+        requested = source.absolute()
     except RuntimeError as exc:
         raise ValueError(f"无法解析输出路径：{path}") from exc
     return requested, _directory(requested.parent) / requested.name

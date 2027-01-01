@@ -77,6 +77,36 @@ def test_refuse_existing_files_and_invalid_paths_before_models(
     assert not capsys.readouterr().out
 
 
+def test_named_home_must_exist_before_creating_output_dirs(
+    source, tmp_path, monkeypatch
+):
+    # Windows 的 expanduser 可能根据当前用户推算另一用户的路径，即使目录不存在。
+    home = tmp_path / "home"
+    home.mkdir()
+    missing = tmp_path / "unknown"
+    homes = {"~": home, "~known": home, "~missing": missing, "~file": source}
+    original = Path.expanduser
+
+    def expand(path):
+        if path.parts and path.parts[0] in homes:
+            return homes[path.parts[0]].joinpath(*path.parts[1:])
+        return original(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
+    monkeypatch.setattr(diarize, "ensure_models", _forbidden)
+    for prefix in ("~missing", "~file"):
+        assert _diarize(source, f"{prefix}/new/out.rttm") == 1
+    assert not missing.exists()
+
+    for prefix in ("~", "~known"):
+        out = NewOutput(f"{prefix}/new/{prefix}.rttm")
+        out.write_text("ok")
+        assert (home / "new" / f"{prefix}.rttm").read_text() == "ok"
+    literal = tmp_path / "~missing" / "literal.rttm"
+    NewOutput(literal).write_text("ok")
+    assert literal.read_text() == "ok"
+
+
 def test_refuse_existing_aliases(source, tmp_path, monkeypatch):
     monkeypatch.setattr(diarize, "ensure_models", _forbidden)
     original = source.read_bytes()
