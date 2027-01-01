@@ -31,6 +31,7 @@ _FIELDS = {
     },
     "process": {"audio", "encoding", "output_dir", "source_name", "overwrite"},
     "transcribe_project": {"project", "write"},
+    "review_uncovered_speech": {"project"},
     "stream_open": {
         "stream_id",
         "track_id",
@@ -124,6 +125,10 @@ class _Worker:
                 raise _RequestError("transcribe_project 仅支持只读模式")
             project = _text(request.get("project"), "project")
             return {"result": self.asr.transcribe_project(project, write=False)}
+        if method == "review_uncovered_speech":
+            project = _text(request.get("project"), "project")
+            rows = self.asr.review_uncovered_speech(project)
+            return {"result": [item.to_dict() for item in rows]}
         if method in ("transcribe", "stream_open"):
             default = "mic" if method == "stream_open" else "speech"
             track = _text(request.get("track_id", default), "track_id")

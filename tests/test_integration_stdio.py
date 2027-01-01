@@ -15,6 +15,32 @@ import soundfile as sf
 from bvr.models import MODEL_ASSETS, default_models_dir, file_sha256
 
 
+def _review_project(folder, wav):
+    """整段语音只留在背景中，字幕文件故意不可解析。"""
+    folder.mkdir()
+    info = sf.info(wav)
+    clock = {
+        "duration_ms": round(info.frames / info.samplerate * 1000),
+        "sample_rate": info.samplerate,
+        "channels": info.channels,
+    }
+    tracks = []
+    for key, kind, mode in (
+        ("原音", "master", "original_master"),
+        ("底轨", "background", "residual_mix"),
+    ):
+        name = f"{key}.wav"
+        shutil.copyfile(wav, folder / name)
+        tracks.append(
+            dict(clock, track_id=key, kind=kind, render_mode=mode, file=name, clips=[])
+        )
+    doc = dict(
+        clock, schema_version="bvr.timeline.v1", master_file="原音.wav", tracks=tracks
+    )
+    (folder / "timeline.json").write_text(json.dumps(doc), encoding="utf-8")
+    (folder / "timeline.asr.json").write_bytes(b"unrelated file")
+
+
 @pytest.mark.integration
 def test_stdio_installed_wheel(tmp_path):
     if os.getenv("BVR_RUN_INTEGRATION") != "1" or not os.getenv("BVR_ASR_TEST_WAV"):
@@ -96,6 +122,15 @@ def test_stdio_installed_wheel(tmp_path):
     (project / "timeline.json").write_text(json.dumps(doc), encoding="utf-8")
     sidecar = project / "timeline.asr.json"
     sidecar.write_bytes(b"unrelated file")
+    residual = tmp_path / "待复核"
+    _review_project(residual, wav)
+
+    def snapshot():
+        return {
+            p.name: (p.stat().st_mtime_ns, file_sha256(p)) for p in residual.iterdir()
+        }
+
+    before = snapshot()
     samples, rate = sf.read(wav, dtype="int16")
     assert rate == 16000
     requests = [
@@ -117,8 +152,22 @@ def test_stdio_installed_wheel(tmp_path):
         {"method": "transcribe_project", "project": "existing"},
         {"method": "transcribe", "audio": str(wav) + "/.", "reduce_echo": True},
         {"method": "transcribe", "audio": str(wav), "speaker_id": "甲"},
+    ]
+    review = {"method": "review_uncovered_speech", "project": residual.name}
+    extra_requests = [
+        requests[0],
+        {**requests[0], "stream_id": "2"},
+        requests[2],
+        {**requests[2], "stream_id": "2"},
+        review,
+        {**review, "project": "待复核/timeline.asr.json"},
+        {**review, "project": "待复核/timeline.json"},
+        requests[3],
+        {**requests[3], "stream_id": "2"},
+        {**review, "project": "新工程"},
         {"method": "shutdown"},
     ]
+    requests.extend(extra_requests)
     data = "".join(
         json.dumps({"id": i, **q}, ensure_ascii=False) + "\n"
         for i, q in enumerate(requests)
@@ -144,14 +193,29 @@ def test_stdio_installed_wheel(tmp_path):
     )
     rows = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [r["id"] for r in rows] == list(range(len(requests)))
-    assert [i for i, row in enumerate(rows) if not row["ok"]] == [5, 7]
+    extra = rows[-len(extra_requests) :]
+    assert [i for i, row in enumerate(rows[: -len(extra)]) if not row["ok"]] == [5, 7]
+    assert [i for i, row in enumerate(extra) if not row["ok"]] == [5]
+    assert "待复核" not in extra[5]["error"]
+    assert extra[4]["result"] == extra[6]["result"]
+    assert extra[9]["result"] == []
+    candidates = extra[4]["result"]
+    assert candidates and all(
+        u["track_id"] == "底轨" and u["speaker_id"] is None and u["tokens"]
+        for u in candidates
+    )
+    phrase = "早上9点至下午5点"
+    assert phrase in "".join(u["text"] for u in candidates)
+    for i, reference in ((2, 2), (3, 2), (7, 3), (8, 3)):
+        assert extra[i] == {**rows[reference], "id": extra[i]["id"]}
+    assert snapshot() == before
     assert rows[8]["result"] == rows[1]["result"]
     assert rows[0]["result"] == [] and rows[1]["result"][0]["speaker_id"] == "甲"
     stream = rows[2]["result"] + rows[3]["result"]
     assert stream[0]["start_ms"] >= 47 and any(
         r["activity"]["contains_speech"] for r in rows[2:4]
     )
-    assert "早上9点至下午5点" in "".join(row["text"] for row in stream)
+    assert phrase in "".join(row["text"] for row in stream)
     assert rows[4]["result"] == json.loads(
         (tmp_path / "新工程/timeline.asr.json").read_text("utf-8")
     )

@@ -8,11 +8,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
-from bvr.asr import SpeechActivity, SpeechSpan
+from bvr.asr import SpeechActivity, SpeechSpan, TimedToken, Utterance
 from bvr.examples import stdio
 
 
@@ -100,6 +100,57 @@ def test_lazy_offline_engines_and_no_sensitive_error_echo(monkeypatch):
     cfg = pipeline.call_args.args[0]
     assert not cfg.auto_download and cfg.min_speaker_track_seconds == 0.30
     assert pipeline.call_args.kwargs == {"language": "en", "models_dir": "cache"}
+
+
+def test_review_only_accepts_project_before_loading_models(monkeypatch):
+    monkeypatch.setattr(stdio, "Transcriber", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(stdio, "BVRPipeline", Mock(side_effect=AssertionError))
+    base = {"method": "review_uncovered_speech"}
+    invalid = [base] + [
+        {**base, "project": value} for value in (None, False, 1, [], " ", "x\x00")
+    ]
+    extras = {
+        "write": False,
+        "clips": [],
+        "audio": "x",
+        "encoding": "path",
+        "language": "zh",
+        "speaker_id": None,
+        "stream_id": 1,
+        "offset_ms": 0,
+        "quiet_vad": False,
+        "models_dir": "other",
+    }
+    invalid.extend({**base, "project": "x", k: v} for k, v in extras.items())
+    replies = _exchange(_worker(), *invalid)
+    assert len(replies) == len(invalid) and all(not r["ok"] for r in replies)
+    stdio.Transcriber.assert_not_called()
+    stdio.BVRPipeline.assert_not_called()
+
+
+def test_review_returns_unassigned_candidates_and_isolates_errors(monkeypatch):
+    engine, pipeline = Mock(), Mock()
+    monkeypatch.setattr(stdio, "Transcriber", engine)
+    monkeypatch.setattr(stdio, "BVRPipeline", pipeline)
+    candidate = Utterance("bg", None, 5101, 5421, "好", "zh", (TimedToken("好", 5201),))
+    path = "子目录/../工程/timeline.json"
+    review = engine.return_value.review_uncovered_speech
+    review.side_effect = [RuntimeError(path), (candidate,), ()]
+    request = {"method": "review_uncovered_speech", "project": path}
+    worker = _worker()
+    live = worker.streams["a"] = Mock()
+    replies = _exchange(worker, *({**request, "id": i} for i in range(3)))
+    assert replies == [
+        {"id": 0, "ok": False, "error": "RuntimeError"},
+        {"id": 1, "ok": True, "result": [candidate.to_dict()]},
+        {"id": 2, "ok": True, "result": []},
+    ]
+    engine.assert_called_once_with(
+        models_dir="cache", language="en", auto_download=False
+    )
+    assert engine.return_value.method_calls == [call.review_uncovered_speech(path)] * 3
+    assert worker.streams == {"a": live} and not live.mock_calls
+    pipeline.assert_not_called()
 
 
 def test_interleaved_streams_reject_duplicates_and_preserve_valid_state():
