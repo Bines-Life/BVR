@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 import numpy as np
 
@@ -31,6 +31,7 @@ from .audio_ops import (
 )
 from .background_evidence import supported_regions
 from .context import _DecomposerContext
+from .music_gap_warning import missed_dialogue
 from .types import (
     _RenderedTrack,
 )
@@ -150,6 +151,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
         duration: float,
         *,
         reconstruction_dc: float | None = None,
+        speech_tracks: Sequence[_RenderedTrack] = (),
     ) -> tuple[list[_RenderedTrack], list[str]]:
         """根据残差和语义帧生成背景、音乐、动物、环境等轨道，返回轨道列表与告警喵。"""
         cfg = self.config
@@ -533,6 +535,11 @@ class BackgroundRenderingMixin(_DecomposerContext):
             self.sample_rate,
             gain,
             cfg.min_speaker_track_seconds,
+        ) or (
+            music_first is not None
+            and missed_dialogue(
+                self, speech_tracks, frames, mixture_scaled, residual_scaled, gain
+            )
         ):
             warnings.append(SPEECH_IN_BACKGROUND)
         # music-first 还有未归类的人声区间，也提醒一下

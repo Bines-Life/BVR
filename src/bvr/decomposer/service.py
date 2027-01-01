@@ -833,6 +833,7 @@ class Decomposer(
             reconstruction_dc=float(np.mean(mixture, dtype=np.float64))
             if checked
             else None,
+            speech_tracks=() if SPEECH_IN_BACKGROUND in warnings else rendered_tracks,
         )
         rendered_tracks.extend(background_tracks)
         warnings.extend(background_warnings)
