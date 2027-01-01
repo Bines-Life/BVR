@@ -288,3 +288,83 @@ def test_bad_parameters_do_not_load_models(bench, manifest, monkeypatch):
         with pytest.raises(ValueError):
             bench.evaluate(manifest, manifest.parent, **opt)
     model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "where,value",
+    [(20, 3), (28, 0), (28, 64000), (32, 1), (32, 3), (34, 9), (34, 12), (34, 15)],
+)
+def test_riff_validates_pcm_fields_with_leading_metadata(bench, manifest, where, value):
+    payload = json.loads(manifest.read_text())
+    item = payload["cases"][0]
+    path = manifest.parent / item["audio"]
+    b = path.read_bytes()
+    assert b[12:16] == b"fmt "
+    pad = b"JUNK" + (3).to_bytes(4, "little") + b"123\0"
+    good = bytearray(b[:12] + pad + b[12:])
+    good[4:8] = (len(good) - 8).to_bytes(4, "little")
+
+    def replace(raw):
+        path.write_bytes(raw)
+        item["sha256"] = hashlib.sha256(raw).hexdigest()
+        manifest.write_text(json.dumps(payload))
+
+    replace(good)
+    bench._corpus(manifest)
+    width = 4 if where == 28 else 2
+    start = where + len(pad)
+    good[start : start + width] = value.to_bytes(width, "little")
+    replace(good)
+    with pytest.raises(ValueError):
+        bench._corpus(manifest)
+
+
+@pytest.mark.parametrize("suffix", ["/", "/."])
+def test_file_path_must_not_be_used_as_a_directory(bench, manifest, suffix):
+    payload = json.loads(manifest.read_text())
+    payload["cases"][0]["audio"] += suffix
+    manifest.write_text(json.dumps(payload))
+    with pytest.raises(ValueError):
+        bench._corpus(manifest)
+    manifest.write_text(json.dumps({"cases": payload["cases"][1:]}))
+    with pytest.raises(ValueError):
+        bench._corpus(str(manifest) + suffix)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [b"data\x02\0\0\0\0\0", b"JUNK\xff\xff\xff\xff", b"JUNK\1\0\0\0a", b"fmt ", b"\0"],
+)
+def test_riff_does_not_ignore_a_second_signal_or_truncation(bench, manifest, extra):
+    payload = json.loads(manifest.read_text())
+    item = payload["cases"][1]
+    f = manifest.parent / item["audio"]
+    b = bytearray(f.read_bytes() + extra)
+    b[4:8] = (len(b) - 8).to_bytes(4, "little")
+    f.write_bytes(b)
+    item["sha256"] = hashlib.sha256(b).hexdigest()
+    manifest.write_text(json.dumps(payload))
+    with pytest.raises(ValueError):
+        bench._corpus(manifest)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        SpeechActivity(True, 403, 32, (), 32),
+        SpeechActivity(True, 371, True, (), 32),
+        SpeechActivity(1, 371, 32, (), 32),
+        SpeechActivity(False, None, False),
+    ],
+)
+def test_active_clock_cannot_run_ahead_or_use_booleans(bench, bad):
+    class Invalid(_Replay):
+        def accept(self, chunk):
+            rows = super().accept(chunk)
+            self.activity = bad
+            return rows
+
+    engine = Mock()
+    engine.open_stream.side_effect = Invalid
+    with pytest.raises(ValueError):
+        bench._play(engine, np.ones(512, np.int16), {}, (512,))

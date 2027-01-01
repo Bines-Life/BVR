@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
-import wave
+import os
+import struct
 from itertools import cycle
 from pathlib import Path, PureWindowsPath
 
 import numpy as np
 
 from benchmarks.project_asr import _check_times, _checkout
+from bvr._paths import existing_path
 from bvr.asr import Transcriber
 from bvr.asr.project_io import read_json
 from bvr.errors import BvrError
@@ -39,42 +40,72 @@ def _metrics(reference, text):
     )
 
 
+def _pcm16(data):
+    """只接受有且仅有一组标准 WAVE_FORMAT_PCM 格式和波形的 RIFF 文件。"""
+    if (
+        data[:4] != b"RIFF"
+        or data[8:12] != b"WAVE"
+        or int.from_bytes(data[4:8], "little") != len(data) - 8
+    ):
+        raise ValueError("需要完整的 RIFF/WAVE 文件")
+    # wave.getsampwidth() 会把 9 至 15 有效位也报告为两个字节。
+    fmt = struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16)
+    have_format = False
+    pcm = None
+    pos = 12
+    while pos < len(data):
+        if pos + 8 > len(data):
+            raise ValueError("WAV 块头不完整")
+        name, size = struct.unpack_from("<4sI", data, pos)
+        start = pos + 8
+        end = start + size
+        pos = end + (size % 2)
+        if pos > len(data):
+            raise ValueError("WAV 块被截断")
+        if name == b"fmt ":
+            if (
+                have_format
+                or size not in (16, 18)
+                or data[start:end] not in (fmt, fmt + b"\0\0")
+            ):
+                raise ValueError("需要唯一的 16 kHz 单声道 PCM16 格式声明")
+            have_format = True
+        elif name == b"data":
+            if not have_format or pcm is not None or not size or size % 2:
+                raise ValueError("WAV 数据重复、乱序、为空或采样不完整")
+            pcm = np.frombuffer(data, dtype="<i2", count=size // 2, offset=start)
+    if pcm is None:
+        raise ValueError("WAV 缺少波形")
+    return pcm
+
+
 def _load(root, item):
     name = item["audio"]
     path = Path(name)
     if (
-        not name
+        os.path.basename(name) in ("", ".", "..")
+        or "\0" in name
         or PureWindowsPath(name).anchor
         or ":" in name
         or ".." in PureWindowsPath(name).parts
         or path.is_absolute()
     ):
         raise ValueError("需要相对路径")
-    resolved = (root / path).resolve(strict=True)
+    resolved, _ = existing_path(root / path)
     if not resolved.is_relative_to(root) or not resolved.is_file():
         raise ValueError("音频缺失或越出清单目录")
     data = resolved.read_bytes()
     if hashlib.sha256(data).hexdigest() != item["sha256"]:
         raise ValueError("音频校验失败")
-    with wave.open(io.BytesIO(data), "rb") as f:
-        n = f.getnframes()
-        if (f.getframerate(), f.getnchannels(), f.getsampwidth(), f.getcomptype()) != (
-            16000,
-            1,
-            2,
-            "NONE",
-        ):
-            raise ValueError("需要 16 kHz 单声道 PCM16 WAV")
-        pcm = f.readframes(n + 1)
-        if n == 0 or len(pcm) != 2 * n:
-            raise ValueError("音频为空或被截断")
-    return np.frombuffer(pcm, dtype="<i2")
+    return _pcm16(data)
 
 
 def _corpus(manifest):
     """先核验整批样本，推理时逐条重读并对同一份字节验摘要和解码。"""
     try:
-        path = manifest.resolve(strict=True)
+        if os.path.basename(manifest) in ("", ".", ".."):
+            raise ValueError
+        path, _ = existing_path(manifest)
         if not path.is_file():
             raise ValueError
         doc = read_json(path)
@@ -103,7 +134,7 @@ def _corpus(manifest):
             if signature in seen:
                 raise ValueError
             seen.add(signature)
-        except (OSError, EOFError, ValueError, RuntimeError, wave.Error) as exc:
+        except (OSError, ValueError, RuntimeError, BvrError) as exc:
             raise ValueError(f"用例 {i} 无效或原声重复") from exc
     return path.parent, rows, digest
 
@@ -151,15 +182,20 @@ def _play(engine, pcm, options, steps):
         duration = round(received / 16)
         activity = stream.activity
         if (
-            type(activity.speech_ms) is not int
+            type(activity.speech_detected) is not bool
+            or type(activity.active_ms) is not int
+            or type(activity.speech_ms) is not int
             or not speech_ms <= activity.speech_ms <= duration
         ):
             raise ValueError("语音活动累计时钟错误")
         if activity.speech_detected:
+            # 不足 512 点仍在待拼接的尾包里，活动只能覆盖已处理的整帧。
             if (
                 type(activity.started_ms) is not int
                 or not _OFFSET <= activity.started_ms <= _OFFSET + duration
-                or not 0 <= activity.active_ms <= duration
+                or not 0 < activity.active_ms <= duration
+                or activity.started_ms + activity.active_ms
+                != _OFFSET + received // 512 * 32
             ):
                 raise ValueError("进行中的活动越界")
         elif activity.started_ms is not None or activity.active_ms:
@@ -254,7 +290,9 @@ def _summary(rows):
     }
 
 
-def evaluate(manifest: Path, models: Path, *, itn=False, threads=2, vad_gain=None):
+def evaluate(
+    manifest: Path | str, models: Path, *, itn=False, threads=2, vad_gain=None
+):
     """全部用例校验通过后才输出报告。任何时钟或数据错误都会令整批失败。"""
     if type(itn) is not bool or type(threads) is not int or not 1 <= threads < 2**31:
         raise ValueError("itn 应为布尔值，threads 应为 int32 正整数")
@@ -315,7 +353,7 @@ def evaluate(manifest: Path, models: Path, *, itn=False, threads=2, vad_gain=Non
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path)
+    parser.add_argument("manifest")
     parser.add_argument("models", type=Path)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--itn", action="store_true")
