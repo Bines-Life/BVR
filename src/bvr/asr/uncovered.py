@@ -14,13 +14,13 @@ from .._audio_clock import finite_real, integer, minimum_tagger_samples
 from .._soundscape_taxonomy import family_scores
 from ..audio import _inverted_stereo, _polarity_dtype, _sample_rate, normalize_level
 from ..config import EngineConfig
-from ..errors import AudioLoadError, ModelError
+from ..errors import AudioLoadError, BvrError, ModelError
 from ..progress import ProgressTracker
 from ..semantic import SemanticAssessor
 from ..timeline import Utterance
 from .clip_audio import RATE, aligned_samples, split_long_region
 from .ordered import ordered_utterances
-from .service import _SENTENCE_PUNCTUATION, _detected_regions, _windows
+from .service import _SENTENCE_PUNCTUATION, _VAD_NOISE_PEAK, _detected_regions, _windows
 
 if TYPE_CHECKING:
     from .service import Transcriber
@@ -74,7 +74,10 @@ def _spoken(semantic: SemanticAssessor, samples: np.ndarray) -> bool:
         return False
     # 与分离阶段的说话角色核验保持相同的分数和领先幅度。
     for part in np.array_split(samples, max(1, round(len(samples) / (2.5 * RATE)))):
-        labels = semantic.probabilities(normalize_level(part), RATE)
+        normalized = normalize_level(part)
+        if not np.any(normalized):
+            return False
+        labels = semantic.probabilities(normalized, RATE)
         if not isinstance(labels, dict) or not labels:
             raise ModelError("背景对白复核缺少有效的标签结果")
         try:
@@ -95,6 +98,59 @@ def _spoken(semantic: SemanticAssessor, samples: np.ndarray) -> bool:
     return True
 
 
+def _supported(
+    semantic: SemanticAssessor, samples: np.ndarray, detected: np.ndarray
+) -> bool:
+    """有效能量主要来自检测区间，留白和间隙都不能单独支撑候选。"""
+    if np.all(detected):
+        return _spoken(semantic, samples)
+    active = samples[detected]
+    if not len(active) or np.ptp(active) <= _VAD_NOISE_PEAK:
+        return False
+    # 扣掉直流后，检测区间至少贡献一半能量。仅在统计时取出语音，
+    # 标签器保留原时间轴，避免拼接产生新边界。
+    energy = np.var(active, dtype=np.float64) * len(active)
+    if 2 * energy < np.var(samples, dtype=np.float64) * len(samples):
+        return False
+    isolated = np.where(detected, samples, np.float32(0))
+    return _spoken(semantic, isolated) and _spoken(semantic, samples)
+
+
+def _caption(
+    transcriber: Transcriber,
+    samples: np.ndarray,
+    start: int,
+    track_id: str,
+    end_ms: int | None = None,
+) -> Utterance | None:
+    """复听结果虽不发布，仍与首遍识别接受相同的字段和时钟校验。"""
+    try:
+        row = transcriber._decode(
+            samples, start, 0, track_id, None, recording_end_ms=end_ms
+        )
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+        raise ModelError("背景对白识别结果无效") from exc
+    if row is None:
+        return None
+    try:
+        (row,) = ordered_utterances([row])
+    except BvrError as exc:
+        raise ModelError("背景对白识别结果无效") from exc
+    if not row.language or row.language.casefold() == "nospeech":
+        return None
+    return row
+
+
+def _content(row: Utterance, padding_ms: int) -> Iterator[tuple[str, int]]:
+    punctuation = "".join(_SENTENCE_PUNCTUATION)
+    for token in row.tokens:
+        term = "".join(
+            c for c in token.text.casefold() if c != "▁" and not c.isspace()
+        ).rstrip(punctuation)
+        if any(c.isalnum() for c in term):
+            yield term, token.time_ms - row.start_ms - padding_ms
+
+
 def _stable_fragment(
     transcriber: Transcriber,
     row: Utterance,
@@ -104,15 +160,16 @@ def _stable_fragment(
     """短句紧邻已确认的发言时，加静音重听，绝不借用相邻选区。"""
     if not clipped or len(samples) > 2.5 * RATE:
         return True
-    repeated = transcriber._decode(
-        np.pad(samples, RATE // 10), 0, 0, row.track_id, None
-    )
-    # 单侧边界上要求判语种稳定。两侧均可能是半词时，还要求正文稳定。
-    if repeated is None or not row.language or row.language != repeated.language:
+    repeated = _caption(transcriber, np.pad(samples, RATE // 10), 0, row.track_id)
+    # 单侧截断要求判语种稳定。两侧截断还需有同一时刻的正文词元佐证。
+    if repeated is None or row.language != repeated.language:
         return False
-    punctuation = "".join(_SENTENCE_PUNCTUATION)
-    return clipped == 1 or row.text.rstrip(punctuation) == repeated.text.rstrip(
-        punctuation
+    if clipped == 1:
+        return True
+    # 扣除第二遍的前导静音，在原时标允许相差 160 ms。
+    retry = list(_content(repeated, 100))
+    return any(
+        a == b and abs(t - u) <= 160 for a, t in _content(row, 0) for b, u in retry
     )
 
 
@@ -128,8 +185,12 @@ def _review_block(
     next_ms: int | None = None,
 ) -> Iterator[Utterance]:
     # 仅 VAD 对轻声尝试提升电平。没有来自相邻选区的上下文。
-    regions = _detected_regions(transcriber._vad, audio, quiet_vad=True)
+    try:
+        regions = _detected_regions(transcriber._vad, audio, quiet_vad=True)
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+        raise ModelError("背景语音检测结果无效") from exc
     valid = []
+    detected = np.zeros(len(audio), dtype=bool)
     previous = 0
     for a, b in regions:
         try:
@@ -139,17 +200,21 @@ def _review_block(
             raise ModelError("背景语音检测区间无效") from exc
         if not previous <= lo < hi <= len(audio):
             raise ModelError("背景语音检测区间越界或重叠")
-        valid.append((lo, hi))
         previous = hi
+        if np.ptp(audio[lo:hi]) > _VAD_NOISE_PEAK:
+            valid.append((lo, hi))
+            detected[lo:hi] = True
     for left, right in _windows(audio, valid):
         samples = audio[left:right]
-        if _spoken(semantic, samples):
-            row = transcriber._decode(
-                samples, start + left, 0, track_id, None, recording_end_ms=end_ms
-            )
+        if _supported(semantic, samples, detected[left:right]):
+            row = _caption(transcriber, samples, start + left, track_id, end_ms)
             clipped = int(
-                previous_ms is not None and start + left - previous_ms * 16 < RATE // 10
-            ) + int(next_ms is not None and next_ms * 16 - start - right < RATE // 10)
+                previous_ms is not None
+                and start + left - previous_ms * (RATE // 1000) < RATE // 10
+            ) + int(
+                next_ms is not None
+                and next_ms * (RATE // 1000) - start - right < RATE // 10
+            )
             if row is not None and _stable_fragment(transcriber, row, samples, clipped):
                 yield row
 

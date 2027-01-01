@@ -53,6 +53,10 @@ def _project(root, samples, rate=16000, *, assigned=(), vocals=()):
     return manifest
 
 
+def _wave(n):
+    return np.random.default_rng(14).uniform(-0.3, 0.3, n).astype("f")
+
+
 def _detect(wave, **kwargs):
     return [SpeechSegment(0, len(wave))]
 
@@ -177,7 +181,7 @@ def test_long_uncovered_audio_is_bounded_and_exact(tmp_path, rate, monkeypatch):
 @pytest.mark.parametrize("assigned", [None, [(0, 1000)], [(0, 751)]])
 def test_no_reviewable_gaps_needs_no_models(tmp_path, assigned):
     t = _engine()
-    _project(tmp_path, np.ones(16000), assigned=assigned)
+    _project(tmp_path, _wave(16000), assigned=assigned)
     t._review_semantic = Mock(side_effect=AssertionError)
     assert t.review_uncovered_speech(tmp_path) == ()
     t._vad.segments.assert_not_called()
@@ -188,7 +192,7 @@ def test_disabled_stream_has_a_local_required_tagger_and_never_downloads(
     tmp_path, monkeypatch
 ):
     t = _engine()
-    _project(tmp_path, np.ones(16000))
+    _project(tmp_path, _wave(16000))
     tagger = t._stream_semantic
     t._stream_semantic = None
     t._stream_semantic_loaded = True
@@ -218,7 +222,7 @@ def test_disabled_stream_has_a_local_required_tagger_and_never_downloads(
 )
 def test_vad_alone_cannot_create_candidates(tmp_path, labels):
     t = _engine()
-    _project(tmp_path, np.ones(16000))
+    _project(tmp_path, _wave(16000))
     t._stream_semantic.probabilities.return_value = labels
     assert t.review_uncovered_speech(tmp_path) == ()
     t._recognize.assert_not_called()
@@ -237,7 +241,7 @@ def test_vad_alone_cannot_create_candidates(tmp_path, labels):
 )
 def test_invalid_semantic_reading_is_not_silence(tmp_path, bad):
     t = _engine()
-    _project(tmp_path, np.ones(16000))
+    _project(tmp_path, _wave(16000))
     t._stream_semantic.probabilities.return_value = bad
     with pytest.raises(ModelError):
         t.review_uncovered_speech(tmp_path)
@@ -247,7 +251,7 @@ def test_invalid_semantic_reading_is_not_silence(tmp_path, bad):
 @pytest.mark.parametrize("bad", [(-1, 300), (0, 0), (False, 300), (100, 16001)])
 def test_invalid_detection_never_reaches_recognizer(tmp_path, bad):
     t = _engine()
-    _project(tmp_path, np.ones(16000))
+    _project(tmp_path, _wave(16000))
     t._vad.segments.side_effect = lambda x: [SpeechSegment(*bad)]
     with pytest.raises(ModelError):
         t.review_uncovered_speech(tmp_path)
@@ -256,7 +260,7 @@ def test_invalid_detection_never_reaches_recognizer(tmp_path, bad):
 
 def test_review_does_not_swallow_invalid_residual_samples(tmp_path):
     t = _engine()
-    y = np.ones(16000)
+    y = _wave(16000)
     y[37] = np.nan
     _project(tmp_path, y)
     with pytest.raises(AudioLoadError):
@@ -267,7 +271,7 @@ def test_review_does_not_swallow_invalid_residual_samples(tmp_path):
 @pytest.mark.parametrize("change", ["manifest", "audio", "speech"])
 def test_changed_files_do_not_release_stale_candidates(tmp_path, change):
     t = _engine()
-    manifest = _project(tmp_path, np.ones(16000))
+    manifest = _project(tmp_path, _wave(16000))
     target = {
         "manifest": manifest,
         "audio": tmp_path / "bg.one.wav",
@@ -289,7 +293,7 @@ def test_one_instance_shared_without_progress_or_caption_crossover(tmp_path):
     for j in range(4):
         p = tmp_path / str(j)
         p.mkdir()
-        _project(p, np.ones(16000), assigned=[(0, 100 + 40 * j)])
+        _project(p, _wave(16000), assigned=[(0, 100 + 40 * j)])
         cases.append(p)
 
     def run(p):
@@ -311,7 +315,7 @@ def test_one_instance_shared_without_progress_or_caption_crossover(tmp_path):
         (0, 100, 400, "<|zh|>", "别的词", True, 2),
         (100, 100, 400, "<|zh|>", "别的词", False, 2),
         (100, 100, 400, "<|zh|>", "可以……。", True, 2),
-        (100, 100, 400, "<|zh|>", "可以，吗", False, 2),
+        (100, 100, 400, "<|zh|>", "不行，吗", False, 2),
         (100, 100, 400, "", "可以", False, 2),
         (100, 100, 400, "<|zh|>", "。", False, 2),
         (100, 100, 2500, "<|en|>", "anything", False, 2),
@@ -323,13 +327,15 @@ def test_boundary_replay_requires_consistent_evidence(
 ):
     t = _engine()
     original = t._recognize.return_value
-    other = SimpleNamespace(text=text, lang=lang, tokens=[], timestamps=[])
+    other = SimpleNamespace(
+        text=text, lang=lang, tokens=list(text), timestamps=[0.1] * len(text)
+    )
     t._recognize.side_effect = [original, other]
     end = before + length
     assigned = [(0, before)] if before else []
     vocals = [(end, end + after)] if after else []
     audio = np.ones(16 * (end + after), dtype="f")
-    audio[before * 16 : end * 16] = 0.2
+    audio[before * 16 : end * 16] = _wave(length * 16)
     _project(tmp_path, audio, assigned=assigned, vocals=vocals)
     rows = t.review_uncovered_speech(tmp_path)
     assert bool(rows) is accepted
@@ -346,7 +352,7 @@ def test_boundary_replay_requires_consistent_evidence(
 @pytest.mark.parametrize("start,accepted", [(102, False), (199, False), (200, True)])
 def test_replay_edges_apply_to_padded_asr_not_raw_vad(tmp_path, start, accepted):
     t = _engine()
-    _project(tmp_path, np.ones(6300 * 16), assigned=[(0, 5570)], vocals=[(6022, 6300)])
+    _project(tmp_path, _wave(6300 * 16), assigned=[(0, 5570)], vocals=[(6022, 6300)])
     t._vad.segments.side_effect = lambda x: [SpeechSegment(start * 16, len(x))]
     t._recognize.side_effect = [
         t._recognize.return_value,
@@ -359,14 +365,14 @@ def test_replay_edges_apply_to_padded_asr_not_raw_vad(tmp_path, start, accepted)
 
 def test_unidentified_language_is_not_repeatable_evidence_at_a_cut(tmp_path):
     t = _engine()
-    _project(tmp_path, np.ones(16000), assigned=[(0, 100)])
+    _project(tmp_path, _wave(16000), assigned=[(0, 100)])
     t._recognize.return_value.lang = ""
     assert t.review_uncovered_speech(tmp_path) == ()
 
 
 def test_recheck_when_decoder_finishes_before_reporting_success(tmp_path):
     t = _engine()
-    path = _project(tmp_path, np.ones(16000))
+    path = _project(tmp_path, _wave(16000))
 
     def decode(samples):
         path.write_bytes(path.read_bytes() + b" ")
@@ -381,7 +387,7 @@ def test_recheck_when_decoder_finishes_before_reporting_success(tmp_path):
 
 def test_nested_review_preserves_progress_after_failure(tmp_path):
     t = _engine()
-    _project(tmp_path, np.ones(16000))
+    _project(tmp_path, _wave(16000))
     outer = []
     error = RuntimeError("inner")
 
@@ -404,3 +410,130 @@ def test_nested_review_preserves_progress_after_failure(tmp_path):
     assert t.review_uncovered_speech(tmp_path, progress=report)
     assert t.progress_tracker is None
     assert sum(event.fraction == 1 for event in outer) == 1
+
+
+@pytest.mark.parametrize("signal", ["zero", "dc", "floor", "mismatch"])
+@pytest.mark.parametrize("middle", [False, True])
+def test_padding_and_short_pause_cannot_supply_missing_speech(tmp_path, middle, signal):
+    t = _engine()
+    # 真正有力的声音只在 100 ms 留白或两检测区间之间的 300 ms 停顿。
+    y = _wave(16000)
+    segments = [(100, 350), (650, 900)] if middle else [(300, 600)]
+    for lo, hi in segments:
+        piece = y[lo * 16 : hi * 16]
+        if signal == "dc":
+            piece[:] = 0.5
+        elif signal == "zero":
+            piece[:] = 0
+        elif signal == "floor":
+            piece[:] = np.sign(piece) / 32768
+        else:
+            piece *= 0.01
+    t._vad.segments.side_effect = lambda x: [
+        SpeechSegment(a * 16, b * 16) for a, b in segments
+    ]
+    _project(tmp_path, y)
+    assert t.review_uncovered_speech(tmp_path) == ()
+    t._recognize.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["padding", "core", "both"])
+def test_full_window_and_masked_detections_need_speech(tmp_path, mode):
+    t = _engine()
+    y = _wave(16000)
+    t._vad.segments.side_effect = lambda x: [
+        SpeechSegment(1600, 7000),
+        SpeechSegment(8500, 14400),
+    ]
+    _project(tmp_path, y)
+    seen = []
+
+    def probability(audio, rate):
+        seen.append(audio)
+        masked = np.linalg.norm(audio[:1600]) < np.linalg.norm(audio[1600:3200]) * 0.2
+        if (masked and mode == "padding") or (not masked and mode == "core"):
+            return {"Speech": 0.1}
+        return {"Speech": 0.95}
+
+    t._stream_semantic.probabilities.side_effect = probability
+    result = t.review_uncovered_speech(tmp_path)
+    assert bool(result) == (mode == "both")
+    if mode == "both":
+        from bvr.audio import normalize_level
+
+        core = y.copy()
+        core[:1600] = core[7000:8500] = core[14400:] = 0
+        assert len(seen) == 2
+        assert any(np.array_equal(normalize_level(core), wave) for wave in seen)
+        assert any(np.array_equal(normalize_level(y), wave) for wave in seen)
+        np.testing.assert_array_equal(t._recognize.call_args.args[0], y)
+    else:
+        t._recognize.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "answer", [None, 42, [None], [SimpleNamespace(start_sample=0)]]
+)
+def test_malformed_detection_is_a_review_error(tmp_path, answer):
+    t = _engine()
+    t._vad.segments.side_effect = lambda x: answer
+    _project(tmp_path, _wave(16000))
+    with pytest.raises(ModelError):
+        t.review_uncovered_speech(tmp_path)
+    t._recognize.assert_not_called()
+
+
+@pytest.mark.parametrize("language", ["<|nospeech|>", "<|NoSpeech|>", ""])
+def test_no_speech_label_cannot_prove_speech(tmp_path, language):
+    t = _engine()
+    t._recognize.return_value.lang = language
+    _project(tmp_path, _wave(16000))
+    assert t.review_uncovered_speech(tmp_path) == ()
+
+
+@pytest.mark.parametrize(
+    "invalid", [{"lang": None}, {"text": 2}, {"tokens": None}, {"timestamps": [0.0]}]
+)
+@pytest.mark.parametrize("replay", [False, True])
+def test_inconsistent_recognizer_data_is_a_review_error(tmp_path, invalid, replay):
+    t = _engine()
+    _project(tmp_path, _wave(16000), assigned=[(0, 100)])
+    valid = t._recognize.return_value
+    broken = SimpleNamespace(**{**vars(valid), **invalid})
+    t._recognize.side_effect = [valid, broken] if replay else [broken]
+    with pytest.raises(ModelError):
+        t.review_uncovered_speech(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "a,b,time,keep",
+    [
+        ("可", "可", 0.46, True),
+        ("▁AUDIO", "audio. ", 0.3, True),
+        ("audio", "auditor", 0.3, False),
+        ("audio", "AUDIO", 0.461, False),
+        ("词", "词", 0.14, True),
+        ("词", "词", 0.139, False),
+        ("，", "，", 0.3, False),
+        ("*", "*", 0.3, False),
+        ("▁", "▁", 0.3, False),
+    ],
+)
+def test_two_cut_edges_need_a_shared_token_on_the_same_clock(
+    tmp_path, a, b, time, keep
+):
+    t = _engine()
+    _project(tmp_path, _wave(16000), assigned=[(0, 200), (800, 1000)])
+    t._recognize.side_effect = [
+        SimpleNamespace(
+            text=a + "甲", lang="<|zh|>", tokens=[a, "甲"], timestamps=[0.2, 0.5]
+        ),
+        SimpleNamespace(
+            text=b + "乙", lang="<|zh|>", tokens=[b, "乙"], timestamps=[time, 0.7]
+        ),
+    ]
+    rows = t.review_uncovered_speech(tmp_path)
+    assert bool(rows) is keep
+    if rows:
+        assert rows[0].text == a + "甲"
+        assert rows[0].tokens[0].time_ms == 400
