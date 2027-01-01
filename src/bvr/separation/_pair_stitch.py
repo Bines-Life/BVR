@@ -171,7 +171,7 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
     raw_levels = []
     levels = []
     sustained = []
-    cross = 0.0
+    cross = []
     count = len(x) // _FRAME
     for start in range(0, len(x), _WINDOW):
         end = min(start + _WINDOW, len(x))
@@ -183,7 +183,7 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
         # 逐帧去均值会抹掉整帧的偏移和反向抵消，因此原始帧也要独立核验。
         raw_levels.append(_levels(*raw))
         a, b, mix = raw - raw.mean(axis=2, keepdims=True)
-        cross += float(np.sum(a[:complete] * b[:complete]))
+        cross.append(np.sum(a[:complete] * b[:complete], axis=1))
         sustained.append(_sustained(np.stack((a, b, mix))))
         levels.append(_levels(a, b, mix))
     _verify_mix(np.concatenate(raw_levels, axis=1))
@@ -196,16 +196,21 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
         raise PairSeparationError("录音没有足够的有效波形")
     valid = np.concatenate(sustained, axis=1)
     heard = valid[2] & (mix_level >= 0.10 * mix_level.max())
-    product = 1.0
     for level, clear in zip((first, second), valid[:2], strict=True):
         # 静音里的分离伪影不能贡献第二路的有效时长或强度。
         active = (heard & clear & (level > 0.10 * level.max()))[:count]
         support = level[:count][active]
         if len(support) < _SUPPORT or np.linalg.norm(support) < 0.10 * norm:
             raise PairSeparationError("双路分离缺少足量独立信号")
-        product *= float(np.linalg.norm(level[:count]))
-    if abs(cross) >= 0.40 * product:
-        raise PairSeparationError("双路估计过于相似")
+    # 既验整轨，也只在原录音有声的帧上验，防静音处的反相信号
+    # 抵消重复语音的内积。重叠的末尾补帧不参与任一统计。
+    dots = np.concatenate(cross)
+    for frames in (slice(None), heard[:count]):
+        product = np.linalg.norm(first[:count][frames]) * np.linalg.norm(
+            second[:count][frames]
+        )
+        if abs(np.sum(dots[frames])) >= 0.40 * product:
+            raise PairSeparationError("双路估计过于相似")
 
 
 def stitch_pair(

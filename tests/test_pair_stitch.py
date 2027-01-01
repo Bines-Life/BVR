@@ -446,3 +446,23 @@ def test_opposing_leakage_cannot_hide_a_transfer(leak, length, shift, first, rev
     np.testing.assert_allclose(src + dest, x[region], atol=3e-8)
     with pytest.raises(PairSeparationError, match="转移"):
         stitch_pair(x, [(0, a), (STEP, b)])
+
+
+@pytest.mark.parametrize(
+    "duration,share,artifact,peak",
+    [(32000, 0.5, 0.05, 6), (32000, 0.5, 0.071, 6), (5120, 0.11, 0.006, 1)],
+)
+def test_cancellation_in_silence_cannot_hide_duplicated_speech(
+    duration, share, artifact, peak
+):
+    x, z = _tones(SIZE)
+    x[:320] *= peak
+    x[duration:] = 0
+    z[:duration] = 0
+    z *= artifact / 0.12
+    # 有声区完全重复，静音处的反相估计会降低全局相关。
+    y = np.stack([share * x + z, (1 - share) * x - z])
+    np.testing.assert_allclose(y.sum(0), x, atol=2e-8)
+    assert abs(np.corrcoef(y)[0, 1]) < 0.40
+    with pytest.raises(PairSeparationError, match="过于相似"):
+        stitch_pair(x, [(0, y)])
