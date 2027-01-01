@@ -257,3 +257,33 @@ def test_accepted_sidecar_rewrite_is_not_published_or_deleted(tmp_path):
     stage.cleanup()
     assert not (tmp_path / "out.bvr").exists()
     assert sidecar.read_bytes() == b"private"
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("foreign", ["empty", "name", "tracks", "audio"])
+def test_new_sidecar_must_belong_to_the_new_export(tmp_path, required, foreign):
+    from bvr.asr.project import write_project_transcript
+
+    stage = ProjectStage(tmp_path)
+    _write(stage.project)
+    stage.accept_export()
+    data = write_project_transcript(
+        SimpleNamespace(language="auto", use_itn=True, transcribe=lambda *a, **kw: []),
+        stage.project,
+        write=False,
+    )
+    if foreign == "empty":
+        data = {}
+    elif foreign == "name":
+        data["source_name"] = "another.wav"
+    elif foreign == "tracks":
+        data["tracks"] = []
+    else:
+        data["tracks"][1]["file"] = "alien.wav"
+    sidecar = stage.project / "timeline.asr.json"
+    blob = json.dumps(data).encode()
+    sidecar.write_bytes(blob)
+    with pytest.raises(BvrError):
+        stage.accept_transcript(required=required)
+    stage.cleanup()
+    assert sidecar.read_bytes() == blob

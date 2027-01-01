@@ -11,7 +11,15 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from bvr.asr.project import write_project_transcript
 from bvr.gui.session import load_session
+
+
+def _transcribe(project: Path):
+    transcriber = SimpleNamespace(
+        language="auto", use_itn=True, transcribe=lambda *a, **k: []
+    )
+    write_project_transcript(transcriber, project)
 
 
 def _input_session(root: Path):
@@ -193,7 +201,7 @@ def test_window_pipeline_runs_asr_before_loading_project(
     assert "--no-itn" in fake.calls[1][1]
     assert "--models-dir" in fake.calls[1][1]
 
-    (staged / "timeline.asr.json").write_text("{}", encoding="utf-8")
+    _transcribe(staged)
     window._process_finished(0, QProcess.ExitStatus.NormalExit)
     target = tmp_path / "input.bvr"
     assert target.is_dir()
@@ -413,7 +421,7 @@ def test_decompose_rejects_replaced_source(prepared_window, tmp_path, when):
         _write_project(window.stage.project)
     if when == "asr":
         window._process_finished(0, QProcess.ExitStatus.NormalExit)
-        (window.stage.project / "timeline.asr.json").write_text("{}")
+        _transcribe(window.stage.project)
     source = window.session.source
     source.rename(tmp_path / "original.wav")
     source.write_bytes((tmp_path / "original.wav").read_bytes())
@@ -443,12 +451,7 @@ def test_gui_failure_retains_only_a_completed_project(
         _write_project(window.stage.project)
         window._process_finished(0, QProcess.ExitStatus.NormalExit)
     if failure == "asr_after_write":
-        from bvr.asr.project import write_project_transcript
-
-        transcriber = SimpleNamespace(
-            language="auto", use_itn=True, transcribe=lambda *a, **k: []
-        )
-        write_project_transcript(transcriber, window.stage.project)
+        _transcribe(window.stage.project)
     if failure == "asr_start":
         window._process_error(QProcess.ProcessError.FailedToStart)
     else:

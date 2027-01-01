@@ -56,11 +56,24 @@ class ProjectStage:
         """转写进程可能在字幕落盘后才报错，仍须接收已确认的分轨和字幕。"""
         self._check_versions()
         manifest = self.project / "timeline.json"
-        stamp = check_output(manifest, self.project / SIDECAR, read_json(manifest))
+        original = read_json(manifest)
+        output = self.project / SIDECAR
+        stamp = check_output(manifest, output, original)
         if stamp is None:
             if required:
                 raise BvrError("转写完成后缺少字幕文件")
             return
+        # 老工程允许已有占位文件，但新建工程只能交接本次分轨的转写副本。
+        original.setdefault("metadata", {})
+        result = read_json(output)
+        if not result or version(output, output=True) != stamp:
+            raise BvrError("转写字幕缺失或在交接时被改写")
+        result["metadata"].pop("asr")
+        for track in result["tracks"]:
+            if track["kind"] == "speech":
+                track.pop("utterances")
+        if result != original:
+            raise BvrError("字幕文件与刚生成的工程不匹配")
         self._versions[SIDECAR] = stamp
         self._stage.accept()
 
