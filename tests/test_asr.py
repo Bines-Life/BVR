@@ -509,6 +509,7 @@ def test_stream_vad_gain_rejects_bad_options_before_loading(backend, monkeypatch
         "4",
         None,
         np.timedelta64(4, "ms"),
+        np.ma.array(4, mask=True),
     ):
         with pytest.raises(ValueError, match="vad_gain"):
             engine.open_stream(vad_gain=value)
