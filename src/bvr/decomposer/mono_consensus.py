@@ -31,6 +31,7 @@ from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .residual_windows import contains_two_voices
 from .role_context import ORIGIN as CONTEXT_ORIGIN
+from .subset_progress import _PulseFailure
 from .subset_recovery import recover_subsets
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
@@ -48,7 +49,11 @@ def recover_mono(
 
     返回 (新候选列表, 残差) 或 None；拆分分支的异常只记录、不向外抛。
     """
-    normal = _recover_sources(engine, x, old, residual)
+    try:
+        normal = _recover_sources(engine, x, old, residual)
+    except _PulseFailure as exc:
+        # 已离开模型失败的降级范围。保持宿主回调或任务取消的原异常对象。
+        raise exc.error from None
     guides, rem = normal if normal is not None else (old, residual)
     # 残差很小可能意味着两个真实声音共用了一条输出。要等常规恢复跑完、
     # 另一路 WAV 能原样保留之后，才去拆那条 guide。

@@ -637,6 +637,95 @@ def test_long_background_review_cancels_before_last_window_and_retries(
     assert list(tmp_path.iterdir()) == [out]
 
 
+@pytest.mark.parametrize(
+    ("direct", "fault"),
+    [
+        (False, None),  # 由第一次宽带推理触发取消
+        (False, BvrError("callback")),
+        (False, RuntimeError("callback")),
+        (False, ValueError("callback")),
+        (False, OSError("callback")),
+        (False, BrokenPipeError("callback")),
+        (False, KeyboardInterrupt()),
+        (True, BvrError("callback")),
+        (True, RuntimeError("callback")),
+        (True, KeyboardInterrupt()),
+    ],
+)
+def test_recursive_review_stops_before_next_model_and_retries(
+    reporting, tmp_path, monkeypatch, direct, fault
+):
+    from bvr.decomposer import four_dialogue, mono_consensus
+
+    pipeline = BVRPipeline()
+    engine = pipeline._decomposer = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(auto_download=False)
+    engine._request_lock, engine._request_thread = RLock(), local()
+    engine._progress_callback = engine._music_first_state = None
+    engine._semantic, engine._diarizer = object(), object()
+    engine._wideband, engine._blind_separator = Mock(), Mock()
+    cancel = Event()
+    events = []
+    target = tmp_path / "out"
+    source = np.full(32000, 0.05, dtype="f"), 16000
+    guides = [Mock(audio=source[0] / 4, identity_ambiguous=False, speaker_id=None)] * 3
+    fallback = Mock(return_value=None)
+    monkeypatch.setattr(mono_consensus, "consistent_role", lambda *args: False)
+    monkeypatch.setattr(four_dialogue, "consistent_role", lambda *args: True)
+    monkeypatch.setattr(mono_consensus, "crowded_dialogue", fallback)
+
+    def render(actual, stage, name):
+        engine._progress_start("speech")
+        engine._progress_update("speech", 0.82, "复核前")
+        mono_consensus.recover_mono(engine, actual[0], guides, actual[0] / 4)
+        project = TimelineProject(source_name="recording")
+        stage.reserve("timeline.json").write_text(
+            json.dumps(project.to_dict()), encoding="utf-8"
+        )
+        return project
+
+    engine._render_project = render
+    if fault is None:
+        engine._wideband.separate.side_effect = lambda wave: cancel.set()
+    else:
+        engine._wideband.separate.return_value = None
+
+    def report(event):
+        events.append(event)
+        if event.busy:
+            assert event.stage == "speech"
+            with pytest.raises(BvrError):
+                engine.decompose(source, tmp_path / "inner")
+            if fault is not None:
+                raise fault
+
+    with pytest.raises(PipelineCancelledError if fault is None else type(fault)) as exc:
+        if direct:
+            engine.decompose(source, target, progress=report)
+        else:
+            pipeline.process(source, target, progress=report, cancel=cancel)
+    if fault is not None:
+        assert exc.value is fault
+    assert engine._wideband.separate.call_count == int(fault is None)
+    engine._blind_separator.separate.assert_not_called()
+    fallback.assert_not_called()
+    reporting[1].transcribe_project.assert_not_called()
+    assert engine._progress_tracker is None and not any(tmp_path.iterdir())
+    assert events[-1].busy and events[-2].fraction == events[-1].fraction < 1
+
+    cancel.clear()
+    events.clear()
+    engine._wideband.separate.side_effect = None
+    engine._wideband.separate.return_value = None
+    engine._blind_separator.separate.return_value = None
+    pipeline.process(source, target, progress=events.append, cancel=cancel)
+    engine._blind_separator.separate.assert_called_once()
+    fallback.assert_called_once()
+    assert sum(e.busy and e.stage == "speech" for e in events) == 2
+    assert sum(e.fraction == 1 for e in events) == 1
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_pipeline_progress_only_completes_after_publish(reporting, tmp_path):
     pipeline = BVRPipeline()
     target = tmp_path / "ready"

@@ -46,6 +46,47 @@ def test_recursive_subsets_use_one_model_policy_throughout(count, local):
     assert narrow.separate.call_count == count - 3 + subsets
     (wide.separate if local else wide.separate_cached).assert_not_called()
 
+    # 每个实际推理前都有回调，包括逐个排除的子集。四轮合并与末轮复核也报告忙碌。
+    calls = []
+    wide.reset_mock()
+    narrow.reset_mock()
+    observed = recursive_images(
+        mix,
+        signals[:3],
+        wide,
+        narrow,
+        RATE,
+        count=count,
+        local_only=local,
+        pulse=lambda detail: calls.append(run.call_count + narrow.separate.call_count),
+    )
+    np.testing.assert_array_equal(observed, result)
+    total = run.call_count + narrow.separate.call_count
+    assert len(calls) == total + 5
+    assert set(calls) == set(range(total + 1))
+
+    # 最后一次窄带复核前取消，不能再进入模型。
+    wide.reset_mock()
+    narrow.reset_mock()
+
+    def stop(detail):
+        if run.call_count + narrow.separate.call_count == total - 1:
+            raise RuntimeError("cancel")
+
+    with pytest.raises(RuntimeError, match="cancel"):
+        recursive_images(
+            mix,
+            signals[:3],
+            wide,
+            narrow,
+            RATE,
+            count=count,
+            local_only=local,
+            pulse=stop,
+        )
+    assert run.call_count + narrow.separate.call_count == total - 1
+    (wide.separate if local else wide.separate_cached).assert_not_called()
+
 
 @pytest.mark.parametrize("count", [4, 5])
 @pytest.mark.parametrize(

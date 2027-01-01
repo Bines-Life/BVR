@@ -9,6 +9,8 @@ import pytest
 
 from bvr.decomposer.pair_audition import pair_auditions
 from bvr.decomposer.peel_coverage import _explains_guides, retains_guides
+from bvr.decomposer.subset_progress import pulse_options
+from bvr.progress import ProgressStage, ProgressTracker
 from bvr.separation.wideband import WidebandSeparator
 
 RATE = 16000
@@ -52,6 +54,41 @@ def test_both_halves_of_every_pair_follow_one_policy(count, cached):
     heard = pair_auditions(y.sum(0), y, sep, RATE, local_only=cached)
     np.testing.assert_array_equal(heard, np.repeat(y[:, None], count - 1, axis=1))
     assert selected.call_count == count * (count - 1)
+    (sep.separate if cached else sep.separate_cached).assert_not_called()
+
+    selected.reset_mock()
+    selected.side_effect = _responses(y)
+    calls = []
+
+    def report(event):
+        if event.busy:
+            assert event.stage == "speech" and event.fraction == 0.82
+            calls.append(selected.call_count)
+
+    tracker = ProgressTracker(report, [ProgressStage("speech", "对白", 1)])
+    tracker.update("speech", 0.82)
+    observed = pair_auditions(
+        y.sum(0),
+        y,
+        sep,
+        RATE,
+        local_only=cached,
+        **pulse_options(SimpleNamespace(_progress_tracker=tracker)),
+    )
+    assert calls == list(range(count * (count - 1) + 1))
+    np.testing.assert_array_equal(observed, heard)
+
+    # 第一对正向试听完成就取消，反向不能继续读取缓存或推理。
+    selected.reset_mock()
+    selected.side_effect = _responses(y)
+
+    def stop(detail):
+        if selected.call_count:
+            raise RuntimeError("cancel")
+
+    with pytest.raises(RuntimeError, match="cancel"):
+        pair_auditions(y.sum(0), y, sep, RATE, local_only=cached, pulse=stop)
+    assert selected.call_count == 1
     (sep.separate if cached else sep.separate_cached).assert_not_called()
 
 

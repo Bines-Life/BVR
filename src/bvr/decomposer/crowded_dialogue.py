@@ -11,6 +11,7 @@ from .pair_audition import pair_auditions
 from .peel_coverage import high_peels, retains_guides
 from .recursive_four import affinity, recursive_images
 from .stereo_recovery import _restore_turn_edges
+from .subset_progress import pulse_options
 from .sung_evidence import consistent_role
 from .types import _SpeechCandidate
 
@@ -50,7 +51,7 @@ def _audition(
         engine, x, result, check_embedding=custom
     ):
         return None
-    heard = pair_auditions(x, z, pair, rate)
+    heard = pair_auditions(x, z, pair, rate, **pulse_options(engine))
     if heard is None:
         return None
     # 引导者比最终轨道还多时，要确认引导者的声音仍然被保留下来
@@ -98,7 +99,9 @@ def crowded_dialogue(
     for count in (5, 4):
         if count > engine.config.max_speakers or (count == 4 and not reducible):
             continue
-        y = recursive_images(x, guides, wide, narrow, rate, count=count)
+        y = recursive_images(
+            x, guides, wide, narrow, rate, count=count, **pulse_options(engine)
+        )
         if y is None or not explains(x, y, rate):
             continue
         result = _audition(engine, x, old, y, pair)
