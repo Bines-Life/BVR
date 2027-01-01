@@ -5,7 +5,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -48,9 +48,16 @@ class TranscriptMetrics:
         return {"schema_version": "bvr.asr-metrics.v1", **result}
 
 
+def _string(value: object) -> TypeGuard[str]:
+    """ID 要写进 JSON，文本交由 unicodedata 处理，均需真实的字符串。"""
+    return issubclass(type(value), str)
+
+
 def _track_id(value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
+    if not _string(value) or not str.strip(value):
         raise ValueError("轨道或参考 ID 必须为非空字符串")
+    value = str.__str__(value)
+    value.encode("utf-8")
     return value
 
 
@@ -70,7 +77,7 @@ def transcript_tracks(payload: dict[str, Any]) -> dict[str, str]:
             if parent is not None and track_id != parent:
                 raise BvrError("字幕 track_id 与所属语音轨不符")
             start, text = row.get("start_ms"), row.get("text")
-            if type(start) is not int or start < 0 or not isinstance(text, str):
+            if type(start) is not int or start < 0 or not _string(text):
                 raise BvrError("字幕需要非负整数 start_ms 和字符串 text")
             if "end_ms" in row and (
                 type(row["end_ms"]) is not int or row["end_ms"] <= start
@@ -194,14 +201,15 @@ def _optimal_pairs(refs: _Prepared, hyps: _Prepared) -> tuple[dict[int, int], _E
 def _fixed_pairs(
     refs: _Prepared, hyps: _Prepared, assignment: Mapping[str, str]
 ) -> tuple[dict[int, int], _Edits]:
-    if not isinstance(assignment, Mapping):
+    if not issubclass(type(assignment), Mapping):
         raise ValueError("assignment 必须是参考 ID 到转写轨 ID 的映射")  # noqa: TRY004
     people = {name: i for i, (name, _) in enumerate(refs)}
     tracks = {name: i for i, (name, _) in enumerate(hyps)}
     pairs: dict[int, int] = {}
     used: set[int] = set()
     for person, track in assignment.items():
-        if _track_id(person) not in people or _track_id(track) not in tracks:
+        person, track = _track_id(person), _track_id(track)
+        if person not in people or track not in tracks:
             raise ValueError("assignment 中的参考 ID 或转写轨 ID 不存在")
         i, j = people[person], tracks[track]
         if i in pairs or j in used:
@@ -225,15 +233,25 @@ def transcript_metrics(
     默认求全局最优配对。assignment 显式指定参考 ID 到转写 track_id 的
     一一关系。映射外的参考与转写分别按删除、插入计，空映射也不补配。
     """
-    if unit not in ("mixed", "char", "word"):
+    if not _string(unit) or str.__str__(unit) not in ("mixed", "char", "word"):
         raise ValueError("unit 必须是 mixed、char 或 word")
 
-    def prepare(texts: Mapping[str, str]) -> list[tuple[str, list[str]]]:
-        if not isinstance(texts, Mapping) or not all(
-            isinstance(text, str) for text in texts.values()
-        ):
-            raise ValueError("需要从 ID 到文本字符串的映射")
-        return [(_track_id(key), _units(text, unit)) for key, text in texts.items()]
+    unit = str.__str__(unit)
+
+    def prepare(texts: Mapping[str, str]) -> _Prepared:
+        if not issubclass(type(texts), Mapping):
+            raise ValueError("需要从 ID 到文本字符串的映射")  # noqa: TRY004
+        result: _Prepared = []
+        seen: set[str] = set()
+        for name, text in texts.items():
+            key = _track_id(name)
+            if key in seen:
+                raise ValueError("参考或转写轨 ID 重复")
+            if not _string(text):
+                raise ValueError("需要从 ID 到文本字符串的映射")
+            seen.add(key)
+            result.append((key, _units(str.__str__(text), unit)))
+        return result
 
     refs, hyps = prepare(reference), prepare(hypothesis)
     pairs, counts = (

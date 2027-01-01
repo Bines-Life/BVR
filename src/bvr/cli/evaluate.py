@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any, cast
@@ -12,6 +13,7 @@ from typing import Any, cast
 import numpy as np
 import soundfile as sf
 
+from .._paths import existing_path
 from ..audio import load_audio, normalize_level
 from ..config import EngineConfig
 from ..decomposer import Decomposer, DecompositionConfig
@@ -345,12 +347,28 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
     return 0
 
 
+def _asr_input_path(value: str, *, project: bool = False) -> Path:
+    """仅接收普通 JSON 文件。假说还可传工程目录，保留链接和 .. 的语义。"""
+    if not value:
+        raise ValueError("评测输入路径不能为空")
+    try:
+        path, state = existing_path(Path(value).expanduser())
+        if project and stat.S_ISDIR(state.st_mode):
+            path, state = existing_path(path / "timeline.asr.json")
+        elif os.path.basename(value) in ("", ".", ".."):
+            # Path 会丢掉 / 和 /.，文件后追加这些尾段不能据此变成合法输入。
+            raise ValueError("评测输入不是文件路径")
+    except RuntimeError as exc:
+        raise ValueError(f"无法解析评测输入路径：{value}") from exc
+    if not stat.S_ISREG(state.st_mode):
+        raise ValueError("评测输入必须是普通文件")
+    return path
+
+
 def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     """直接评测已导出的字幕，避免重新推理影响对照实验。"""
-    reference = Path(args.reference).expanduser()
-    hypothesis = Path(args.hypothesis).expanduser()
-    if hypothesis.is_dir():
-        hypothesis /= "timeline.asr.json"
+    reference = _asr_input_path(args.reference)
+    hypothesis = _asr_input_path(args.hypothesis, project=True)
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result = dict(pairs)
@@ -358,19 +376,20 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
             raise ValueError("评测输入 JSON 含有重复键")
         return result
 
-    refs = json.loads(
-        reference.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
-    )
-    transcript = json.loads(
-        hypothesis.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
-    )
+    def read_input(path: Path) -> Any:
+        try:
+            with path.open(encoding="utf-8-sig") as stream:
+                return json.load(stream, object_pairs_hook=unique)
+        except RecursionError as exc:
+            raise ValueError("评测输入 JSON 嵌套过深") from exc
+
+    refs = read_input(reference)
+    transcript = read_input(hypothesis)
     sources = [reference, hypothesis]
     assignment = None
     if args.assignment is not None:
-        path = Path(args.assignment).expanduser()
-        assignment = json.loads(
-            path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
-        )
+        path = _asr_input_path(args.assignment)
+        assignment = read_input(path)
         if not isinstance(assignment, dict):
             raise ValueError("配对文件必须是参考 ID 到转写轨 ID 的 JSON 对象")
         sources.append(path)
@@ -400,7 +419,7 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
                         raise ValueError(message)
                     previous.seek(0)
                     saved = json.load(previous, object_pairs_hook=unique)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise ValueError(message) from exc
             # 只有指定配对的 v1 报告带有 assignment_mode，原版字段不变。
             if (

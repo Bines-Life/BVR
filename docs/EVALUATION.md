@@ -149,7 +149,7 @@ score = transcript_metrics(reference, hypothesis, assignment=assignment)
 assert (score.substitutions, score.reference_units) == (2, 2)
 ```
 
-命令行用 `--assignment` 指定一个 JSON 文件。文件内容与上例的 `assignment` 字典相同，值应与转写结果里的 `track_id` 完全一致。参考与轨道的 ID 均须是已有的非空字符串，每条轨最多分给一人。文件内有重复键、多个参考指定同一轨、出现未知 ID 或使用 `null` 都会报错。
+命令行用 `--assignment` 指定一个 JSON 文件。配对、参考和转写的 JSON 都要保存在普通文件中，`--hypothesis` 也接受含 `timeline.asr.json` 的工程目录。文件内容与上例的 `assignment` 字典相同，值应与转写结果里的 `track_id` 完全一致。参考与轨道的 ID 均须是已有的非空字符串，每条轨最多分给一人。文件内有重复键、多个参考指定同一轨、出现未知 ID 或使用 `null` 都会报错。
 
 ```bash
 bvr evaluate asr --reference refs.json --hypothesis meeting/ --assignment assignment.json --unit mixed --json

@@ -1,6 +1,8 @@
 """用宿主或波形给出的配对评分，不能按文字悄悄调换人。"""
 
 import json
+import os
+from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import Mock
 
@@ -168,6 +170,7 @@ def test_cli_switches_assignment_without_rewriting_input(cli_files, capsys):
     "contents",
     [
         "null",
+        "[" * 5000 + "]" * 5000,
         "false",
         "[]",
         '{"a":"one","a":"two"}',
@@ -194,3 +197,116 @@ def test_fixed_report_cannot_overwrite_junk_with_a_mode_field(cli_files):
     out.write_text(json.dumps(old), encoding="utf-8")
     assert main([*args, "--assignment", str(path), "--out", str(out)]) == 1
     assert json.loads(out.read_text(encoding="utf-8")) == old
+
+
+@pytest.mark.parametrize("flag", ["--assignment", "--hypothesis", "--reference"])
+def test_file_inputs_cannot_silently_drop_path_components(cli_files, flag):
+    args, path, out = cli_files
+    assert main([*args, "--out", str(out)]) == 0
+    previous = out.read_bytes()
+    command = [*args, "--assignment", str(path), "--out", str(out)]
+    index = command.index(flag) + 1
+    if flag == "--hypothesis":
+        command[index] = str(path.parent / "timeline.asr.json")
+    original = command[index]
+    for bad in (original + "/", original + "/.", original + "/..", ""):
+        command[index] = bad
+        assert main(command) == 1
+        assert out.read_bytes() == previous
+
+
+def test_unexpandable_home_is_invalid(cli_files, monkeypatch):
+    args, path, out = cli_files
+    expanduser = Path.expanduser
+
+    def expand(value):
+        if value == path:
+            raise RuntimeError("no such user")
+        return expanduser(value)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
+    assert main([*args, "--assignment", str(path), "--out", str(out)]) == 1
+    assert not out.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires FIFO")
+def test_reject_fifo_before_opening(cli_files, monkeypatch):
+    args, path, out = cli_files
+    path.unlink()
+    os.mkfifo(path)
+    original = Path.open
+
+    def check_open(file, *a, **kw):
+        if file.samefile(path):
+            pytest.fail("attempted to open a FIFO")
+        return original(file, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", check_open)
+    assert main([*args, "--assignment", str(path), "--out", str(out)]) == 1
+    assert not out.exists()
+
+
+def test_assignment_preserves_alias_parent_and_project_directory(cli_files):
+    args, path, out = cli_files
+    child = path.parent / "child"
+    child.mkdir()
+    alias = path.parent / "elsewhere" / "alias"
+    alias.parent.mkdir()
+    try:
+        alias.symlink_to(child, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlink permission")
+    args[-1] += "/."
+    request = alias / ".." / path.name
+    assert main([*args, "--assignment", str(request), "--out", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["errors"] == 2
+
+
+def test_sdk_requires_serializable_strings():
+    fake = Mock(spec=str)
+    with pytest.raises(ValueError):
+        transcript_metrics({fake: "a"}, {"b": "a"}, assignment={fake: "b"})
+    with pytest.raises(ValueError):
+        transcript_metrics({"a": fake}, {"b": "a"}, assignment={"a": "b"})
+
+    with pytest.raises(ValueError):
+        transcript_metrics({"\ud800": "a"}, {"b": "a"}, assignment={})
+
+    class Label(str):
+        pass
+
+    result = transcript_metrics(
+        {Label("a"): "a"}, {"b": "a"}, assignment={"a": Label("b")}
+    )
+    assert json.loads(json.dumps(result.to_dict()))["errors"] == 0
+
+
+def test_sdk_pairs_match_only_real_id_contents():
+    class Alias(str):
+        def __hash__(self):
+            return hash("one")
+
+        def __eq__(self, other):
+            return other == "one"
+
+        def __str__(self):
+            return "one"
+
+    class SameLabel(str):
+        __hash__ = None
+
+    class Distinct(str):
+        __hash__ = object.__hash__
+        __eq__ = object.__eq__
+
+    refs = {"a": "one"}
+    hyps = {"one": "one"}
+    with pytest.raises(ValueError):
+        transcript_metrics(refs, hyps, assignment={"a": Alias("two")})
+    assert (
+        transcript_metrics(refs, hyps, assignment={"a": SameLabel("one")}).errors == 0
+    )
+    duplicate = {Distinct("same"): "one", Distinct("same"): "two"}
+    assert len(duplicate) == 2
+    with pytest.raises(ValueError, match="重复"):
+        transcript_metrics(duplicate, hyps, assignment={"same": "one"})
