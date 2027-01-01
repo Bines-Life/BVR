@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock
 
 import pytest
 
-from bvr import Decomposer, DecompositionConfig
+from bvr import Decomposer, DecompositionConfig, _paths
 from bvr.asr import Transcriber
 from bvr.asr import service as asr
+from bvr.cli import main
 from bvr.decomposer import service as decomposition
 from bvr.errors import ModelChecksumError, ModelError, ModelUnavailableError
 from bvr.models import (
@@ -277,6 +281,118 @@ def test_unreadable_required_vad_stops_before_native_load(stream_cache, monkeypa
         engine.open_stream()
     engine._vad.new_detector.assert_not_called()
     asr.SemanticAssessor.assert_not_called()
+
+
+@pytest.mark.parametrize("env", [False, True])
+@pytest.mark.parametrize("force_windows", [False, True])
+def test_model_commands_share_the_physical_cache(
+    installed_models, monkeypatch, capsys, env, force_windows
+):
+    root = installed_models.resolve()
+    local = root / "host"
+    local.mkdir()
+    child = root / "child"
+    child.mkdir()
+    try:
+        (local / "link").symlink_to(child, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory links unavailable")
+    if force_windows:
+        monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.chdir(local)
+    alias = Path("link/..")
+    monkeypatch.setenv("BVR_MODELS_DIR", str(alias) if env else "wrong")
+    request = None if env else alias
+    options = [] if env else ["--models-dir", str(alias)]
+    expected = root if _paths._WINDOWS else alias
+    decoy = local / SILERO_VAD_MODEL.filename
+    decoy.write_bytes(b"private")
+    assert (
+        ensure_models(request, download=False).campplus
+        == expected / CAMPPUS_MODEL.filename
+    )
+    assert sync.ensure_asr_models(request, download=False) == expected
+    (row,) = model_status(request, assets=(sync.CAMPPUS_MODEL,))
+    assert row["valid"] and row["path"] == str(expected / CAMPPUS_MODEL.filename)
+    assert main(["models", "status", "--json", *options]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["path"] == str(
+        expected / MODEL_ASSETS[0].filename
+    )
+    assert not (root / ".models.lock").exists()
+
+    vad = root / SILERO_VAD_MODEL.filename
+    data = vad.read_bytes()
+    vad.unlink()
+    response = Mock(return_value=BytesIO(data))
+    monkeypatch.setattr(storage, "urlopen", response)
+    assert main(["models", "download", "--asr-only", "--json", *options]) == 0
+    response.assert_called_once()
+    assert vad.read_bytes() == data and (root / ".models.lock").is_file()
+    assert decoy.read_bytes() == b"private"
+    assert not (local / ".models.lock").exists()
+    assert not list(root.rglob("*.part"))
+
+
+@pytest.mark.parametrize("env", [False, True])
+@pytest.mark.parametrize(
+    "component", ["missing", "file", "broken", "leaf", "link", "nul"]
+)
+def test_model_commands_reject_invalid_parents_before_lock(
+    tmp_path, monkeypatch, component, env
+):
+    entry = tmp_path / component
+    if component in ("file", "leaf"):
+        entry.touch()
+    elif component in ("broken", "link"):
+        try:
+            entry.symlink_to(tmp_path / "absent", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("directory links unavailable")
+    path = entry / ".." / "cache"
+    if component in ("leaf", "link"):
+        path = entry / "cache"
+    elif component == "nul":
+        path = tmp_path / "bad\0" / "cache"
+    if env and component == "nul":
+        # 环境变量自身不能含 NUL，模拟默认目录解析器返回的无效路径。
+        monkeypatch.setattr(sync, "default_models_dir", lambda: path)
+    elif env:
+        monkeypatch.setenv("BVR_MODELS_DIR", str(path))
+    request = None if env else path
+    monkeypatch.setattr(sync, "_DownloadLock", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(storage, "urlopen", Mock(side_effect=AssertionError))
+    for command in (model_status, ensure_models, sync.ensure_asr_models):
+        with pytest.raises(ModelError):
+            command(request)
+    assert not (tmp_path / "cache").exists()
+    if component == "missing":
+        assert not entry.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="需要 POSIX 目录搜索权限")
+def test_model_commands_cannot_traverse_inaccessible_parent(tmp_path, monkeypatch):
+    denied = tmp_path / "denied"
+    denied.mkdir(mode=0o000)
+    try:
+        if os.access(denied, os.X_OK):
+            pytest.skip("当前账户可穿过无权限目录")
+        monkeypatch.setattr(sync, "_DownloadLock", Mock(side_effect=AssertionError))
+        for command in (model_status, ensure_models, sync.ensure_asr_models):
+            with pytest.raises(ModelError):
+                command(denied / ".." / "cache")
+        assert not (tmp_path / "cache").exists()
+    finally:
+        denied.chmod(0o700)
+
+
+def test_model_commands_keep_relative_paths_without_dotdot(
+    installed_models, monkeypatch
+):
+    monkeypatch.chdir(installed_models.parent)
+    root = Path(installed_models.name)
+    assert ensure_models(root, download=False).campplus == root / CAMPPUS_MODEL.filename
+    assert sync.ensure_asr_models(root, download=False) == root
+    assert model_status(root)[0]["path"] == str(root / MODEL_ASSETS[0].filename)
 
 
 def test_offline_missing_cache_is_not_created(tmp_path):
