@@ -2,6 +2,7 @@
 
 import errno
 import json
+import ntpath
 import os
 import shutil
 from pathlib import Path
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from bvr.cli import diarize, main
+from bvr.cli import _output, diarize, main
 from bvr.cli._output import NewOutput
 from bvr.diarization_types import DiarizationResult, DiarizationSegment
 from bvr.evaluation import parse_rttm
@@ -96,6 +97,9 @@ def test_named_home_must_exist_before_creating_output_dirs(
     monkeypatch.setattr(diarize, "ensure_models", _forbidden)
     for prefix in ("~missing", "~file"):
         assert _diarize(source, f"{prefix}/new/out.rttm") == 1
+    for bare in ("~", "~known", "~missing"):
+        with pytest.raises(ValueError):
+            _output.output_paths(bare)
     assert not missing.exists()
 
     for prefix in ("~", "~known"):
@@ -105,6 +109,28 @@ def test_named_home_must_exist_before_creating_output_dirs(
     literal = tmp_path / "~missing" / "literal.rttm"
     NewOutput(literal).write_text("ok")
     assert literal.read_text() == "ok"
+
+
+def test_windows_usernames_cannot_expand_to_parent_or_drive(tmp_path, monkeypatch):
+    # 无效用户名可能指向一个已存在的父目录，不能仅靠 is_dir() 判断。
+    monkeypatch.setattr(
+        _output, "os", SimpleNamespace(name="nt", path=ntpath, fspath=os.fspath)
+    )
+    monkeypatch.setattr(Path, "expanduser", lambda path: tmp_path)
+    for prefix in (
+        "~.",
+        "~..",
+        "~...",
+        "~. ",
+        "~Alice.",
+        "~Alice ",
+        "~C:",
+        "~C:Alice",
+        "~Alice/C:",
+        "~/folder/D:sub",
+    ):
+        with pytest.raises(ValueError):
+            _output.output_paths(f"{prefix}/out.rttm")
 
 
 def test_refuse_existing_aliases(source, tmp_path, monkeypatch):
