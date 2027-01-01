@@ -264,3 +264,38 @@ def test_whole_silent_windows_only_allowed_at_edges():
     shifted = np.roll(y, SIZE + STEP, axis=1)
     with pytest.raises(PairSeparationError):
         stitch_pair(shifted.sum(axis=0), _windows(shifted))
+
+
+@pytest.mark.parametrize("at", [0, SIZE // 2, SIZE - 640])
+@pytest.mark.parametrize("mode", ["loss", "cancel", "silent"])
+def test_local_dc_must_not_disappear_when_frames_are_centered(at, mode):
+    y = _pair(SIZE)
+    y[1] *= 4
+    section = y[:, at : at + 640]
+    if mode == "silent":
+        section[:] = 0
+    x = y.sum(axis=0)
+    if mode == "loss":
+        section[0] += 0.2
+    else:
+        section[0] += 0.4
+        section[1] -= 0.4
+    with pytest.raises(PairSeparationError, match="局部"):
+        stitch_pair(x, [(0, y)])
+
+
+@pytest.mark.parametrize("tail", [1, 160, 319])
+def test_partial_last_frame_is_never_extra_support(tail):
+    y = _pair(SIZE + tail)
+    y[1] *= 4
+    y[1, 15 * 320 : SIZE] = 0
+    # 第二声部只有完整 15 帧和不足一帧的尾声。
+    with pytest.raises(PairSeparationError, match="足量"):
+        stitch_pair(y.sum(axis=0), _windows(y))
+
+
+@pytest.mark.parametrize("volume", [1e-5, 1e-7])
+def test_quiet_but_active_pair_keeps_both_levels(volume):
+    y = _pair(SIZE + 319) * volume
+    result = stitch_pair(y.sum(axis=0), _windows(y))
+    np.testing.assert_allclose(result, y, atol=2e-8 * volume)

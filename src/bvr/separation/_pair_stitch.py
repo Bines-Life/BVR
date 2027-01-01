@@ -61,13 +61,13 @@ def _calibrate(x: np.ndarray, raw: np.ndarray) -> np.ndarray:
     return pair * gain
 
 
-def _frames(data: np.ndarray) -> np.ndarray:
+def _frames(data: np.ndarray, *, center: bool = True) -> np.ndarray:
     """不重叠的完整帧；多出的尾帧仅用于否决局部冲突。"""
     whole = data.shape[1] // _FRAME
     frames = data[:, : whole * _FRAME].reshape(len(data), whole, _FRAME)
     if data.shape[1] % _FRAME:
         frames = np.concatenate((frames, data[:, None, -_FRAME:]), axis=1)
-    return frames - frames.mean(axis=2, keepdims=True)
+    return frames - frames.mean(axis=2, keepdims=True) if center else frames
 
 
 def _sustained(frames: np.ndarray) -> np.ndarray:
@@ -107,10 +107,23 @@ def _swapped(
     return bool(swap.any())
 
 
+def _levels(a: np.ndarray, b: np.ndarray, mix: np.ndarray) -> np.ndarray:
+    return np.stack([np.linalg.norm(z, axis=1) for z in (a, b, mix, mix - a - b)])
+
+
+def _verify_mix(levels: np.ndarray) -> None:
+    first, second, mix_level, residual = levels
+    limit = np.maximum(0.1 * mix_level.max(), 0.5 * mix_level)
+    # 局部合成误差不能盖过有效信号的一半；单路过大而合成后很小则疑似相消。
+    if np.any(residual > limit) or np.any(np.maximum(first, second) > 4 * limit):
+        raise PairSeparationError("拼接后存在局部丢音或相消")
+
+
 def _verify(x: np.ndarray, audio: np.ndarray) -> None:
     if not (-1 <= audio.min() and audio.max() <= 1):
         raise PairSeparationError("双路波形超出可用幅度")
     # 按块核对实际交付的声部。既要防两路重复同一信号，也要防局部对消和丢音。
+    raw_levels = []
     levels = []
     sustained = []
     cross = 0.0
@@ -119,19 +132,19 @@ def _verify(x: np.ndarray, audio: np.ndarray) -> None:
         end = min(start + _WINDOW, len(x))
         complete = (end - start) // _FRAME
         first_sample = min(start, end - _FRAME)
-        a, b, mix = _frames(
-            np.vstack((audio[:, first_sample:end], x[first_sample:end]))
+        raw = _frames(
+            np.vstack((audio[:, first_sample:end], x[first_sample:end])), center=False
         )
+        # 逐帧去均值会抹掉整帧的偏移和反向抵消，因此原始帧也要独立核验。
+        raw_levels.append(_levels(*raw))
+        a, b, mix = raw - raw.mean(axis=2, keepdims=True)
         cross += float(np.sum(a[:complete] * b[:complete]))
         sustained.append(_sustained(np.stack((a, b))))
-        levels.append(
-            np.stack([np.linalg.norm(z, axis=1) for z in (a, b, mix, mix - a - b)])
-        )
-    first, second, mix_level, residual = np.concatenate(levels, axis=1)
-    limit = np.maximum(0.1 * mix_level.max(), 0.5 * mix_level)
-    # 局部合成误差不能盖过有效信号的一半；单路过大而合成后很小则疑似相消。
-    if np.any(residual > limit) or np.any(np.maximum(first, second) > 4 * limit):
-        raise PairSeparationError("拼接后存在局部丢音或相消")
+        levels.append(_levels(a, b, mix))
+    _verify_mix(np.concatenate(raw_levels, axis=1))
+    centered = np.concatenate(levels, axis=1)
+    _verify_mix(centered)
+    first, second, mix_level, _ = centered
     # 有效时长只算完整帧。沿用常规分轨的 10% 空路幅度和 0.40 波形去重界限。
     norm = np.linalg.norm(mix_level[:count])
     if norm <= 1e-9 * np.sqrt(count * _FRAME):  # 和音频归一化的静音下限一致。
