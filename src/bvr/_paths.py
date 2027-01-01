@@ -9,6 +9,50 @@ from pathlib import Path
 
 from .errors import AudioLoadError, BvrError
 
+_WINDOWS = os.name == "nt"
+
+
+def absolute_path(path: Path) -> Path:
+    """固定工作目录，保留所有 ..。Python 3.11 尚未处理其他盘符的相对路径。"""
+    if _WINDOWS and path.drive and not path.root:
+        cwd = Path(os.path.abspath(path.drive))
+        if not cwd.is_absolute() or any(
+            os.path.splitdrive(p)[0] for p in path.parts[1:]
+        ):
+            raise ValueError(f"无法定位盘符相对路径：{path}")
+        return cwd.joinpath(*path.parts[1:])
+    return path.absolute()
+
+
+def io_path(path: Path) -> Path:
+    """在 Win32 折叠 .. 之前逐次找到实际父目录。保留末级文件名及链接。"""
+    if not _WINDOWS or ".." not in path.parts:
+        return path
+    path = absolute_path(path)
+    if not path.is_absolute():
+        raise ValueError(f"无法确定路径根目录：{path}")
+    current = Path(path.anchor)
+    for name in path.parts[1:]:
+        if name != "..":
+            if os.path.splitdrive(name)[0]:
+                raise ValueError(f"路径中有多余盘符：{path}")
+            current /= name
+            continue
+        # 每次只解析 .. 之前的前缀，不能让一个失效的中间目录被跳过。
+        before = current.stat()
+        if not stat.S_ISDIR(before.st_mode):
+            raise NotADirectoryError(current)
+        if not os.access(current, os.X_OK):
+            raise PermissionError(current)
+        try:
+            resolved = current.resolve(strict=True)
+        except RuntimeError as exc:
+            raise OSError(f"无法解析目录：{current}") from exc
+        if not os.path.samestat(before, resolved.lstat()):
+            raise OSError(f"解析期间目录已更改：{current}")
+        current = resolved.parent
+    return current
+
 
 def check_parent_steps(path: Path) -> None:
     """拒绝在路径规范化时可能被折叠的不可遍历目录，如普通文件/..。"""
@@ -19,32 +63,40 @@ def check_parent_steps(path: Path) -> None:
 
 
 def existing_path(source: Path | str) -> tuple[Path, os.stat_result]:
-    path = Path(source)
+    requested = Path(source)
+    path = io_path(requested)
     check_parent_steps(path)
     # 原路径也要能实际遍历，防止不可穿过的组件藏在软链接目标中。
-    original = os.stat(source)
+    original = os.stat(source if path == requested else path)
+    if os.path.basename(source) in ("", ".") and not stat.S_ISDIR(original.st_mode):
+        raise NotADirectoryError(source)
     physical = path.resolve(strict=True)
     if not os.path.samestat(original, physical.lstat()):
         raise BvrError(f"工程路径指向不一致：{source}")
     return physical, original
 
 
-def audio_path(source: Path | str) -> Path:
-    """固定音频的绝对路径，保留软链接名称。实际打开前再核对文件身份。"""
+def _audio_paths(source: Path | str) -> tuple[Path, Path]:
     try:
         # Path 会去掉末尾的 / 和 /.，不能因此把无效的目录访问改成读取文件。
         if os.path.basename(source) in ("", ".", "..") or "\0" in os.fspath(source):
             raise ValueError("需要音频文件路径")
-        path = Path(source).expanduser().absolute()
+        requested = absolute_path(Path(source).expanduser())
+        path = io_path(requested)
         check_parent_steps(path)
         # 输出父目录可能随后自动创建，不能借此让源路径中隐藏的 missing/.. 变得可达。
         if not stat.S_ISDIR(path.parent.stat().st_mode):
             raise NotADirectoryError(path.parent)
         if path.is_symlink():
             path.stat()
-        return path
+        return requested, path
     except (OSError, RuntimeError, ValueError) as exc:
         raise AudioLoadError(f"无效的音频路径：{source}") from exc
+
+
+def audio_path(source: Path | str) -> Path:
+    """固定音频的绝对路径，保留软链接名称。实际打开前再核对文件身份。"""
+    return _audio_paths(source)[0]
 
 
 @dataclass(frozen=True)
@@ -52,15 +104,16 @@ class AudioFile:
     """保留调用方的文件名和扩展名，同时记录所指的常规文件。"""
 
     requested: Path
+    access: Path
     physical: Path
     _version: tuple[int, int, int, int, int]
 
 
 def audio_file(source: Path | str) -> AudioFile:
     """在原生解码器打开文件前拦截无效链接、目录和命名管道。"""
-    requested = audio_path(source)
+    requested, access = _audio_paths(source)
     try:
-        physical, state = existing_path(requested)
+        physical, state = existing_path(access)
     except (OSError, RuntimeError, ValueError, BvrError) as exc:
         raise AudioLoadError(f"音频文件不存在或无法访问：{source}") from exc
     if not stat.S_ISREG(state.st_mode):
@@ -72,11 +125,12 @@ def audio_file(source: Path | str) -> AudioFile:
         state.st_mtime_ns,
         state.st_ctime_ns,
     )
-    return AudioFile(requested, physical, version)
+    return AudioFile(requested, access, physical, version)
 
 
 def resolve_directory(root: Path) -> Path:
     """解析已存在的目录前缀，保留允许延迟创建的普通子目录。"""
+    root = io_path(root)
     check_parent_steps(root)
     missing = []
     while True:

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import mkdtemp
 
-from .._paths import resolve_directory
+from .._paths import absolute_path, io_path, resolve_directory
 from ..audio import AudioInput
 from ..errors import BvrError
 from ..timeline import TimelineProject
@@ -227,8 +227,10 @@ def _unchanged(
     follow: bool = False,
 ) -> bool:
     try:
+        if follow:
+            path = io_path(path)
         return os.path.samestat(original, path.stat(follow_symlinks=follow))
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -238,7 +240,7 @@ def requested_output(output_dir: Path | str) -> Path:
         raw = os.fspath(output_dir)
         if not raw or "\0" in raw:
             raise ValueError("需要工程目录")
-        return Path(output_dir).expanduser().absolute()
+        return absolute_path(Path(output_dir).expanduser())
     except (OSError, RuntimeError, ValueError) as exc:
         raise BvrError(f"无效的输出目录：{output_dir}") from exc
 
@@ -363,8 +365,8 @@ def stage_project(parent: Path, prefix: str) -> Iterator[StagedProject]:
 
 def _protect_source(source: Path, previous: dict[str, os.stat_result]) -> None:
     try:
-        info = source.stat()
-    except OSError as exc:
+        info = io_path(source).stat()
+    except (OSError, ValueError) as exc:
         raise BvrError(f"无法核对输入音频：{source}") from exc
     if any(os.path.samestat(info, original) for original in previous.values()):
         raise BvrError("输入音频属于待替换工程，请另选输出目录")
@@ -383,7 +385,7 @@ def publish_project(
     if existing is not None and not overwrite and any(output.iterdir()):
         raise BvrError(f"输出目录非空：{output}；如需覆盖请显式启用 overwrite")
     previous = _existing_files(output) if existing and overwrite else {}
-    if previous and isinstance(source, Path) and source.exists():
+    if previous and isinstance(source, Path):
         _protect_source(source, previous)
 
     # 现有目录可能是单独的挂载点。暂存文件和备份均在同一文件系统，不复制整段音频。

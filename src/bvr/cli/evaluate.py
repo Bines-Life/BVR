@@ -13,7 +13,7 @@ from typing import Any, cast
 import numpy as np
 import soundfile as sf
 
-from .._paths import existing_path
+from .._paths import existing_path, io_path
 from ..audio import load_audio, normalize_level
 from ..config import EngineConfig
 from ..decomposer import Decomposer, DecompositionConfig
@@ -158,7 +158,7 @@ def _cmd_evaluate_speaker(
     output_file = NewOutput(args.out) if args.out is not None else None
     p_target = _prior(args.p_target)
     trials = load_trial_list(
-        trial_manifest(args.trials).requested,
+        trial_manifest(args.trials).access,
         dataset_root=args.root,
         limit=args.limit,
     )
@@ -180,7 +180,9 @@ def _cmd_evaluate_speaker(
     )
     response_directory = getattr(args, "room_responses", None)
     response_root = (
-        Path(response_directory).expanduser().resolve() if response_directory else None
+        io_path(Path(response_directory).expanduser()).resolve()
+        if response_directory
+        else None
     )
     room_responses = (
         tuple(
@@ -434,7 +436,7 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
 
         def check_parent() -> None:
             if output_paths(requested)[1] != target or not target.parent.samefile(
-                requested.parent
+                io_path(requested.parent)
             ):
                 raise ValueError("输出目录已更改，停止发布")
             if not os.path.samestat(target.parent.lstat(), parent):

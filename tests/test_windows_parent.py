@@ -1,0 +1,177 @@
+"""显式 .. 在 Win32 访问前展开。测试也在 POSIX 上强制执行该路径。"""
+
+import json
+import ntpath
+import os
+import stat
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from bvr import AudioLoadError, BvrError, _paths
+from bvr.asr.clip_audio import clip_windows
+from bvr.asr.project import write_project_transcript
+from bvr.audio import load_audio
+from bvr.cli import main
+from bvr.cli._output import NewOutput
+from bvr.decomposer.publication import _protect_source
+
+
+@pytest.fixture
+def alias(tmp_path, monkeypatch):
+    physical = tmp_path / "真实"
+    child = physical / "child"
+    child.mkdir(parents=True)
+    local = tmp_path / "local"
+    local.mkdir()
+    link = local / "link"
+    link.symlink_to(child, target_is_directory=True)
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.chdir(local)
+    # 模拟 Win32 对传入 stat 的路径先消去 link/..，验证绑定和复查均已展开。
+    system_stat = os.stat
+
+    def lexical_stat(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and ".." in Path(path).parts:
+            path = os.path.normpath(path)
+        return system_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", lexical_stat)
+    return link, physical.resolve(strict=True)
+
+
+def test_each_parent_step_precedes_the_next_alias(alias, tmp_path):
+    link, real = alias
+    other = tmp_path / "target"
+    (other / "nested" / "child").mkdir(parents=True)
+    (real / "next").symlink_to(other / "nested" / "child", target_is_directory=True)
+    path = Path("link/../next/../../new/sub")
+    target = other.resolve(strict=True) / "new/sub"
+    assert _paths.resolve_directory(path) == target
+    assert _paths.io_path(link / "..") == real
+    assert not target.exists()
+    (real / "file").touch()
+    (real / "broken").symlink_to(real / "absent", target_is_directory=True)
+    for entry in ("file", "missing", "broken"):
+        with pytest.raises(OSError):
+            _paths.resolve_directory(link / ".." / entry / "../sub")
+    assert not (real / "missing").exists()
+
+
+def test_audio_and_sparse_windows_recheck_the_original_alias(alias):
+    link, real = alias
+    local = link.parent
+    for base, level in [(real, 0.25), (local, -0.25)]:
+        sf.write(base / "voice", np.full(96000, level), 16000, format="WAV")
+        (base / "录音.WAV").symlink_to(base / "voice")
+    requested = Path("link/../录音.WAV")
+    binding = _paths.audio_file(requested)
+    assert binding.requested == link / "../录音.WAV"
+    assert binding.access == real / "录音.WAV"
+    assert binding.physical == real / "voice"
+    assert np.all(load_audio(requested).samples == 0.25)
+    windows, _ = clip_windows(requested, [(0, 1600)])
+    assert np.all(windows[0][1][:1600] == 0.25)
+    with pytest.raises(BvrError, match="待替换工程"):
+        _protect_source(binding.requested, {"recording": binding.physical.stat()})
+
+    def redirect():
+        yield 0, 1600
+        link.unlink()
+        link.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(AudioLoadError):
+        clip_windows(requested, redirect())
+
+
+def test_project_and_report_never_update_the_lexical_directory(alias, monkeypatch):
+    link, real = alias
+    for base in (link.parent, real):
+        timeline = {
+            "schema_version": "bvr.timeline.v1",
+            "tracks": [],
+            "name": base.name,
+        }
+        (base / "timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+    private = link.parent / "timeline.asr.json"
+    private.write_bytes(b"private")
+    engine = SimpleNamespace(language="auto", use_itn=True)
+    engine.transcribe_project = lambda path: write_project_transcript(engine, path)
+    monkeypatch.setattr("bvr.cli.transcribe.Transcriber", lambda **kw: engine)
+    assert main(["transcribe", "link/..", "--offline", "--json"]) == 0
+    content = json.loads((real / private.name).read_text(encoding="utf-8"))
+    assert content["name"] == real.name and private.read_bytes() == b"private"
+    (real / "ref.json").write_text('{"ref":"word"}', encoding="utf-8")
+    report = link.parent / "report.json"
+    report.write_bytes(b"keep")
+    args = [
+        "evaluate",
+        "asr",
+        "--reference",
+        "link/../ref.json",
+        "--hypothesis",
+        "link/..",
+        "--out",
+        "link/../report.json",
+    ]
+    for _ in range(2):
+        assert main(args) == 0
+        assert (real / report.name).is_file() and report.read_bytes() == b"keep"
+
+    pending = NewOutput(link / "../new/report")
+    link.unlink()
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError, match="已更改"):
+        pending.write_text("never")
+    assert not any((root / "new").exists() for root in (link.parent, real, real.parent))
+
+
+@pytest.mark.parametrize(
+    "root", ["C:/", "//host/share/", "//?/C:/", "//?/UNC/host/share/"]
+)
+def test_windows_volume_and_share_root_are_not_popped(monkeypatch, root):
+    # 不接触真实远程卷。模拟盘符、UNC、扩展长度路径和跨盘目录链接。
+    class WindowsPath(PureWindowsPath):
+        def absolute(self):
+            assert self.is_absolute()
+            return self
+
+        def stat(self):
+            return SimpleNamespace(st_dev=1, st_ino=2, st_mode=stat.S_IFDIR)
+
+        lstat = stat
+
+        def resolve(self, *, strict):
+            assert strict and ".." not in self.parts
+            return WindowsPath("D:/audio/nested") if self.name == "link" else self
+
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.setattr(_paths, "Path", WindowsPath)
+    fake_path = SimpleNamespace(
+        abspath=lambda drive: drive + "/profiles/alice",
+        splitdrive=ntpath.splitdrive,
+        samestat=ntpath.samestat,
+    )
+    monkeypatch.setattr(
+        _paths,
+        "os",
+        SimpleNamespace(
+            path=fake_path,
+            access=lambda *_: True,
+            X_OK=os.X_OK,
+        ),
+    )
+    assert _paths.io_path(WindowsPath(root, "../../file")) == WindowsPath(root, "file")
+    path = WindowsPath(root, "link/../out")
+    assert _paths.io_path(path) == WindowsPath("D:/audio/out")
+    if root == "C:/":
+        request = WindowsPath("E:link/../out")
+        assert _paths.absolute_path(request) == WindowsPath(
+            "E:/profiles/alice/link/../out"
+        )
+        assert _paths.io_path(request) == WindowsPath("D:/audio/out")
+        with pytest.raises(ValueError):
+            _paths.io_path(WindowsPath("E:link/../C:out"))

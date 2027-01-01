@@ -7,7 +7,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from .._paths import audio_file
+from .._paths import audio_file, io_path
 from ..asr import Transcriber
 from ..errors import AudioLoadError
 from ..progress import ProgressEvent, StderrProgress
@@ -19,7 +19,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
     if not args.source:
         raise AudioLoadError("输入路径不能为空")
     try:
-        source = Path(args.source).expanduser()
+        source = io_path(Path(args.source).expanduser())
     except RuntimeError as exc:
         raise AudioLoadError(f"无法解析输入路径：{args.source}") from exc
     if not source.exists():

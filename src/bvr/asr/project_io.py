@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from .._paths import io_path
 from ..errors import BvrError
 from ..models.manifest import SENSE_VOICE_MODEL
 
@@ -61,9 +62,9 @@ def _output_state(output: Path, timeline: dict[str, Any]) -> Version | None:
         if not isinstance(file, str) or not file:
             continue
         try:
-            audio = (output.parent / file).resolve()
+            audio = io_path(output.parent / file).resolve()
         except (OSError, RuntimeError, ValueError) as exc:
-            raise BvrError(f"无效的轨道路径：{file}") from exc
+            raise BvrError(f"无效的轨道路径，无法排除与字幕输出冲突：{file}") from exc
         if audio == output or (state and audio.exists() and audio.samefile(output)):
             raise BvrError("字幕发布路径与工程音频冲突")
     return state

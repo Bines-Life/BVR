@@ -76,9 +76,9 @@ def clip_windows(
     bound = audio_file(source) if isinstance(source, (str, Path)) else None
     regions = list(regions)
     if bound is not None:
-        source = bound.requested
-        if audio_file(source) != bound:
-            raise AudioLoadError(f"读取选区期间音频文件已更改：{source}")
+        if audio_file(bound.requested) != bound:
+            raise AudioLoadError(f"读取选区期间音频文件已更改：{bound.requested}")
+        source = bound.access
         sparse = sparse_windows(source, regions, isolate=True)
         if sparse is not None:
             return sparse
