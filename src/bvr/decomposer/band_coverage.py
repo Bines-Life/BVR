@@ -27,7 +27,8 @@ def _aligned(before: np.ndarray, after: np.ndarray, rate: int) -> bool:
 def band_signals(signals: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray]:
     """在最后一维同时滤波多条已对齐的 16 kHz 信号，依次返回低频和高频。"""
     # SepFormer 在 8 kHz 下分离。以 3.2 kHz 为界，在上沿和低频分别
-    # 比较同一时刻的原声分量。双向滤波只用于复核，不写入成轨波形。
+    # 比较同一时刻的原声分量。12 阶双向滤波让 2.8 kHz 的强音在高带
+    # 衰减约 36 dB，避免掩盖较弱的齿音。仅用于复核，不写入成轨波形。
     if (
         rate != 16000
         or not isinstance(signals, np.ndarray)
@@ -37,8 +38,8 @@ def band_signals(signals: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray
         or not np.isfinite(signals).all()
     ):
         raise ValueError("频带复核需要完整的 16 kHz 波形")
-    low = butter(4, 3200, btype="lowpass", fs=rate, output="sos")
-    high = butter(4, 3200, btype="highpass", fs=rate, output="sos")
+    low = butter(12, 3200, btype="lowpass", fs=rate, output="sos")
+    high = butter(12, 3200, btype="highpass", fs=rate, output="sos")
     return sosfiltfilt(low, signals), sosfiltfilt(high, signals)
 
 
@@ -65,7 +66,7 @@ def preserves_speech_bands(
     *,
     relative_floor: float = 1e-4,
 ) -> bool:
-    """对齐两个频带，在全频检查之外保护被同时发声掩盖的齿音。"""
+    """按两个频带各自的混合波形检查保留程度，同一带内的成分仍可能互相掩盖。"""
     if not _aligned(before, after, rate):
         return False
     return all(

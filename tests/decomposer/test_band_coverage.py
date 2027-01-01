@@ -63,6 +63,18 @@ def test_brief_full_band_peaks_do_not_hide_missing_fricatives(peaks):
     assert not preserves_speech_bands(old, current, RATE)
 
 
+@pytest.mark.parametrize("carrier", [2400, 2800])
+def test_stop_band_leakage_does_not_mask_a_short_high_consonant(carrier):
+    t = np.arange(16079) / RATE
+    current = 0.1 * np.sin(2 * np.pi * carrier * t)
+    old = current.copy()
+    loc = slice(6000, 6640)
+    envelope = 0.1 * 10 ** (-23 / 20) * np.hanning(640)
+    old[loc] += envelope * np.sin(2 * np.pi * 3610 * t[loc])
+    assert preserves_speech(old, current, RATE)
+    assert not preserves_speech_bands(old, current, RATE)
+
+
 def test_power_threshold_uses_each_window_length_and_includes_final_sample():
     # 全频只有一个孤立的瞬态，带内末端短音的峰值不足它的 1%，
     # 但末窗功率高于全频最响窗的万分之一。仅最后一窗越过门槛。
