@@ -50,12 +50,18 @@ def preserves_band(
     *,
     original: np.ndarray,
     relative_floor: float = 1e-4,
+    all_offsets: bool = False,
 ) -> bool:
     """用全频原轨的同窗峰功率校准单个频带的短音保护。"""
     if rate != 16000 or original is None or not 0 < relative_floor < 1:
         return False
     return preserves_speech(
-        before, after, rate, original=original, relative_floor=relative_floor
+        before,
+        after,
+        rate,
+        original=original,
+        relative_floor=relative_floor,
+        all_offsets=all_offsets,
     )
 
 
@@ -65,11 +71,19 @@ def preserves_speech_bands(
     rate: int,
     *,
     relative_floor: float = 1e-4,
+    all_offsets: bool = False,
 ) -> bool:
     """按两个频带各自的混合波形检查保留程度，同一带内的成分仍可能互相掩盖。"""
     if not _aligned(before, after, rate):
         return False
     return all(
-        preserves_band(old, new, rate, original=before, relative_floor=relative_floor)
+        preserves_band(
+            old,
+            new,
+            rate,
+            original=before,
+            relative_floor=relative_floor,
+            all_offsets=all_offsets,
+        )
         for old, new in band_signals(np.stack((before, after)), rate)
     )
