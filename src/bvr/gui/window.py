@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import errno
 import sys
 import time
-from itertools import count
+from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import sounddevice as sd
 from PySide6.QtCore import QProcess, Qt, QThread, QTimer, QUrl
@@ -38,12 +36,17 @@ from PySide6.QtWidgets import (
 
 from ..errors import BvrError
 from ..progress import ProgressEvent, decode_progress
-from ..timeline import TrackKind
 from .captions import CaptionEntry, CaptionPanel, SubtitleBar, build_caption_entries
-from .commands import _project_has_speech, decompose_command, transcribe_command
+from .commands import (
+    _project_has_speech,
+    decompose_command,
+    requested_input,
+    transcribe_command,
+)
 from .playback import Monitor
 from .session import Session, load_session
 from .settings import ConfigDialog, GuiConfig, load_config, save_config
+from .staging import ProjectStage
 from .timeline import ACCENT, SIDEBAR, TimeAxis, TrackRow, button, clock, icon
 
 # 整个工作台的 Qt 样式表，界面文案和配色都在这儿，别当成注释删了哦
@@ -122,7 +125,15 @@ class Loader(QThread):
         """线程入口：调用 `load_session`，捕获常见异常并转成人类可读的错误字符串喵。"""
         try:
             self.result = load_session(self.path, self.rate)
-        except (BvrError, OSError, ValueError, KeyError, TypeError, MemoryError) as exc:
+        except (
+            BvrError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            MemoryError,
+        ) as exc:
             # 某些异常 str() 为空，退而用异常类名兜底
             self.error = str(exc) or type(exc).__name__
 
@@ -152,7 +163,7 @@ class Window(QMainWindow):
         self.monitor = Monitor()
         self.session: Session | None = None
         self.loader: Loader | None = None
-        self.stage: TemporaryDirectory | None = None
+        self.stage: ProjectStage | None = None
         self._task: str | None = None  # decompose / asr / rerun，区分子进程阶段
         self._pending_load_status: tuple[str, bool] | None = None
         self._task_started: float | None = None
@@ -351,13 +362,9 @@ class Window(QMainWindow):
         self.open_button.setVisible(loaded)
         self.open_button.setEnabled(free)
         self.pick.setEnabled(free)
-        project = getattr(self.session, "project", None)
-        lanes = getattr(self.session, "lanes", ())
-        has_speech = any(
-            getattr(lane, "kind", None) is TrackKind.SPEECH for lane in lanes
-        )
-        self.asr_button.setVisible(project is not None and has_speech)
-        self.asr_button.setEnabled(free and project is not None and has_speech)
+        can_rerun = self.session is not None and self.session.can_rerun
+        self.asr_button.setVisible(can_rerun)
+        self.asr_button.setEnabled(free and can_rerun)
         self.asr_button.setToolTip(
             "按当前 ITN 设置重新转写 speech 轨并刷新字幕（ITN："
             + ("开启" if self.config.use_itn else "关闭")
@@ -489,6 +496,11 @@ class Window(QMainWindow):
         """启动后台 `Loader` 读取 `path`；`keep_input` 会一路传给 `_loaded` 决定是否保留输入轨状态喵。"""
         if self.busy:
             return
+        try:
+            path = requested_input(path)
+        except BvrError as exc:
+            self.status(str(exc), error=True)
+            return
         self._begin_progress("正在读取音轨…")
         self.loader = Loader(path, self.monitor.rate)
         self.loader.finished.connect(lambda: self._loaded(keep_input))
@@ -505,6 +517,20 @@ class Window(QMainWindow):
         loader.deleteLater()
         self._end_progress()
         session = loader.result
+        if session is not None:
+            # 载入线程回交前别名也可能被换回。重转只允许刷新原工程的字幕。
+            previous = (
+                self.session
+                if keep_input and self.session and self.session.project
+                else None
+            )
+            try:
+                session.check(previous=previous)
+            except (BvrError, OSError, ValueError, RuntimeError) as exc:
+                self._pending_load_status = None
+                self.status(str(exc), error=True)
+                self._controls()
+                return
         if session is None:
             # 分解后重载失败时提示工程已经保存到哪儿，避免用户以为白干了
             detail = (
@@ -519,6 +545,8 @@ class Window(QMainWindow):
             self.status(detail, error=True)
             self._controls()
             return
+        if keep_input and self.session is not None:
+            session = replace(session, name=self.session.name)
         self.session = session
         self.entries = build_caption_entries(session)
         self.monitor.load(session.lanes, keep_input=keep_input)
@@ -706,7 +734,17 @@ class Window(QMainWindow):
 
     def rerun_asr(self) -> None:
         """对当前工程按最新 ITN 配置重新运行 ASR，完成后重载字幕喵。"""
-        if self.session is None or self.session.project is None or self.busy:
+        if (
+            self.session is None
+            or self.session.project is None
+            or not self.session.can_rerun
+            or self.busy
+        ):
+            return
+        try:
+            self.session.check()
+        except (BvrError, OSError, ValueError, RuntimeError) as exc:
+            self.status(str(exc), error=True)
             return
         self._start_asr(self.session.project, "rerun")
 
@@ -715,16 +753,18 @@ class Window(QMainWindow):
 
         临时目录前缀 `.bvr-`，分解产物先写到其中的 `project` 子目录，完成后再改名为正式工程。
         """
-        if self.session is None or self.busy:
+        if self.session is None or self.session.project is not None or self.busy:
             return
         try:
-            self.stage = TemporaryDirectory(prefix=".bvr-", dir=parent)
-        except OSError as exc:
+            self.session.check()
+            source = self.session.input_audio
+            self.stage = ProjectStage(parent)
+        except (BvrError, OSError, ValueError, RuntimeError) as exc:
             self.status(str(exc), error=True)
             return
         args = decompose_command(
-            self.session.source,
-            Path(self.stage.name) / "project",
+            source,
+            self.stage.project,
             self.config.single,
             self.models_dir,
             mps=self.config.mps,
@@ -823,7 +863,16 @@ class Window(QMainWindow):
                 self._clear_stage()
                 self.status(message, error=True)
                 return
-            staged = Path(self.stage.name) / "project"
+            try:
+                self.stage.accept_export()
+                self.session.check()
+            except (BvrError, OSError, ValueError, RuntimeError) as exc:
+                self._task = None
+                self._end_progress()
+                self._clear_stage()
+                self.status(str(exc), error=True)
+                return
+            staged = self.stage.project
             # 关闭 ASR、仅 vocal 模式或没有 speech 轨时跳过转写，直接交付分轨工程。
             if (
                 self.config.asr
@@ -857,9 +906,17 @@ class Window(QMainWindow):
                     error=True,
                 )
                 return
+            assert self.session is not None
+            try:
+                self.session.check()
+            except (BvrError, OSError, ValueError, RuntimeError) as exc:
+                self._end_progress()
+                self._controls()
+                self.status(str(exc), error=True)
+                return
             self._pending_load_status = ("字幕已更新", False)
             self._end_progress()
-            self.open_path(project, keep_input=True)
+            self.open_path(self.session.source.parent, keep_input=True)
 
     def _finalize_staged_project(
         self, *, load_message: str = "", load_error: bool = False
@@ -870,23 +927,12 @@ class Window(QMainWindow):
             self._end_progress()
             self._controls()
             return
-        staged = Path(self.stage.name) / "project"
-        base = self.session.source.stem + ".bvr"
-        parent = staged.parent.parent
         try:
-            # 从 <name>.bvr 开始递增后缀，找一个还不存在的名字
-            for suffix in count(1):
-                target = parent / (base if suffix == 1 else f"{base}-{suffix}")
-                if target.exists() or target.is_symlink():
-                    continue
-                try:
-                    staged.rename(target)
-                except OSError as exc:
-                    if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
-                        continue  # 别的实例刚好抢先占了这个名字
-                    raise
-                break
-        except OSError as exc:
+            if self._task == "asr":
+                self.stage.accept_transcript(required=not load_error)
+            self.session.check()
+            target = self.stage.publish(self.session.source.stem)
+        except (BvrError, OSError, ValueError, RuntimeError) as exc:
             self._task = None
             self._end_progress()
             self._clear_stage()

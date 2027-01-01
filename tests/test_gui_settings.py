@@ -5,8 +5,49 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
+import soundfile as sf
+
+from bvr.asr.project import write_project_transcript
+from bvr.gui.session import load_session
+
+
+def _transcribe(project: Path):
+    transcriber = SimpleNamespace(
+        language="auto", use_itn=True, transcribe=lambda *a, **k: []
+    )
+    write_project_transcript(transcriber, project)
+
+
+def _input_session(root: Path):
+    source = root / "input.wav"
+    sf.write(source, np.zeros(1024), 16000)
+    return load_session(source, 16000)
+
+
+def _write_project(path: Path, kind: str = "speech") -> None:
+    key = "speech.01" if kind == "speech" else "music.vocals"
+    (path / "tracks").mkdir(parents=True)
+    tracks = [
+        {"kind": "master", "track_id": "master", "file": "master.wav"},
+        {
+            "kind": kind,
+            "track_id": key,
+            "file": f"tracks/{key}.wav",
+            "display_name": key,
+        },
+    ]
+    for track in tracks:
+        sf.write(path / track["file"], np.zeros(1024), 16000)
+    data = {
+        "schema_version": "bvr.timeline.v1",
+        "master_file": "master.wav",
+        "tracks": tracks,
+    }
+    (path / "timeline.json").write_text(json.dumps(data), encoding="utf-8")
 
 
 def test_gui_config_round_trip_and_invalid_fallback(tmp_path) -> None:
@@ -133,9 +174,7 @@ def test_window_pipeline_runs_asr_before_loading_project(
     window = Window(models_dir="/models")
     fake = FakeProcess()
     window.process = fake
-    window.session = SimpleNamespace(
-        source=tmp_path / "input.wav", project=None, lanes=()
-    )
+    window.session = _input_session(tmp_path)
     opened: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
         window,
@@ -148,11 +187,7 @@ def test_window_pipeline_runs_asr_before_loading_project(
     assert "--single" in fake.calls[0][1]
     assert fake.calls[0][1][fake.calls[0][1].index("--single") + 1] == "all"
     staged = Path(window.stage.name) / "project"
-    staged.mkdir()
-    (staged / "timeline.json").write_text(
-        json.dumps({"tracks": [{"kind": "master"}, {"kind": "speech"}]}),
-        encoding="utf-8",
-    )
+    _write_project(staged)
 
     window._process_finished(0, QProcess.ExitStatus.NormalExit)
     assert window._task == "asr"
@@ -166,7 +201,7 @@ def test_window_pipeline_runs_asr_before_loading_project(
     assert "--no-itn" in fake.calls[1][1]
     assert "--models-dir" in fake.calls[1][1]
 
-    (staged / "timeline.asr.json").write_text("{}", encoding="utf-8")
+    _transcribe(staged)
     window._process_finished(0, QProcess.ExitStatus.NormalExit)
     target = tmp_path / "input.bvr"
     assert target.is_dir()
@@ -200,9 +235,7 @@ def test_window_skips_asr_when_disabled_or_no_speech(
     window = Window()
     fake = FakeProcess()
     window.process = fake
-    window.session = SimpleNamespace(
-        source=tmp_path / "input.wav", project=None, lanes=()
-    )
+    window.session = _input_session(tmp_path)
     opened: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
         window,
@@ -212,11 +245,7 @@ def test_window_skips_asr_when_disabled_or_no_speech(
 
     window.decompose(tmp_path)
     staged = Path(window.stage.name) / "project"
-    staged.mkdir()
-    (staged / "timeline.json").write_text(
-        json.dumps({"tracks": [{"kind": "master"}, {"kind": track_kind}]}),
-        encoding="utf-8",
-    )
+    _write_project(staged, track_kind)
     window._process_finished(0, QProcess.ExitStatus.NormalExit)
     assert len(fake.calls) == 1
     assert window._task is None and window.stage is None
@@ -231,7 +260,6 @@ def test_window_rerun_asr_uses_current_itn_and_reloads(
 
     from bvr.gui.settings import GuiConfig
     from bvr.gui.window import Window
-    from bvr.timeline import TrackKind
 
     monkeypatch.setattr(
         "bvr.gui.window.load_config",
@@ -241,12 +269,8 @@ def test_window_rerun_asr_uses_current_itn_and_reloads(
     fake = FakeProcess()
     window.process = fake
     project = tmp_path / "input.bvr"
-    project.mkdir()
-    window.session = SimpleNamespace(
-        source=project / "timeline.json",
-        project=project,
-        lanes=(SimpleNamespace(kind=TrackKind.SPEECH),),
-    )
+    _write_project(project)
+    window.session = load_session(project, 16000)
     window._controls()
     assert not window.asr_button.isHidden()
     assert window.asr_button.isEnabled()
@@ -315,6 +339,187 @@ class FakeProcess:
 
     def errorString(self) -> str:
         return "cannot start"
+
+
+@pytest.fixture
+def prepared_window(qt_app, monkeypatch):
+    from bvr.gui.settings import GuiConfig
+    from bvr.gui.window import Window
+
+    monkeypatch.setattr("bvr.gui.window.load_config", lambda: GuiConfig())
+    window = Window()
+    window.process = FakeProcess()
+    monkeypatch.setattr(window, "open_path", Mock())
+    return window
+
+
+@pytest.mark.parametrize("name", ["other.json", "timeline.asr.json"])
+def test_alternate_manifest_is_playback_only(prepared_window, tmp_path, name):
+    window = prepared_window
+    _write_project(tmp_path)
+    manifest = tmp_path / "timeline.json"
+    alternative = tmp_path / name
+    alternative.write_bytes(manifest.read_bytes())
+    window.session = load_session(alternative, 16000)
+    window._controls()
+    assert (
+        len(window.session.lanes) == 2 and window.session.project == tmp_path.resolve()
+    )
+    assert not window.asr_button.isEnabled() and window.asr_button.isHidden()
+    window.rerun_asr()
+    assert not window.process.calls
+
+
+@pytest.mark.parametrize("when", ["before", "running", "loading"])
+@pytest.mark.parametrize(
+    "part", ["project", "timeline.json", "master.wav", "tracks/speech.01.wav"]
+)
+def test_rerun_rejects_replaced_inputs(prepared_window, tmp_path, when, part):
+    from PySide6.QtCore import QProcess
+
+    window = prepared_window
+    project = tmp_path / "input.bvr"
+    _write_project(project)
+    opened = load_session(project, 16000)
+    window.session = opened
+    if when != "before":
+        window.rerun_asr()
+    if when == "loading":
+        window._process_finished(0, QProcess.ExitStatus.NormalExit)
+        window.open_path.assert_called_once()
+    if part == "project":
+        project.rename(tmp_path / "old")
+        _write_project(project)
+    else:
+        entry = project / part
+        entry.rename(tmp_path / "old")
+        entry.write_bytes((tmp_path / "old").read_bytes())
+    if when == "before":
+        window.rerun_asr()
+        assert not window.process.calls
+    elif when == "running":
+        window._process_finished(0, QProcess.ExitStatus.NormalExit)
+        window.open_path.assert_not_called()
+    else:
+        window.loader = SimpleNamespace(
+            result=load_session(project, 16000), deleteLater=Mock()
+        )
+        window._loaded(True)
+    assert window.session is opened
+    assert window.message.objectName() == "error" and "已更改" in window.message.text()
+    assert window._pending_load_status is None and not window.busy
+
+
+@pytest.mark.parametrize("when", ["before", "running", "asr"])
+def test_decompose_rejects_replaced_source(prepared_window, tmp_path, when):
+    from PySide6.QtCore import QProcess
+
+    window = prepared_window
+    window.session = _input_session(tmp_path)
+    if when != "before":
+        window.decompose(tmp_path)
+        _write_project(window.stage.project)
+    if when == "asr":
+        window._process_finished(0, QProcess.ExitStatus.NormalExit)
+        _transcribe(window.stage.project)
+    source = window.session.source
+    source.rename(tmp_path / "original.wav")
+    source.write_bytes((tmp_path / "original.wav").read_bytes())
+    if when == "before":
+        window.decompose(tmp_path)
+    else:
+        window._process_finished(0, QProcess.ExitStatus.NormalExit)
+    assert len(window.process.calls) == {"before": 0, "running": 1, "asr": 2}[when]
+    window.open_path.assert_not_called()
+    assert not window.busy and window.message.objectName() == "error"
+    assert not (tmp_path / "input.bvr").exists()
+    assert not list(tmp_path.glob(".bvr-*"))
+
+
+@pytest.mark.parametrize(
+    "failure", ["decompose", "asr", "asr_start", "asr_after_write"]
+)
+def test_gui_failure_retains_only_a_completed_project(
+    prepared_window, tmp_path, failure
+):
+    from PySide6.QtCore import QProcess
+
+    window = prepared_window
+    window.session = _input_session(tmp_path)
+    window.decompose(tmp_path)
+    if failure != "decompose":
+        _write_project(window.stage.project)
+        window._process_finished(0, QProcess.ExitStatus.NormalExit)
+    if failure == "asr_after_write":
+        _transcribe(window.stage.project)
+    if failure == "asr_start":
+        window._process_error(QProcess.ProcessError.FailedToStart)
+    else:
+        window._process_finished(1, QProcess.ExitStatus.NormalExit)
+    assert not window.busy and not list(tmp_path.glob(".bvr-*"))
+    target = tmp_path / "input.bvr"
+    if failure == "decompose":
+        window.open_path.assert_not_called()
+        assert not target.exists()
+    else:
+        window.open_path.assert_called_once_with(target, keep_input=True)
+        assert len(load_session(target, 16000).lanes) == 2
+        assert window._pending_load_status[1]
+        assert (target / "timeline.asr.json").exists() == (failure == "asr_after_write")
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_background_load_does_not_accept_a_temporarily_redirected_alias(
+    prepared_window, tmp_path, rerun
+):
+    window = prepared_window
+    a, b = tmp_path / "A", tmp_path / "B"
+    _write_project(a)
+    _write_project(b)
+    alias = tmp_path / "playing"
+    try:
+        alias.symlink_to(a, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("需要符号链接")
+    original = load_session(alias, 16000) if rerun else None
+    window.session = original
+    alias.unlink()
+    alias.symlink_to(b, target_is_directory=True)
+    result = load_session(alias, 16000)
+    alias.unlink()
+    alias.symlink_to(a, target_is_directory=True)
+    if original is not None:
+        original.check()
+    window.loader = SimpleNamespace(result=result, deleteLater=Mock())
+    window._loaded(rerun)
+    assert window.session is original and window.message.objectName() == "error"
+
+
+def test_decompose_binds_the_physical_input_but_names_the_project_after_the_alias(
+    prepared_window, tmp_path
+):
+    from PySide6.QtCore import QProcess
+
+    window = prepared_window
+    a, b = tmp_path / "A.wav", tmp_path / "B.wav"
+    sf.write(a, np.full(2048, 0.25), 16000)
+    sf.write(b, np.full(2048, -0.25), 16000)
+    source = tmp_path / "试听.wav"
+    try:
+        source.symlink_to(a)
+    except (OSError, NotImplementedError):
+        pytest.skip("需要符号链接")
+    window.session = load_session(source, 16000)
+    window.decompose(tmp_path)
+    source.unlink()
+    source.symlink_to(b)
+    received = load_session(window.process.calls[0][1][3], 16000)
+    assert received.lanes[0].samples[0, 0] == 0.25
+    source.unlink()
+    source.symlink_to(a)
+    _write_project(window.stage.project, "music_vocals")
+    window._process_finished(0, QProcess.ExitStatus.NormalExit)
+    window.open_path.assert_called_once_with(tmp_path / "试听.bvr", keep_input=True)
 
 
 def test_window_parses_child_progress_and_keeps_error_lines(

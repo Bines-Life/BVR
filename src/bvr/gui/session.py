@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 from scipy.fft import rfft
 
+from .._paths import AudioFile, audio_file, existing_path, io_path, raw_path
+from ..asr.project_io import Version, read_json, version
 from ..audio import _resample, load_master_audio
+from ..errors import BvrError
 from ..timeline import TimedToken, TrackKind, Utterance
+from .commands import requested_input
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,49 @@ class Session:
     channels: int
     lanes: tuple[Lane, ...]  # 第一条固定是母带
     project: Path | None = None
+    _directory: os.stat_result | None = field(default=None, repr=False)
+    _manifest: Version | None = field(default=None, repr=False)
+    _audio: tuple[AudioFile, ...] = field(default=(), repr=False)
+
+    @property
+    def can_rerun(self) -> bool:
+        """重转命令接收工程目录，因此只允许对实际打开的标准清单发起。"""
+        return (
+            self.project is not None
+            and self.source.name == "timeline.json"
+            and any(lane.kind is TrackKind.SPEECH for lane in self.lanes)
+        )
+
+    @property
+    def input_audio(self) -> Path:
+        """子进程使用试听时定位的实际文件，启动期间链接改指也不会读到别的录音。"""
+        if self.project is not None or len(self._audio) != 1:
+            raise BvrError("请先打开一份录音")
+        return self._audio[0].physical
+
+    def check(self, *, previous: Session | None = None) -> None:
+        """重跑和回读前重新核对原始别名、工程及载入的音频，允许字幕另行更新。"""
+        if previous is not None and (
+            self.project != previous.project
+            or self.source != previous.source
+            or self._manifest != previous._manifest
+            or self._audio != previous._audio
+            or self._directory is None
+            or previous._directory is None
+            or not os.path.samestat(self._directory, previous._directory)
+        ):
+            raise BvrError("重载时工程或原始音轨已更改，请重新打开")
+        if self.project is not None:
+            directory, info = existing_path(self.source.parent)
+            if (
+                directory != self.project
+                or self._directory is None
+                or not os.path.samestat(info, self._directory)
+                or version(directory / self.source.name) != self._manifest
+            ):
+                raise BvrError("工程或清单已更改，请重新打开")
+        if not self._audio or any(audio_file(a.requested) != a for a in self._audio):
+            raise BvrError("音频文件已更改，请重新打开")
 
 
 def spectrogram(samples: np.ndarray, rate: int) -> np.ndarray:
@@ -143,11 +190,11 @@ def _sidecar_utterances(path: Path) -> dict[str, object]:
     if path.name != "timeline.json":
         return {}
     sidecar = path.with_name("timeline.asr.json")
-    if not sidecar.is_file():
-        return {}
     try:
-        data = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if version(sidecar, output=True) is None:
+            return {}
+        data = read_json(sidecar)
+    except (OSError, ValueError, BvrError):
         return {}
     if (
         not isinstance(data, dict)
@@ -165,26 +212,36 @@ def _sidecar_utterances(path: Path) -> dict[str, object]:
     return result
 
 
-def load_session(path: Path, monitor_rate: int) -> Session:
+def load_session(path: Path | str, monitor_rate: int) -> Session:
     """从音频文件或工程目录/`timeline.json` 构建试听 `Session`，全部轨重采样到 `monitor_rate` 喵。
 
     工程模式下会校验 `schema_version`、轨道文件必须位于工程目录内、且恰好有一条母带；
     非母带轨的采样率和帧数必须和母带完全一致，否则抛 `ValueError`。
     """
     # 传目录时默认找里面的 timeline.json
-    if path.is_dir():
+    path = requested_input(path)
+    if io_path(path).is_dir():
         path = path / "timeline.json"
     project = None
+    directory = None
+    manifest_version = None
+    recordings: list[AudioFile] = []
     left_reference = False
     name = path.name
     # 默认只有一条“输入音频”轨；下面识别到工程时会被整体替换
-    files: list[tuple[str, TrackKind, Path, object]] = [
-        ("输入音频", TrackKind.MASTER, path, None)
-    ]
+    files: list[tuple[str, TrackKind, Path, object]] = []
     membership: dict[Path, bool] = {}
-    if path.suffix.lower() == ".json":
-        project = path.parent.resolve()
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+    if path.suffix.lower() != ".json":
+        recording = audio_file(path)
+        recordings.append(recording)
+        files.append(("输入音频", TrackKind.MASTER, recording.physical, None))
+    else:
+        project, directory = existing_path(path.parent)
+        actual = project / path.name
+        manifest_version = version(actual)
+        if manifest_version is None:
+            raise BvrError("未找到工程清单")
+        manifest = read_json(actual)
         if (
             not isinstance(manifest, dict)
             or manifest.get("schema_version") != "bvr.timeline.v1"
@@ -203,13 +260,21 @@ def load_session(path: Path, monitor_rate: int) -> Session:
             isinstance(remix_ids, list) and all(isinstance(x, str) for x in remix_ids)
         ):
             raise ValueError("工程的 remix_track_ids 必须是轨道 ID 列表")
-        sidecar = _sidecar_utterances(path)
-        files = []
+        sidecar = _sidecar_utterances(actual)
         for track in manifest["tracks"]:
             if not isinstance(track, dict):
                 raise TypeError("工程轨道信息无效")
             kind = TrackKind(track["kind"])
-            file = (project / track["file"]).resolve()
+            name_on_disk = track.get("file")
+            if not isinstance(name_on_disk, str) or os.path.basename(name_on_disk) in (
+                "",
+                ".",
+                "..",
+            ):
+                raise ValueError("需要工程轨道文件名")
+            recording = audio_file(project / raw_path(name_on_disk))
+            recordings.append(recording)
+            file = recording.physical
             # 解析后的真实路径必须在工程目录内，挡住 ../ 之类越界引用
             if not file.is_relative_to(project):
                 raise ValueError("轨道文件位于工程目录之外")
@@ -267,4 +332,16 @@ def load_session(path: Path, monitor_rate: int) -> Session:
                 and (project is None or (kind == TrackKind.MASTER and left_reference)),
             )
         )
-    return Session(name, path, native_rate, channels, tuple(lanes), project)
+    session = Session(
+        name,
+        path,
+        native_rate,
+        channels,
+        tuple(lanes),
+        project,
+        directory,
+        manifest_version,
+        tuple(recordings),
+    )
+    session.check()
+    return session

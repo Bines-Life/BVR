@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
-import json
+import os
 from pathlib import Path
 
+from .._paths import absolute_path, io_path, raw_path
+from ..asr.project_io import read_json, version
+from ..errors import BvrError
 from ..timeline import TrackKind
+
+
+def requested_input(source: Path | str) -> Path:
+    """保留输入别名并固定工作目录。Path 构造前检查末尾的目录约束。"""
+    try:
+        if not os.fspath(source) or "\0" in os.fspath(source):
+            raise ValueError("需要输入路径")
+        path = absolute_path(raw_path(source).expanduser())
+        if os.path.basename(source) in ("", ".", "..") and not io_path(path).is_dir():
+            raise NotADirectoryError(source)
+        return path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BvrError(f"无效的试听路径：{source}") from exc
 
 
 def decompose_command(
@@ -50,10 +66,11 @@ def transcribe_command(
 def _project_has_speech(project: Path) -> bool:
     """检查工程时间线里是否有 speech 轨，用来跳过无意义的 ASR 子进程喵。"""
     try:
-        manifest = json.loads((project / "timeline.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(manifest, dict):
+        path = io_path(project) / "timeline.json"
+        if version(path) is None:
+            return False
+        manifest = read_json(path)
+    except (OSError, RuntimeError, ValueError, BvrError):
         return False
     tracks = manifest.get("tracks")
     return isinstance(tracks, list) and any(
