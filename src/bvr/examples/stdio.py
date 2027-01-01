@@ -40,6 +40,7 @@ _FIELDS = {
         "vad_threshold",
         "min_silence_ms",
         "max_speech_seconds",
+        "recover_onset",
     },
     "stream_accept": {"stream_id", "pcm"},
     "stream_flush": {"stream_id"},
@@ -153,7 +154,11 @@ class _Worker:
             key = _identifier(request.get("stream_id"), "stream_id")
             if key in self.streams:
                 raise _RequestError("stream_id 已打开")
+            recover_onset = request.get("recover_onset", True)
+            if type(recover_onset) is not bool:
+                raise _RequestError("recover_onset 须为布尔值")
             self.streams[key] = self.asr.open_stream(
+                recover_onset=recover_onset,
                 track_id=track,
                 speaker_id=speaker,
                 offset_ms=offset,

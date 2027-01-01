@@ -398,6 +398,11 @@ def test_stream_rejects_invalid_limits_before_reading_models(backend, monkeypatc
     for value in common + (1e308,):
         with pytest.raises(ValueError, match="max_speech_seconds"):
             TranscriptionStream(Mock(), Mock(), max_speech_seconds=value)
+    for bad in ("false", 0, 1, None, Mock(spec=bool)):
+        with pytest.raises(TypeError, match="recover_onset"):
+            engine.open_stream(recover_onset=bad)
+        with pytest.raises(TypeError, match="recover_onset"):
+            TranscriptionStream(Mock(), Mock(), recover_onset=bad)
     with pytest.raises(TypeError, match="semantic_policy"):
         engine.open_stream(semantic_policy=False)
     verify.assert_not_called()
@@ -1128,3 +1133,31 @@ def test_project_progress_override_is_isolated_between_threads(
     _check_project_events(first)
     _check_project_events(second)
     assert engine.progress_tracker is None
+
+
+@pytest.mark.parametrize(
+    "options,start",
+    [
+        ({}, 10),
+        ({"recover_onset": False}, 110),
+        ({"recover_onset": np.bool_(True)}, 10),
+    ],
+)
+def test_recover_onset_moves_token_clock_once_but_never_flush_padding(
+    backend, options, start
+):
+    offset = 2**40
+    stream = Transcriber().open_stream(offset_ms=offset, **options)
+    pcm = np.linspace(-0.5, 0.5, 8501, dtype=np.float32)
+    pcm[:1760] *= 0.05
+    vad = stream._vad
+    vad.empty.return_value = True
+    assert stream.accept(pcm) == ()
+    vad.front = SimpleNamespace(start=1760, samples=np.pad(pcm[1760:], (0, 203)))
+    vad.empty.side_effect = [False, True]
+    (caption,) = stream.flush()
+    assert caption.start_ms == offset + start
+    assert caption.tokens[0].time_ms == offset + start + 250
+    assert caption.end_ms == offset + round(len(pcm) / 16)
+    _, seen = backend.create_stream.return_value.accept_waveform.call_args.args
+    np.testing.assert_array_equal(seen, pcm[start * 16 :])

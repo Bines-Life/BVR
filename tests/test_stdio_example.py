@@ -307,3 +307,24 @@ def test_echo_flag_is_local_to_transcribe_and_checked_before_model_loading(monke
     assert all(row["ok"] for row in rows)
     calls = engine.return_value.transcribe.call_args_list
     assert [c.kwargs["reduce_echo"] for c in calls] == [True, False]
+
+
+def test_onset_is_a_strict_per_stream_boolean_checked_before_loading_models(
+    monkeypatch,
+):
+    model = Mock()
+    monkeypatch.setattr(stdio, "Transcriber", model)
+    worker = _worker()
+    start = {"stream_id": "a", "method": "stream_open"}
+    bad = [{**start, "recover_onset": value} for value in ("false", None, 1, 0)]
+    bad.append({"method": "transcribe", "audio": "x", "recover_onset": True})
+    assert all(not r["ok"] for r in _exchange(worker, *bad))
+    model.assert_not_called()
+    opened = [
+        start,
+        {**start, "stream_id": "b", "recover_onset": False},
+        {**start, "stream_id": "c", "recover_onset": True},
+    ]
+    assert all(r["ok"] for r in _exchange(worker, *opened))
+    calls = model.return_value.open_stream.call_args_list
+    assert [c.kwargs["recover_onset"] for c in calls] == [True, False, True]
