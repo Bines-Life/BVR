@@ -9,8 +9,11 @@ import pytest
 
 from bvr.config import EngineConfig
 from bvr.decomposer import Decomposer, DecompositionConfig
+from bvr.decomposer.four_dialogue import ORIGIN as FOUR_ORIGIN
+from bvr.decomposer.single_vad import ORIGIN as SINGLE_ORIGIN
 from bvr.decomposer.types import _SpeechCandidate
 from bvr.separation import DiarizationResult, DiarizationSegment
+from bvr.timeline import RenderMode
 
 from .helpers import (
     _FrequencyEmbedder,
@@ -314,6 +317,32 @@ def test_sepformer_tracks_are_reported_as_blind_separated_stems() -> None:
     assert tracks[0].models == ("sepformer-libri3mix", "eres2net_base")
     assert tracks[0].render_mode.value == "separated_stem"
     assert "blind source separated" in tracks[0].notes
+
+
+def test_four_speaker_estimates_are_stems_and_vad_excerpts_remain_slices():
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig()
+    candidates = [
+        _SpeechCandidate(
+            audio=_tone(200 + i * 100, 0.1, 2.0),
+            clips=((0.0, 2.0, 0.9),),
+            embedding=np.eye(4, dtype=np.float32)[i],
+            confidence=0.9,
+            origins=(FOUR_ORIGIN,),
+        )
+        for i in range(4)
+    ]
+    tracks = engine._speech_rendered_tracks(candidates, 1.0, 2.0)
+    assert len(tracks) == 4
+    for source, track in zip(candidates, tracks, strict=True):
+        assert track.render_mode is RenderMode.SEPARATED_STEM
+        assert {"sepformer-libri3mix", "convtasnet-libri3mix-16k"} <= set(track.models)
+        assert f"origin={FOUR_ORIGIN}" in track.notes
+        np.testing.assert_array_equal(track.audio, source.audio)
+
+    candidates[0].origins = (SINGLE_ORIGIN,)
+    (excerpt,) = engine._speech_rendered_tracks(candidates[:1], 1.0, 2.0)
+    assert excerpt.render_mode is RenderMode.REGION_SLICE
 
 
 def test_ambiguous_identity_is_visible_in_track_notes() -> None:

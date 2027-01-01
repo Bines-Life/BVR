@@ -397,6 +397,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                                 DENOISE_ORIGIN,
                                 STEREO_ORIGIN,
                                 ECHO_ORIGIN,
+                                FOUR_ORIGIN,
                                 VARIABLE_MODEL_ID,
                                 TURN_ORIGIN,
                             )
