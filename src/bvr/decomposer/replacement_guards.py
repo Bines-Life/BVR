@@ -76,7 +76,8 @@ def anonymous_group(
     dim = getattr(getattr(engine, "_embedder", None), "dim", None)
     try:
         return all(
-            anonymous(c, mix)
+            isinstance(c, _SpeechCandidate)
+            and anonymous(c, mix)
             and c.identity_model is None
             and c.identity_score is None
             and c.embedding.shape == group[0].embedding.shape

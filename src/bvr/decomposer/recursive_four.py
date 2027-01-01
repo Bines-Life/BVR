@@ -29,12 +29,17 @@ def _narrow(
         not isinstance(readings, (tuple, list, np.ndarray))
         or np.ma.isMaskedArray(readings)
         or (isinstance(readings, np.ndarray) and readings.ndim != 2)
-        or any(np.ma.isMaskedArray(r) for r in readings)
+        or len(readings) != 3
+        or any(
+            not isinstance(row, np.ndarray)
+            or np.ma.isMaskedArray(row)
+            or row.dtype.kind != "f"
+            or row.shape != audio.shape
+            for row in readings
+        )
     ):
         return None
     raw = np.asarray(readings)
-    if strict and raw.dtype.kind != "f":
-        return None
     if raw.shape != (3, len(audio)) or not np.isfinite(raw).all():
         return None
     gains, _, rank, _ = np.linalg.lstsq(raw.T.astype(float), audio, rcond=None)

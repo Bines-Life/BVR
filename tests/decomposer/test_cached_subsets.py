@@ -111,3 +111,98 @@ def test_unusable_cached_observations_reject_without_online_retry(source, fault)
         is None
     )
     wide.separate.assert_not_called()
+
+
+@pytest.mark.parametrize("count", [4, 5])
+@pytest.mark.parametrize("interval_ms", [90, 160, 240, 300])
+@pytest.mark.parametrize("floor", [0.0, -0.01])
+def test_alternating_voices_cannot_validate_each_other_via_detector_tails(
+    count, interval_ms, floor
+):
+    signals = np.tile(_signals(count), (1, 2))
+    samples = np.arange(signals.shape[1])
+    state = (samples // (interval_ms * 16)) % 2
+    for i in (0, 1):
+        signals[i, state != i] *= floor
+    candidates = [
+        _SpeechCandidate(
+            y, ((0.0, len(y) / RATE, 0.95),), np.eye(count)[j], 0.95, ("test",)
+        )
+        for j, y in enumerate(signals)
+    ]
+
+    def local_activity(inputs, offset):
+        centers = np.arange(495, 160000, 270) - offset
+        centers = centers[(centers >= 0) & (centers < len(samples))]
+        labels = np.zeros((len(inputs), len(centers), 3), bool)
+        labels[:, :, 0] = True
+        labels[0, :, 1] = labels[count + 1 :, :, 1] = True
+        positions = np.clip(
+            centers[:, None] + np.arange(-480, 481), 0, len(samples) - 1
+        )
+        for i in (0, 1):
+            labels[1 + i, :, 0] = (state[positions] == i).any(1)
+        return labels, centers, 270 / RATE
+
+    e = SimpleNamespace(
+        sample_rate=RATE, _diarizer=SimpleNamespace(local_activity=local_activity)
+    )
+    assert supports_activity(e, signals.sum(0), candidates, check_embedding=False)
+    assert not supports_activity(
+        e, signals.sum(0), candidates, check_embedding=False, strict=True
+    )
+
+
+@pytest.mark.parametrize("fault", ["pair", "dc", "base", "absent"])
+def test_no_inference_on_constant_or_absent_inputs(fault):
+    signals = _signals(4)
+    if fault == "pair":
+        signals[1] = -signals[0]
+    elif fault == "dc":
+        signals[1] = 0.04
+    mix = signals.sum(0)
+    if fault == "base":
+        mix[:] = 0.1
+    candidates = [
+        _SpeechCandidate(y, ((0.0, 2.0, 0.95),), np.eye(4)[j], 0.95, ("test",))
+        for j, y in enumerate(signals)
+    ]
+    if fault == "absent":
+        candidates[0] = None
+    e = SimpleNamespace(sample_rate=RATE, _diarizer=Mock())
+    e._diarizer.local_activity.return_value = None
+    assert not supports_activity(e, mix, candidates, check_embedding=False, strict=True)
+    e._diarizer.local_activity.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["short", "int", "bool", "nested", "masked", "rank"])
+def test_reject_mixed_narrow_rows_before_dtype_promotion(fault):
+    from bvr.decomposer.recursive_four import _narrow
+
+    a, b, c = _signals(3)
+    bad = {
+        "short": c[:-1],
+        "int": np.sign(c).astype(int),
+        "bool": c > 0,
+        "nested": c.tolist(),
+        "masked": np.ma.array(c),
+        "rank": c[:, None],
+    }[fault]
+    sep = SimpleNamespace(separate=lambda _: (a, b, bad))
+    assert _narrow(sep, a + b + c, strict=True) is None
+
+
+def test_duration_does_not_fill_gaps_or_reuse_a_pulse():
+    from bvr.decomposer.four_activity import _simultaneous_samples
+
+    # Three 10 ms windows and a partial tail. Ignore the first and last
+    # samples outside the shared region and the weak or silent samples.
+    a = np.ones(511)
+    b = a.copy()
+    b[160:320] = 1e-6
+    b[238:240] = 10.0
+    b[320:480:2] = 0
+    shared = np.ones(511, dtype=bool)
+    shared[:12] = False
+    shared[-1] = False
+    assert _simultaneous_samples(a, b, shared, RATE) == 148 + 2 + 80 + 30

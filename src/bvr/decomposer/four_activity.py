@@ -33,6 +33,22 @@ def explains(audio: np.ndarray, signals: np.ndarray, rate: int) -> bool:
     )
 
 
+def _simultaneous_samples(
+    first: np.ndarray, second: np.ndarray, shared: np.ndarray, rate: int
+) -> int:
+    """两路逐采样相对功率的较小值，不能靠交替发言在长窗中凑出重叠。"""
+    common = np.minimum(first, second)
+    common[~shared] = 0
+    # 10 ms 内平均以容忍过零点。单点最多贡献峰值功率，脉冲不能填满一窗。
+    starts = np.arange(0, len(common), round(0.01 * rate))
+    active = np.add.reduceat(np.minimum(common, 1), starts) > 0.01 * np.diff(
+        np.r_[starts, len(common)]
+    )
+    # 仅计交集内两人确实有声的采样，沿用语音保护的 -40 dB 功率下限。
+    counts = np.add.reduceat(common > 1e-4, starts, dtype=np.intp)
+    return int(counts[active].sum())
+
+
 def _pairs_supported(
     y: np.ndarray,
     labels: np.ndarray,
@@ -67,6 +83,12 @@ def _pairs_supported(
     )
     power = np.mean(y[:, positions] ** 2, axis=-1)
     audible = (power > 0.01 * power.max(axis=1, keepdims=True)) & (singles.sum(-1) == 1)
+    if shared is not None:
+        peaks = power.max(axis=1, keepdims=True)
+        if not np.isfinite(peaks).all() or np.any(peaks <= 0):
+            return False
+        relative = np.square(y, dtype=np.float64) / peaks
+        primary = np.argmax(singles.sum(axis=1), axis=1)
     for k, (i, j) in enumerate(pairs):
         both = audible[i] & audible[j]
         # 混音和该 pair 的标签都要同时给出 >= 2 个声源，才算真重叠。
@@ -77,10 +99,16 @@ def _pairs_supported(
             return False
         if shared is not None:
             # 不同推理的槽号可以变化，只在原采样时钟上求同一对子轨的交集。
+            evidence &= (singles[i, :, primary[i]] != 0) & (
+                singles[j, :, primary[j]] != 0
+            )
             mask = np.zeros(y.shape[1], dtype=bool)
             mask[_positions(y.shape[1], centers[evidence], round(rate * hop))] = True
             shared[k] &= mask
-            if shared[k].sum() < 0.32 * rate:
+            if (
+                _simultaneous_samples(relative[i], relative[j], shared[k], rate)
+                < 0.32 * rate
+            ):
                 return False
     return True
 
@@ -110,6 +138,8 @@ def supports_activity(
     rate = engine.sample_rate
     shared = None
     if strict:
+        if any(not np.isfinite(a).all() or not np.any(a) for a in clips):
+            return False
         shared = np.ones((len(clips) - len(y) - 1, len(mix)), dtype=bool)
     # 0 和 0.8 秒两个 offset 都要通过，避免偏移带来的偶然结果。
     for offset in (0, round(0.8 * rate)):
