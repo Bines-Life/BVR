@@ -47,16 +47,21 @@ class ProjectStage:
 
     def _check_versions(self) -> None:
         if any(
-            version(self.project / name) != expected
+            version(self.project / name, output=name == SIDECAR) != expected
             for name, expected in self._versions.items()
         ):
             raise BvrError("转写过程中工程文件已更改")
 
-    def accept_transcript(self) -> None:
-        """转写子进程成功返回后才登记它新建的字幕文件。"""
+    def accept_transcript(self, *, required: bool = True) -> None:
+        """转写进程可能在字幕落盘后才报错，仍须接收已确认的分轨和字幕。"""
         self._check_versions()
         manifest = self.project / "timeline.json"
-        check_output(manifest, self.project / SIDECAR, read_json(manifest))
+        stamp = check_output(manifest, self.project / SIDECAR, read_json(manifest))
+        if stamp is None:
+            if required:
+                raise BvrError("转写完成后缺少字幕文件")
+            return
+        self._versions[SIDECAR] = stamp
         self._stage.accept()
 
     def publish(self, stem: str) -> Path:

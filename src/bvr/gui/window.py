@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import sounddevice as sd
@@ -516,10 +517,15 @@ class Window(QMainWindow):
         loader.deleteLater()
         self._end_progress()
         session = loader.result
-        if keep_input and self.session is not None and self.session.project is not None:
-            # 重跑完成至后台重载之间，原工程也可能被移动或替换。
+        if session is not None:
+            # 载入线程回交前别名也可能被换回。重转只允许刷新原工程的字幕。
+            previous = (
+                self.session
+                if keep_input and self.session and self.session.project
+                else None
+            )
             try:
-                self.session.check()
+                session.check(previous=previous)
             except (BvrError, OSError, ValueError, RuntimeError) as exc:
                 self._pending_load_status = None
                 self.status(str(exc), error=True)
@@ -539,6 +545,8 @@ class Window(QMainWindow):
             self.status(detail, error=True)
             self._controls()
             return
+        if keep_input and self.session is not None:
+            session = replace(session, name=self.session.name)
         self.session = session
         self.entries = build_caption_entries(session)
         self.monitor.load(session.lanes, keep_input=keep_input)
@@ -749,12 +757,13 @@ class Window(QMainWindow):
             return
         try:
             self.session.check()
+            source = self.session.input_audio
             self.stage = ProjectStage(parent)
         except (BvrError, OSError, ValueError, RuntimeError) as exc:
             self.status(str(exc), error=True)
             return
         args = decompose_command(
-            self.session.source,
+            source,
             self.stage.project,
             self.config.single,
             self.models_dir,
@@ -919,8 +928,8 @@ class Window(QMainWindow):
             self._controls()
             return
         try:
-            if self._task == "asr" and not load_error:
-                self.stage.accept_transcript()
+            if self._task == "asr":
+                self.stage.accept_transcript(required=not load_error)
             self.session.check()
             target = self.stage.publish(self.session.source.stem)
         except (BvrError, OSError, ValueError, RuntimeError) as exc:

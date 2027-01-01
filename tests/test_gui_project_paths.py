@@ -237,3 +237,23 @@ def test_unclaimed_files_never_become_owned_by_failed_child(tmp_path):
         stage.accept_transcript()
     stage.cleanup()
     assert sidecar.read_text(encoding="utf-8") == '{"private":true}'
+
+
+def test_accepted_sidecar_rewrite_is_not_published_or_deleted(tmp_path):
+    from bvr.asr.project import write_project_transcript
+
+    stage = ProjectStage(tmp_path)
+    _write(stage.project)
+    stage.accept_export()
+    write_project_transcript(
+        SimpleNamespace(language="auto", use_itn=True, transcribe=lambda *a, **kw: []),
+        stage.project,
+    )
+    stage.accept_transcript()
+    sidecar = stage.project / "timeline.asr.json"
+    sidecar.write_bytes(b"private")
+    with pytest.raises(BvrError):
+        stage.publish("out")
+    stage.cleanup()
+    assert not (tmp_path / "out.bvr").exists()
+    assert sidecar.read_bytes() == b"private"

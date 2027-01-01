@@ -53,8 +53,25 @@ class Session:
             and any(lane.kind is TrackKind.SPEECH for lane in self.lanes)
         )
 
-    def check(self) -> None:
+    @property
+    def input_audio(self) -> Path:
+        """子进程使用试听时定位的实际文件，启动期间链接改指也不会读到别的录音。"""
+        if self.project is not None or len(self._audio) != 1:
+            raise BvrError("请先打开一份录音")
+        return self._audio[0].physical
+
+    def check(self, *, previous: Session | None = None) -> None:
         """重跑和回读前重新核对原始别名、工程及载入的音频，允许字幕另行更新。"""
+        if previous is not None and (
+            self.project != previous.project
+            or self.source != previous.source
+            or self._manifest != previous._manifest
+            or self._audio != previous._audio
+            or self._directory is None
+            or previous._directory is None
+            or not os.path.samestat(self._directory, previous._directory)
+        ):
+            raise BvrError("重载时工程或原始音轨已更改，请重新打开")
         if self.project is not None:
             directory, info = existing_path(self.source.parent)
             if (
@@ -217,7 +234,7 @@ def load_session(path: Path | str, monitor_rate: int) -> Session:
     if path.suffix.lower() != ".json":
         recording = audio_file(path)
         recordings.append(recording)
-        files.append(("输入音频", TrackKind.MASTER, recording.access, None))
+        files.append(("输入音频", TrackKind.MASTER, recording.physical, None))
     else:
         project, directory = existing_path(path.parent)
         actual = project / path.name

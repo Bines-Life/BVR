@@ -428,7 +428,9 @@ def test_decompose_rejects_replaced_source(prepared_window, tmp_path, when):
     assert not list(tmp_path.glob(".bvr-*"))
 
 
-@pytest.mark.parametrize("failure", ["decompose", "asr", "asr_start"])
+@pytest.mark.parametrize(
+    "failure", ["decompose", "asr", "asr_start", "asr_after_write"]
+)
 def test_gui_failure_retains_only_a_completed_project(
     prepared_window, tmp_path, failure
 ):
@@ -440,6 +442,13 @@ def test_gui_failure_retains_only_a_completed_project(
     if failure != "decompose":
         _write_project(window.stage.project)
         window._process_finished(0, QProcess.ExitStatus.NormalExit)
+    if failure == "asr_after_write":
+        from bvr.asr.project import write_project_transcript
+
+        transcriber = SimpleNamespace(
+            language="auto", use_itn=True, transcribe=lambda *a, **k: []
+        )
+        write_project_transcript(transcriber, window.stage.project)
     if failure == "asr_start":
         window._process_error(QProcess.ProcessError.FailedToStart)
     else:
@@ -453,6 +462,61 @@ def test_gui_failure_retains_only_a_completed_project(
         window.open_path.assert_called_once_with(target, keep_input=True)
         assert len(load_session(target, 16000).lanes) == 2
         assert window._pending_load_status[1]
+        assert (target / "timeline.asr.json").exists() == (failure == "asr_after_write")
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_background_load_does_not_accept_a_temporarily_redirected_alias(
+    prepared_window, tmp_path, rerun
+):
+    window = prepared_window
+    a, b = tmp_path / "A", tmp_path / "B"
+    _write_project(a)
+    _write_project(b)
+    alias = tmp_path / "playing"
+    try:
+        alias.symlink_to(a, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("需要符号链接")
+    original = load_session(alias, 16000) if rerun else None
+    window.session = original
+    alias.unlink()
+    alias.symlink_to(b, target_is_directory=True)
+    result = load_session(alias, 16000)
+    alias.unlink()
+    alias.symlink_to(a, target_is_directory=True)
+    if original is not None:
+        original.check()
+    window.loader = SimpleNamespace(result=result, deleteLater=Mock())
+    window._loaded(rerun)
+    assert window.session is original and window.message.objectName() == "error"
+
+
+def test_decompose_binds_the_physical_input_but_names_the_project_after_the_alias(
+    prepared_window, tmp_path
+):
+    from PySide6.QtCore import QProcess
+
+    window = prepared_window
+    a, b = tmp_path / "A.wav", tmp_path / "B.wav"
+    sf.write(a, np.full(2048, 0.25), 16000)
+    sf.write(b, np.full(2048, -0.25), 16000)
+    source = tmp_path / "试听.wav"
+    try:
+        source.symlink_to(a)
+    except (OSError, NotImplementedError):
+        pytest.skip("需要符号链接")
+    window.session = load_session(source, 16000)
+    window.decompose(tmp_path)
+    source.unlink()
+    source.symlink_to(b)
+    received = load_session(window.process.calls[0][1][3], 16000)
+    assert received.lanes[0].samples[0, 0] == 0.25
+    source.unlink()
+    source.symlink_to(a)
+    _write_project(window.stage.project, "music_vocals")
+    window._process_finished(0, QProcess.ExitStatus.NormalExit)
+    window.open_path.assert_called_once_with(tmp_path / "试听.bvr", keep_input=True)
 
 
 def test_window_parses_child_progress_and_keeps_error_lines(
