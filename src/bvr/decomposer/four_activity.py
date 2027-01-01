@@ -7,8 +7,10 @@ from itertools import combinations
 import numpy as np
 
 from ..audio import normalize_level
-from .activity_identity import holds_identity
+from ..separation.pair_activity import valid_pair_activity
+from .activity_identity import _positions, holds_identity
 from .context import _DecomposerContext
+from .replacement_guards import anonymous_group
 from .types import _SpeechCandidate
 
 
@@ -31,8 +33,31 @@ def explains(audio: np.ndarray, signals: np.ndarray, rate: int) -> bool:
     )
 
 
+def _simultaneous_samples(
+    first: np.ndarray, second: np.ndarray, shared: np.ndarray, rate: int
+) -> int:
+    """两路逐采样相对功率的较小值，不能靠交替发言在长窗中凑出重叠。"""
+    common = np.minimum(first, second)
+    common[~shared] = 0
+    # 10 ms 内平均以容忍过零点。单点最多贡献峰值功率，脉冲不能填满一窗。
+    starts = np.arange(0, len(common), round(0.01 * rate))
+    active = np.add.reduceat(np.minimum(common, 1), starts) > 0.01 * np.diff(
+        np.r_[starts, len(common)]
+    )
+    # 仅计交集内两人确实有声的采样，沿用语音保护的 -40 dB 功率下限。
+    counts = np.add.reduceat(common > 1e-4, starts, dtype=np.intp)
+    return int(counts[active].sum())
+
+
 def _pairs_supported(
-    y: np.ndarray, labels: np.ndarray, centers: np.ndarray, hop: float, rate: int
+    y: np.ndarray,
+    labels: np.ndarray,
+    centers: np.ndarray,
+    hop: float,
+    rate: int,
+    *,
+    shared: np.ndarray | None = None,
+    centered: np.ndarray | None = None,
 ) -> bool:
     """核对 VAD 标签里单人轨和每个两人组合轨的活动是否符合预期喵。"""
     count = len(y)
@@ -59,6 +84,20 @@ def _pairs_supported(
     )
     power = np.mean(y[:, positions] ** 2, axis=-1)
     audible = (power > 0.01 * power.max(axis=1, keepdims=True)) & (singles.sum(-1) == 1)
+    if shared is not None:
+        if centered is None:
+            return False
+        # 直流偏置可能在原轨造成伪重叠，去均值也可能填满原本的零。
+        # 同一采样点只取原声与送入活动模型的信号都能证实的功率。
+        relative = np.full(y.shape, np.inf)
+        centered_power = np.mean(centered[:, positions] ** 2, axis=-1)
+        for waveform, frames in ((y, power), (centered, centered_power)):
+            peaks = frames.max(axis=1, keepdims=True)
+            if not np.isfinite(peaks).all() or np.any(peaks <= 0):
+                return False
+            data = np.square(waveform, dtype=np.float64) / peaks
+            np.minimum(relative, data, out=relative)
+        primary = np.argmax(singles.sum(axis=1), axis=1)
     for k, (i, j) in enumerate(pairs):
         both = audible[i] & audible[j]
         # 混音和该 pair 的标签都要同时给出 >= 2 个声源，才算真重叠。
@@ -67,6 +106,19 @@ def _pairs_supported(
         )
         if evidence.sum() * hop < 0.32 or evidence.sum() < 0.70 * both.sum():
             return False
+        if shared is not None:
+            # 不同推理的槽号可以变化，只在原采样时钟上求同一对子轨的交集。
+            evidence &= (singles[i, :, primary[i]] != 0) & (
+                singles[j, :, primary[j]] != 0
+            )
+            mask = np.zeros(y.shape[1], dtype=bool)
+            mask[_positions(y.shape[1], centers[evidence], round(rate * hop))] = True
+            shared[k] &= mask
+            if (
+                _simultaneous_samples(relative[i], relative[j], shared[k], rate)
+                < 0.32 * rate
+            ):
+                return False
     return True
 
 
@@ -76,30 +128,49 @@ def supports_activity(
     candidates: list[_SpeechCandidate],
     *,
     check_embedding: bool = True,
+    strict: bool = False,
 ) -> bool:
     """用 diarizer 的本地活动检测验证候选们的重叠语音，并可选核对声纹喵。"""
     diarizer = engine._diarizer
-    if diarizer is None:
+    if diarizer is None or (
+        strict
+        and (
+            len(candidates) not in (4, 5)
+            or not anonymous_group(engine, mix, candidates)
+        )
+    ):
         return False
     y = np.stack([c.audio for c in candidates])
     pairs = combinations(range(len(y)), 2)
     # 一次送入混音、所有单轨以及所有两人组合，各做归一化。
     clips = [normalize_level(v) for v in (mix, *y, *(y[i] + y[j] for i, j in pairs))]
     rate = engine.sample_rate
+    shared = centered = None
+    if strict:
+        if any(not np.isfinite(a).all() or not np.any(a) for a in clips):
+            return False
+        centered = np.stack(clips[1 : 1 + len(y)])
+        shared = np.ones((len(clips) - len(y) - 1, len(mix)), dtype=bool)
     # 0 和 0.8 秒两个 offset 都要通过，避免偏移带来的偶然结果。
     for offset in (0, round(0.8 * rate)):
         data = diarizer.local_activity(clips, offset)
-        if data is None:
+        if data is None or (
+            strict and not valid_pair_activity(data, len(clips), len(mix), offset)
+        ):
             return False
         labels, centers, hop = data
-        if not _pairs_supported(y, labels, centers, hop, rate):
+        if strict:
+            centers = centers.astype(np.intp, copy=False)
+        if not _pairs_supported(
+            y, labels, centers, hop, rate, shared=shared, centered=centered
+        ):
             return False
         # 声纹身份只在第一个 offset 上核对一次，省点时间。
         if (
             check_embedding
             and offset == 0
             and not holds_identity(
-                engine, candidates, labels[1 : 1 + len(y)], centers, hop
+                engine, candidates, labels[1 : 1 + len(y)], centers, hop, strict=strict
             )
         ):
             return False
