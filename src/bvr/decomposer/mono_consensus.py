@@ -25,6 +25,7 @@ from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
 from .overlap_complement import recover_complement, retry_quiet_overlap
+from .pair_refresh import propose_pair, refresh_pair
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
@@ -63,6 +64,31 @@ def recover_mono(
     if normal is not None or not engine.config.refine_crowded_speech:
         return normal
     return recover_subsets(engine, x, old)
+
+
+def recover_verified_pair(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    old: list[_SpeechCandidate],
+    residual: np.ndarray,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """仅在整组恢复、轮次和额外说话人拆分均未采用时，复核已输出的两人。"""
+    if len(old) != 2:
+        return None
+    norm = float(np.linalg.norm(x))
+    ratio = float(np.linalg.norm(residual)) / max(norm, 1e-12)
+    try:
+        pair = propose_pair(engine, x, old, residual, norm, ratio)
+        if pair is None:
+            return None
+        aligned = _align_replacement(
+            engine, x, old, pair, ratio, norm, recovered_triple=False
+        )
+        if aligned is None:
+            return None
+        return refresh_pair(engine, x, old, aligned[0], residual, ratio, norm)
+    except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+        return None
 
 
 def _recover_sources(
@@ -192,7 +218,9 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
     )
 
 
-def _align_replacement(engine, x, old, candidates, old_ratio, norm, *, recovered_triple):
+def _align_replacement(
+    engine, x, old, candidates, old_ratio, norm, *, recovered_triple
+):
     """按现有轨序对齐替代组，核对覆盖，保留可靠的原轨，再复算实际残差。"""
     rate = engine.sample_rate
     empty = np.zeros_like(x)

@@ -144,3 +144,19 @@ def test_one_ambiguous_short_music_tag_cannot_discard_two_verified_readers(tmp_p
     assert not stems[order[1]][round(2.05 * 16000) : round(2.63 * 16000)].any()
     assert si_sdr(stems[order[1]][-1600:], refs[1][-1600:]) > 14
     assert np.linalg.norm(mix - sum(stems) - background) < 0.015 * np.linalg.norm(mix)
+
+
+@pytest.mark.integration
+def test_anonymous_pair_restores_the_quiet_end_of_a_sentence(tmp_path):
+    """独立实录中，一人的句尾原来留在背景，另一人已经分清。"""
+    mix, refs, tracks, stems, order, background = export_case(
+        tmp_path, 2, 15, "BVR_LIBRIMIX_NEXT_TEST_SOURCES"
+    )
+    strong, quiet = order
+    assert si_sdr(stems[strong], refs[0]) > 19
+    assert si_sdr(stems[quiet], refs[1]) > 13
+    assert "sepformer:corroborated_pair" in ",".join(tracks[quiet].notes)
+    assert "sepformer:corroborated_pair" not in ",".join(tracks[strong].notes)
+    tail = slice(5 * 16000, 6 * 16000)
+    assert si_sdr(stems[quiet][tail], refs[1][tail]) > 8
+    assert np.linalg.norm(mix - sum(stems) - background) < 0.01 * np.linalg.norm(mix)

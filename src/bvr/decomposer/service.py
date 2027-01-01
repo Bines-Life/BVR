@@ -78,11 +78,12 @@ from .gating import GatingMixin
 from .identity_review import review_tracks
 from .master_mix import master_tracks
 from .mix_stems import remix_tracks
-from .mono_consensus import recover_mono
+from .mono_consensus import recover_mono, recover_verified_pair
 from .music_first import MusicFirstMixin
 from .music_overlap import recover_music_overlap
 from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .noise_reduction import refine_noisy_stems
+from .pair_refresh import PARTIAL_ORIGIN as PARTIAL_PAIR_ORIGIN
 from .partial_music import partial_music_dialogue
 from .program_dialogue import separate_program_dialogue
 from .project_metadata import ProjectMetadataMixin
@@ -710,6 +711,12 @@ class Decomposer(
             split = split_mixed_turn(self, mixture_scaled, candidates)
             if split is not None:
                 candidates, residual_scaled = split
+            elif mono is None:
+                pair = recover_verified_pair(
+                    self, mixture_scaled, candidates, residual_scaled
+                )
+                if pair is not None:
+                    candidates, residual_scaled = pair
         self._progress_update("speech", 0.86, "正在分离对话与歌声")
         vocal = recover_vocal_dialogue(
             self, master, mixture_scaled, gain, candidates, residual_scaled
@@ -792,6 +799,10 @@ class Decomposer(
             if music_first.unresolved_overlap:
                 speech_warnings.append(SPEECH_IN_BACKGROUND)
         warnings = list(speech_warnings)
+        if SPEECH_IN_BACKGROUND not in warnings and any(
+            PARTIAL_PAIR_ORIGIN in c.origins for c in candidates
+        ):
+            warnings.append(SPEECH_IN_BACKGROUND)
         if self._blind_separation_warning:
             warnings.append(self._blind_separation_warning)
         if self._gallery_warning:
