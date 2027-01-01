@@ -493,6 +493,146 @@ def test_stream_uses_shorter_vad_defaults_and_allows_overrides(backend):
     assert stream._offset_ms == 500
 
 
+def test_stream_vad_gain_rejects_bad_options_before_loading(backend, monkeypatch):
+    check = Mock()
+    monkeypatch.setattr("bvr.asr.service.verify_stream_vad", check)
+    engine = Transcriber()
+    for value in (
+        False,
+        True,
+        np.bool_(True),
+        0,
+        -1,
+        3,
+        32,
+        4.0,
+        "4",
+        None,
+        np.timedelta64(4, "ms"),
+    ):
+        with pytest.raises(ValueError, match="vad_gain"):
+            engine.open_stream(vad_gain=value)
+    check.assert_not_called()
+    engine._vad.new_detector.assert_not_called()
+    assert not engine._stream_semantic_loaded
+
+
+@pytest.mark.parametrize("gain", [1, 2, np.uint64(4), 8, 16])
+def test_stream_vad_gain_only_changes_detection(backend, gain):
+    engine = Transcriber(stream_semantic=False)
+    native = engine._vad.new_detector.return_value
+    native.empty.return_value = True
+    native.is_speech_detected.return_value = True
+    stream = engine.open_stream(vad_gain=gain, offset_ms=500)
+    if gain == 1:
+        assert stream._vad is native
+    gate = Mock(max_trailing_samples=512)
+    gate.accept.return_value = None
+    stream._semantic_gate = gate
+    original = np.repeat(
+        np.array([0.015625, -0.25, 0.375, -1.0, 1.1, -0.03125], "f"), 512
+    )[:-7]
+    pcm = original.copy()
+    assert stream.accept(pcm[:301]) == ()
+    assert stream.accept(pcm[301:]) == ()
+    assert stream.activity.speech_detected
+    assert stream.activity.started_ms == 500
+    np.testing.assert_array_equal(pcm, original)
+    tagged = np.concatenate([c.args[0] for c in gate.accept.call_args_list])
+    np.testing.assert_array_equal(tagged, original[: 5 * 512])
+    pcm.fill(0)  # 调用方可复用输入缓冲。
+    boosted = np.pad(original, (0, 7)).reshape(-1, 512)
+    boosted *= np.minimum([16, 4, 2, 1, 1, 16], int(gain))[:, None]
+    native.front = SimpleNamespace(start=0, samples=boosted.ravel())
+    native.empty.side_effect = [False, True]
+    (row,) = stream.flush()
+    assert (row.start_ms, row.end_ms) == (500, 500 + round(len(original) / 16))
+    assert stream.flush() == ()
+    calls = native.accept_waveform.call_args_list
+    np.testing.assert_array_equal([c.args[0] for c in calls], boosted)
+    decoded = backend.create_stream.return_value.accept_waveform.call_args.args[1]
+    np.testing.assert_array_equal(decoded, original)
+
+
+@pytest.mark.parametrize("trailing", [0, 3])
+def test_vad_gain_replays_original_samples_after_cut(backend, monkeypatch, trailing):
+    """原生硬切预热和语义切点后的重放都必须重新走同一增益，解码一次原声。"""
+    engine = Transcriber(stream_semantic=False)
+    vad = engine._vad.new_detector.return_value
+    monkeypatch.setattr("bvr.asr.stream.sherpa_onnx.VoiceActivityDetector", Mock)
+    stream = engine.open_stream(vad_gain=4, max_speech_seconds=1.6)
+    received, ready = [], []
+    vad.current_segment = SimpleNamespace(start=0)
+    vad.accept_waveform.side_effect = received.append
+    vad.is_speech_detected.return_value = True
+    vad.empty.side_effect = lambda: not ready
+    vad.pop.side_effect = ready.clear
+    vad.reset.side_effect = received.clear
+
+    def expose():
+        ready.append(True)
+        vad.front = SimpleNamespace(start=0, samples=np.concatenate(received))
+
+    vad.flush.side_effect = expose
+    if trailing:
+        gate = Mock(max_trailing_samples=trailing * 512)
+        gate.accept.side_effect = (
+            [None] * 49
+            + [SemanticCut(SemanticCutKind.BACKGROUND, trailing_samples=trailing * 512)]
+            + [None] * 5
+        )
+        stream._semantic_gate = gate
+    x = np.linspace(-0.15, 0.15, 55 * 512, dtype=np.float32)
+    split = (50 - trailing) * 512
+    (a,) = stream.accept(x)
+    vad.reset.assert_called_once_with()
+    start = split if trailing else split - 32 * 512
+    np.testing.assert_array_equal(np.concatenate(received), x[start:] * 4)
+    (b,) = stream.flush()
+    assert stream._vad is vad
+    assert (a.start_ms, a.end_ms, b.start_ms, b.end_ms) == (
+        0,
+        split // 16,
+        split // 16,
+        len(x) // 16,
+    )
+    calls = backend.create_stream.return_value.accept_waveform.call_args_list
+    np.testing.assert_array_equal(calls[0].args[1], x[:split])
+    np.testing.assert_array_equal(calls[1].args[1], x[split:])
+
+
+def test_vad_gain_wraparound_and_reset_are_sample_exact(backend, monkeypatch):
+    from bvr.asr._stream_gain import LevelDetector
+
+    monkeypatch.setattr(
+        "bvr.asr._stream_gain.detector_buffer_seconds", lambda config: 1
+    )
+    engine = Transcriber(stream_semantic=False)
+    native = engine._vad.new_detector.return_value
+    detector = LevelDetector(native, SimpleNamespace(sample_rate=1600), 4)
+    x = np.linspace(0, 0.25, 4 * 512, dtype=np.float32)
+    for frame in x.reshape(-1, 512):
+        detector.accept_waveform(frame)
+
+    def read(start, size):
+        native.front = SimpleNamespace(start=start, samples=np.zeros(size, "f"))
+        return detector.front.samples
+
+    stored = read(1501, 530)
+    np.testing.assert_array_equal(stored, x[1501:2031])
+    np.testing.assert_array_equal(read(448, 1600), x[448:])
+    assert not len(read(2048, 0))
+    for start, length in ((-1, 1), (447, 2), (2048, 1), (True, 1), (501.5, 2)):
+        with pytest.raises(ModelError, match="VAD"):
+            read(start, length)
+    detector.reset()
+    with pytest.raises(ModelError, match="VAD"):
+        read(0, 1)
+    detector.accept_waveform(-x[:512])
+    np.testing.assert_array_equal(read(0, 512), -x[:512])
+    np.testing.assert_array_equal(stored, x[1501:2031])
+
+
 def _continuous_stream(cap=8.0):
     stream = Transcriber().open_stream(
         track_id="mic", speaker_id="alice", offset_ms=197, max_speech_seconds=cap

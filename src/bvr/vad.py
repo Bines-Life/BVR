@@ -25,6 +25,11 @@ class SpeechSegment:
         return self.start_sample / sample_rate, self.end_sample / sample_rate
 
 
+def detector_buffer_seconds(config: EngineConfig) -> int:
+    """原生检测器与流式增益的原始音频缓冲采用同一容量。"""
+    return max(30, int(config.max_speech_seconds * 4))
+
+
 class SileroSegmenter:
     """封装 Silero VAD 检测器，把音频切成语音段喵。"""
 
@@ -75,7 +80,7 @@ class SileroSegmenter:
         )
         return sherpa_onnx.VoiceActivityDetector(
             vad_config,
-            buffer_size_in_seconds=max(30, int(active.max_speech_seconds * 4)),
+            buffer_size_in_seconds=detector_buffer_seconds(active),
         )
 
     def segments(

@@ -14,6 +14,7 @@ from .._audio_clock import offset_millis, seconds
 from .._options import boolean
 from ..timeline import Utterance
 from ._onset import OnsetHistory
+from ._stream_gain import LevelDetector
 from .activity import SemanticActivityGate, SemanticCut
 
 # 流式输入统一按 16 kHz 采样点计数。
@@ -187,6 +188,8 @@ class TranscriptionStream:
         self._end_activity(self._received, spans)
         self._vad.flush()
         captions = tuple(self._drain(natural=True))
+        if isinstance(self._vad, LevelDetector):
+            self._vad = self._vad.native
         if self._onset is not None:
             self._onset.clear()
         self._activity = SpeechActivity(
@@ -314,11 +317,13 @@ class TranscriptionStream:
         ]
         self._vad.flush()
         self._end_activity(cut_sample, spans)
+        # 增益层只改变检测电平。原生 flush 后仍需重置和预热。
+        native = self._vad.native if isinstance(self._vad, LevelDetector) else self._vad
         captions = self._drain(
             limit_sample=cut_sample,
             at_limit=at_limit,
             restart_native=not trailing
-            and isinstance(self._vad, sherpa_onnx.VoiceActivityDetector),
+            and isinstance(native, sherpa_onnx.VoiceActivityDetector),
         )
         if self._onset is not None:
             # 已消费的上下文只用于预热 VAD，不能作为新段的起音。
