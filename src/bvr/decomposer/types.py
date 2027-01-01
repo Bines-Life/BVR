@@ -144,6 +144,7 @@ class _MusicFirstState:
     soundtrack_residual_copies: tuple[tuple[float, float], ...] = ()
     soundtrack_returned_words: tuple[tuple[float, float], ...] = ()
     soundtrack_role_models: tuple[str, ...] = ()
+    mixture_labels_valid: bool = False
 
 
 @dataclass

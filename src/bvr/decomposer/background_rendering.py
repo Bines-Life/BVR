@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 import numpy as np
 
@@ -31,6 +31,7 @@ from .audio_ops import (
 )
 from .background_evidence import supported_regions
 from .context import _DecomposerContext
+from .music_gap_warning import MusicGapAnalyzer, missed_dialogue
 from .types import (
     _RenderedTrack,
 )
@@ -150,6 +151,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
         duration: float,
         *,
         reconstruction_dc: float | None = None,
+        speech_tracks: Sequence[_RenderedTrack] = (),
     ) -> tuple[list[_RenderedTrack], list[str]]:
         """根据残差和语义帧生成背景、音乐、动物、环境等轨道，返回轨道列表与告警喵。"""
         cfg = self.config
@@ -197,6 +199,7 @@ class BackgroundRenderingMixin(_DecomposerContext):
         mixture_frames: list[SoundscapeFrame] = []
         regions: list[EventRegion] = []
         music_regions: list[EventRegion] = []
+        residual_labels_valid = False
         self._progress_update("background", 0.05, "正在分析背景成分")
 
         def frame_progress(low: float, high: float):
@@ -212,7 +215,16 @@ class BackgroundRenderingMixin(_DecomposerContext):
             return report
 
         if self._semantic is not None:
-            analyzer = SoundscapeAnalyzer(
+            analyzer_type = (
+                MusicGapAnalyzer
+                if music_first is not None
+                and cfg.single == "all"
+                and speech_tracks
+                and music_first.route == "turn_grouping"
+                and music_first.mixture_labels_valid
+                else SoundscapeAnalyzer
+            )
+            analyzer = analyzer_type(
                 self._semantic,
                 window_seconds=cfg.event_window_seconds,
                 hop_seconds=cfg.event_hop_seconds,
@@ -229,6 +241,9 @@ class BackgroundRenderingMixin(_DecomposerContext):
                 analyzer.frames(residual_scaled, self.sample_rate)
                 if has_background
                 else []
+            )
+            residual_labels_valid = (
+                isinstance(analyzer, MusicGapAnalyzer) and analyzer.labels_valid
             )
             # 残差事件的置信度门限比原混音放松一些，但下限保底 0.20
             threshold = max(0.20, cfg.event_threshold * 0.8)
@@ -533,6 +548,11 @@ class BackgroundRenderingMixin(_DecomposerContext):
             self.sample_rate,
             gain,
             cfg.min_speaker_track_seconds,
+        ) or (
+            residual_labels_valid
+            and missed_dialogue(
+                self, speech_tracks, frames, mixture_scaled, residual_scaled, gain
+            )
         ):
             warnings.append(SPEECH_IN_BACKGROUND)
         # music-first 还有未归类的人声区间，也提醒一下
