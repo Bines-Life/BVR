@@ -54,6 +54,10 @@ def scene(monkeypatch):
     engine._semantic = Mock()
     engine._semantic.probabilities.return_value = {"Speech": 0.95}
     engine._blind_separator = object()
+    engine._pair_separator = SimpleNamespace(
+        has_local_weights=True,
+        separate_cached=Mock(side_effect=lambda y: np.stack([y, np.zeros_like(y)])),
+    )
     engine._wideband = SimpleNamespace(has_local_weights=True)
     engine._analyze_candidate = _track
     engine._speech_probability = Mock(return_value=0.95)
@@ -86,8 +90,26 @@ def test_first_accepted_trio_can_expose_a_fourth_person(scene):
     engine, x, old, remaining, _current, waves = scene
     result, rem = mono_consensus.recover_mono(engine, x, old, remaining)
     assert len(result) == 4
-    assert result[0].origins == (four_dialogue.ORIGIN, "mono:protected_anchor")
-    assert all(c.origins == (four_dialogue.ORIGIN,) for c in result[1:])
+    assert result[0].origins == (
+        four_dialogue.ORIGIN,
+        "mono:pair_isolation_checked",
+        "mono:protected_anchor",
+    )
+    assert all(
+        c.origins == (four_dialogue.ORIGIN, "mono:pair_isolation_checked")
+        for c in result[1:]
+    )
+    assert engine._pair_separator.separate_cached.call_count == 8
+    rendered = engine._speech_rendered_tracks(result, 1.0, 3.0)
+    assert len(rendered) == 4
+    for track in rendered:
+        assert {
+            "convtasnet-libri2mix-16k",
+            "convtasnet-libri3mix-16k",
+            "sepformer-libri3mix",
+        } <= set(track.models)
+        assert not track.identity_review_eligible
+        assert "mono:pair_isolation_checked" in track.notes[0]
     assert four_dialogue.recursive_images.call_args.kwargs == {"local_only": True}
     assert engine._diarizer.local_activity.call_count == 4
     np.testing.assert_array_equal(np.stack([v.audio for v in result]), waves)
@@ -308,3 +330,75 @@ def test_do_not_trust_audio_outside_declared_spans(scene, which):
     output = (accepted, x - sum(c.audio for c in accepted))
     assert trio_challenge.challenge_trio(e, x, old, rem, current, output) is None
     four_dialogue.recursive_images.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "width,attenuation", [(20, 1.0), (40, 1.0), (120, 1.0), (320, 0.5), (600, 0.2)]
+)
+def test_reject_a_missing_word_even_if_the_rest_reconstructs(scene, width, attenuation):
+    engine, _, _, _, current, original = scene
+    proposed = original.copy()
+    # An independent word belongs to B. D is silent then, while A and C are active.
+    section = slice(round(2.1 * RATE), round(2.1 * RATE) + 16 * width)
+    proposed[1, section] = proposed[3, section] = 0
+    current[1].audio[section] = original[1, section] * attenuation
+    current[2].audio[section] = original[2, section]
+    x = sum(c.audio for c in current)
+    old = [_track(c.audio * 0.5, BLIND) for c in current]
+    four_dialogue.recursive_images.return_value = proposed[[2, 3, 1, 0]]
+    output, remaining = mono_consensus.recover_mono(engine, x, old, x * 0.5)
+    assert len(output) == 3 and all(
+        o is c for o, c in zip(output, current, strict=True)
+    )
+    np.testing.assert_array_equal(remaining, 0)
+
+
+@pytest.mark.parametrize("n", [1, 16, 80])
+def test_two_brief_clicks_cannot_imply_speaking_together(scene, n):
+    *_, waves = scene
+    b, d = waves[:2].copy()
+    b[:RATE] = 0
+    d[RATE:] = 0
+    for at in (RATE // 5, 3 * RATE // 5):
+        b[at : at + n] = d[at : at + n] = 0.16
+    assert not four_challenge._local_overlap(b + d, b, d, RATE)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["absent", "incomplete", "empty", "nonfinite", "corrupt", "unavailable", "extra"],
+)
+def test_independent_pair_failure_keeps_three_and_never_downloads(scene, failure):
+    engine, x, old, rem, candidates, _ = scene
+    pair = engine._pair_separator
+
+    def read(y):
+        if failure == "corrupt":
+            raise OSError("invalid local estimate")
+        if failure == "empty":
+            return None
+        result = np.stack((y, y * 0))
+        if failure == "nonfinite":
+            result[:, len(y) // 3] = np.nan
+        if failure == "incomplete":
+            return result[:, :-1]
+        if failure == "extra":
+            # The offset changes the padded length. Align the same utterance in both views.
+            start = round(0.8 * RATE) if len(y) > len(x) else 0
+            split = slice(start + RATE, start + RATE + 1600)
+            result[1, split] = 0.15 * y[split]
+            result[0, split] -= result[1, split]
+        return result
+
+    pair.separate_cached.side_effect = read
+    if failure == "absent":
+        engine._pair_separator = None
+    if failure == "unavailable":
+        pair.has_local_weights = False
+    tracks, remaining = mono_consensus.recover_mono(engine, x, old, rem)
+    assert len(tracks) == 3 and all(
+        c is o for c, o in zip(candidates, tracks, strict=True)
+    )
+    if failure in ("absent", "unavailable"):
+        four_dialogue.recursive_images.assert_not_called()
+    np.testing.assert_array_equal(remaining, x - sum(c.audio for c in candidates))

@@ -13,6 +13,7 @@ from .context import _DecomposerContext
 from .four_activity import explains, supports_activity
 from .four_dialogue import recover_four
 from .guide_coverage import accounted_speech
+from .mixed_coverage import PAIR_CHECKED, RESTORED_BAND, protect_mixed, single_voice
 from .music_first_turns import _signal_residual_ratio
 from .protected_anchor import protect_anchor
 from .recursive_four import affinity
@@ -47,7 +48,11 @@ def _local_overlap(
         power = (new * new).sum(1)
         supported &= dot >= 0.5 * power
         supported &= dot >= 0.5 * np.sqrt(power * (difference * difference).sum(1))
-    hits = starts[supported & (shared.sum(1) > 0.01)]
+    # 防止少量共同脉冲充当一个同响窗。至少有两个 10 ms 计量窗所需的样本。
+    blocks = (width * shared).reshape(len(starts), 8, -1)
+    strong = np.minimum(blocks, 1).mean(2) > 0.01
+    occupied = ((blocks > 1e-4) & strong[:, :, None]).sum((1, 2))
+    hits = starts[supported & (shared.sum(1) > 0.01) & (occupied >= round(0.02 * rate))]
     return bool(len(hits) and hits[-1] - hits[0] >= width)
 
 
@@ -90,6 +95,9 @@ def challenge_four(
     accepted: list[_SpeechCandidate],
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """额外的四人结果还须解释已通过的三人结果，保留可靠的原声和顺序。"""
+    pair = engine._pair_separator
+    if pair is None or not pair.has_local_weights:
+        return None
     attempt = recover_four(engine, x, old, local_only=True)
     if attempt is None:
         return None
@@ -105,17 +113,38 @@ def challenge_four(
     if protected is None:
         return None
 
+    actual = np.stack([c.audio for c in proposed])
+    actual[anchor] = protected
+    last = protect_mixed(
+        x, before, actual, anchor, rate=rate, fade_ms=engine.config.fade_ms
+    )
+    if last is None:
+        return None
+    actual[3] = last
+    changed = not np.array_equal(last, proposed[3].audio)
     result = []
+    witnesses = []
     for i, c in enumerate(proposed):
-        audio = protected if i == anchor else c.audio
+        audio = actual[i]
+        prior = before[i] if i < len(before) else np.zeros_like(audio)
+        primary = single_voice(pair, audio, prior, rate)
+        if primary is None:
+            return None
+        witnesses.append(primary)
+        origins = (*c.origins, PAIR_CHECKED)
         spans = [(lo, hi) for lo, hi, _ in c.clips]
         if i == anchor:
+            origins = (*origins, "mono:protected_anchor")
             # 只保留已验证的同人片段，不能把旧混合轨回填到任一单人轨。
             spans = merge_intervals(
                 [*spans, *((lo, hi) for lo, hi, _ in accepted[i].clips)]
             )
-            if not consistent_role(engine, audio, "speech", strict=True):
-                return None
+        if i == 3 and changed:
+            origins = (*origins, RESTORED_BAND)
+        if (i == anchor or (i == 3 and changed)) and not consistent_role(
+            engine, audio, "speech", strict=True
+        ):
+            return None
         score = finite_real(
             engine._speech_probability(normalize_level(audio)), "speech confidence"
         )
@@ -126,19 +155,26 @@ def challenge_four(
             replace(
                 c,
                 audio=audio,
-                origins=(*c.origins, "mono:protected_anchor")
-                if i == anchor
-                else c.origins,
+                origins=origins,
                 embedding=engine._embed_track(audio, spans),
                 clips=tuple((lo, hi, score) for lo, hi in spans),
                 confidence=score,
             )
         )
-    actual = np.stack([c.audio for c in result])
     zero = np.zeros_like(x)
     if (
         _anchor(before, actual, rate) != anchor
         or not explains(x, actual, rate)
+        or protect_mixed(
+            x,
+            before,
+            actual,
+            anchor,
+            rate=rate,
+            fade_ms=engine.config.fade_ms,
+            witnesses=np.stack(witnesses),
+        )
+        is None
         or not accounted_speech(old, result, zero, zero, rate)
         or not supports_activity(engine, x, result, strict=True)
     ):
