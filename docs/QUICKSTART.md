@@ -344,12 +344,12 @@ timeline = asr.transcribe_project("project/")
 
 ### 在新环境中安装
 
-宿主无需源码。下载与选定提交对应的 `bvr-dist` 构建产物，解压并核对 wheel 的 SHA-256。不同开发提交可能同为 `0.7.0`。在仓库外用新虚拟环境安装，检查导入路径和需要的接口。
+宿主无需源码。从 [v0.8.0 发布页](https://github.com/Bines-Life/BVR/releases/tag/v0.8.0) 下载 wheel，或解压与选定提交对应的 `bvr-dist` 构建产物，核对 wheel 的 SHA-256。在仓库外用新虚拟环境安装，检查导入路径和需要的接口。
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install "./bvr-0.7.0-py3-none-any.whl[sepformer]"
+python -m pip install "./bvr-0.8.0-py3-none-any.whl[sepformer]"
 python -m pip check
 python -I -c "import bvr; from bvr import BVRPipeline; from bvr.asr import ordered_utterances; print(bvr.__file__)"
 ```

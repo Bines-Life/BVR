@@ -12,16 +12,16 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 
 ## 1. 安装与自检
 
-开发中的提交可能共用版本号和文件名，例如 `bvr-0.7.0-py3-none-any.whl`。给 Bines 交付时，请一起记录**完整提交 SHA、实际交付的 wheel 的 SHA-256、Python 版本和所选依赖**。仅看 `bvr --version` 无法判断是否包含 `BVRPipeline` 和常驻进程。
+从 [v0.8.0 发布页](https://github.com/Bines-Life/BVR/releases/tag/v0.8.0) 下载 `bvr-0.8.0-py3-none-any.whl`。开发中的提交可能共用版本号和文件名。给 Bines 交付时，请一起记录**完整提交 SHA、实际交付的 wheel 的 SHA-256、Python 版本和所选依赖**。仅看 `bvr --version` 无法判断是否包含 `BVRPipeline` 和常驻进程。
 
 ### 拿到与提交对应的 wheel
 
 - **从 CI 下载**。在 GitHub Actions 选择与目标提交 SHA 相同的 `ci` 运行。`package` 成功后，从 `bvr-dist` 解压 wheel。该构建产物保留 30 天。Release 中的同名文件可能来自较早的提交。
-- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例提交含本页的联合流水线、字幕排序、未归属对白复核、双人分离试验接口、流式起音恢复和常驻进程。部署其他修订时请更换 `REV`。
+- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例要求本地仓库已有 `v0.8.0` 标签。部署其他修订时请将 `REV` 设为目标提交的完整 SHA。
 
 ```bash
 set -e
-REV=22426c783c3713ba1cbdc5aa62b6f97eef2a334d
+REV=$(git rev-parse --verify 'refs/tags/v0.8.0^{commit}')
 OUT=$(mktemp -d)
 mkdir "$OUT/src"
 git archive --format=tar --output="$OUT/source.tar" "$REV"
@@ -41,25 +41,25 @@ printf '构建目录 %s\n' "$OUT"
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip hash bvr-0.7.0-py3-none-any.whl
+python -m pip hash bvr-0.8.0-py3-none-any.whl
 ```
 
 确认输出中的 `--hash=sha256:…` 与构建方给出的值相同，再按需要安装。以下两种安装命令任选其一。
 
 ```bash
 # 多人重叠分离
-python -m pip install "./bvr-0.7.0-py3-none-any.whl[sepformer]"
+python -m pip install "./bvr-0.8.0-py3-none-any.whl[sepformer]"
 
 # 基础安装
-python -m pip install ./bvr-0.7.0-py3-none-any.whl
+python -m pip install ./bvr-0.8.0-py3-none-any.whl
 ```
 
-wheel 包含 Python 代码和命令行入口。PyAV、NumPy、SciPy、SoundFile、sherpa-onnx、ONNX Runtime 等依赖由 pip 按平台安装。目标机断网时，先在匹配目标系统、架构和 Python 版本的联网环境中备好依赖，例如 `python -m pip download --only-binary=:all: -d packages "./bvr-0.7.0-py3-none-any.whl[sepformer]"`。把 `packages` 一起复制过去，在安装命令的 `install` 后加 `--no-index --find-links packages`。模型权重另外准备。
+wheel 包含 Python 代码和命令行入口。PyAV、NumPy、SciPy、SoundFile、sherpa-onnx、ONNX Runtime 等依赖由 pip 按平台安装。目标机断网时，先在匹配目标系统、架构和 Python 版本的联网环境中备好依赖，例如 `python -m pip download --only-binary=:all: -d packages "./bvr-0.8.0-py3-none-any.whl[sepformer]"`。把 `packages` 一起复制过去，在安装命令的 `install` 后加 `--no-index --find-links packages`。模型权重另外准备。
 
-如果目标提交已能从 GitHub 访问，且机器有 Git 和网络，也可以在新环境中直接安装该提交。
+有 Git 和网络时，也可以在新环境中直接安装发布标签对应的版本。
 
 ```bash
-python -m pip install "bvr[sepformer] @ git+https://github.com/Bines-Life/BVR.git@dbfa858cccbd3b10ce43fe3a909e502ed9d8f039"
+python -m pip install "bvr[sepformer] @ git+https://github.com/Bines-Life/BVR.git@v0.8.0"
 ```
 
 ### 不加载模型的自检
