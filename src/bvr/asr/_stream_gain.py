@@ -15,9 +15,6 @@ from ..vad import detector_buffer_seconds
 
 
 def stream_vad_gain(value: SupportsIndex) -> int:
-    # MaskedArray 的 __index__ 会直接暴露被掩码隐藏的整数。
-    if np.ma.is_masked(value):
-        raise ValueError("vad_gain 不能是被掩码隐藏的值")
     gain = integer(value, "vad_gain")
     if gain not in (1, 2, 4, 8, 16):
         raise ValueError("vad_gain 须为整数 1、2、4、8 或 16")

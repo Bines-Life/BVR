@@ -15,6 +15,12 @@ def integer(value: SupportsIndex, name: str) -> int:
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} 必须是整数")  # noqa: TRY004
     try:
+        # 0 维整数被掩码遮住后，__index__ 仍能读出底值。仅检查 NumPy
+        # 掩码数组，避免在宿主的其他 SupportsIndex 对象上访问私有属性。
+        if isinstance(value, np.ma.MaskedArray) and (
+            value.ndim != 0 or np.ma.is_masked(value)
+        ):
+            raise ValueError(f"{name} 必须是有效的整数标量")
         return operator.index(value)
     except TypeError as exc:
         raise ValueError(f"{name} 必须是整数") from exc

@@ -381,6 +381,39 @@ def test_integer_offset_is_serializable_and_checked_before_loading(backend):
             TranscriptionStream(Mock(), Mock(), offset_ms=value)
 
 
+@pytest.mark.parametrize("hidden", [0, np.uint64(2**64 - 1)])
+def test_masked_offset_never_uses_the_underlying_clock(backend, hidden):
+    engine = Transcriber()
+    offset = np.ma.array(hidden, mask=True)
+    with pytest.raises(ValueError, match="offset_ms"):
+        engine.transcribe("not-read.wav", offset_ms=offset)
+    with pytest.raises(ValueError, match="offset_ms"):
+        engine.open_stream(offset_ms=offset)
+    with pytest.raises(ValueError, match="offset_ms"):
+        TranscriptionStream(Mock(), Mock(), offset_ms=offset)
+    engine._vad.new_detector.assert_not_called()
+    offset.mask = False
+    (line,) = engine.transcribe((np.ones(16000), 16000), offset_ms=offset)
+    assert json.loads(json.dumps(line.to_dict()))["end_ms"] == int(hidden) + 1000
+
+
+def test_clock_accepts_index_without_inspecting_host_attributes(backend):
+    class HostIndex:
+        def __index__(self):
+            return 2
+
+        @property
+        def _mask(self):
+            raise AssertionError("not a NumPy masked array")
+
+    tr = Transcriber()
+    tr.open_stream(
+        offset_ms=HostIndex(), min_silence_ms=np.ma.array(100), vad_gain=HostIndex()
+    )
+    config = tr._vad.new_detector.call_args.args[0]
+    assert type(config.min_silence_ms) is int and config.min_silence_ms == 100
+
+
 def test_stream_rejects_invalid_limits_before_reading_models(backend, monkeypatch):
     engine = Transcriber()
     verify = Mock(side_effect=AssertionError("invalid configuration read a model"))
@@ -388,7 +421,7 @@ def test_stream_rejects_invalid_limits_before_reading_models(backend, monkeypatc
     common = (False, True, np.bool_(True), np.nan, np.inf, -np.inf, 10**400, "1", 1j)
     common += (np.timedelta64(3, "ns"), np.timedelta64(3, "ps"))
     for field, more in (
-        ("min_silence_ms", (0, -1, 1.25, 134217727)),
+        ("min_silence_ms", (0, -1, 1.25, 134217727, np.ma.array(100, mask=True))),
         ("vad_threshold", (0, 0.01, 1, np.nextafter(1.0, 0.0))),
         ("max_speech_seconds", (0, 0.5, 0.7999, 60.01)),
     ):
@@ -431,7 +464,16 @@ def test_stream_preserves_valid_native_boundaries_and_numpy_scalars(backend):
 def test_invalid_numeric_settings_fail_before_asr_setup(monkeypatch):
     setup = Mock(side_effect=AssertionError("invalid arguments reached model setup"))
     monkeypatch.setattr("bvr.asr.service.ensure_asr_models", setup)
-    for n in (0, True, np.bool_(True), 1.5, np.inf, np.nan, 2**31):
+    for n in (
+        0,
+        True,
+        np.bool_(True),
+        1.5,
+        np.inf,
+        np.nan,
+        2**31,
+        np.ma.array(2, mask=True),
+    ):
         with pytest.raises(ValueError, match="num_threads"):
             Transcriber(num_threads=n)
     with pytest.raises(TypeError, match="stream_semantic_policy"):
@@ -444,8 +486,9 @@ def test_semantic_cut_policy_requires_finite_parameters_and_exact_counts():
         for bad in (np.nan, np.inf, 1e308, True, np.bool_(False), "1", 1j):
             with pytest.raises(ValueError, match=field):
                 SemanticCutPolicy(**{field: bad})
-    with pytest.raises(ValueError, match="min_safe_windows"):
-        SemanticCutPolicy(min_safe_windows=1.5)
+    for invalid in (1.5, np.ma.array(4, mask=True)):
+        with pytest.raises(ValueError, match="min_safe_windows"):
+            SemanticCutPolicy(min_safe_windows=invalid)
     policy = SemanticCutPolicy(
         min_safe_windows=np.int16(4),
         window_seconds=np.int16(3),
@@ -623,6 +666,8 @@ def test_vad_gain_wraparound_and_reset_are_sample_exact(backend, monkeypatch):
     np.testing.assert_array_equal(stored, x[1501:2031])
     np.testing.assert_array_equal(read(448, 1600), x[448:])
     assert not len(read(2048, 0))
+    with pytest.raises(ModelError, match="VAD"):
+        read(np.ma.array(1501, mask=True), 530)
     for start, length in ((-1, 1), (447, 2), (2048, 1), (True, 1), (501.5, 2)):
         with pytest.raises(ModelError, match="VAD"):
             read(start, length)

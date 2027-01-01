@@ -40,6 +40,12 @@ def test_validate_every_switch_before_automatic_speech_mode_overrides():
                     DecompositionConfig(single="speech", **{key: bad})
 
 
+def test_masked_speaker_count_cannot_force_a_separation_mode():
+    with pytest.raises(ValueError, match="num_speakers"):
+        DecompositionConfig(num_speakers=np.ma.array(2, mask=True))
+    assert DecompositionConfig(num_speakers=np.ma.array(2)).num_speakers == 2
+
+
 @pytest.mark.parametrize("key", ["overwrite", "auto_download"])
 def test_mistyped_permission_never_touches_models_or_existing_files(key, tmp_path):
     existing = tmp_path / "project"
