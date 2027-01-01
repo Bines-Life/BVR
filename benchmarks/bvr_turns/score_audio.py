@@ -13,7 +13,14 @@ from benchmarks.bvr_turns.evaluate import analyze_waveforms, turn_totals
 from bvr.evaluation.separation import si_sdr
 
 
-def score_case(root, case):
+def _has_signal(x):
+    # 与 si_sdr 的参考能量下限一致。只剔除不能匹配的信号，不要求发声占比。
+    y = x.astype(np.float64)
+    y -= y.mean()
+    return y @ y > 1e-10
+
+
+def score_case(root, case, *, include_audio_match_slots=False):
     case_id = case["id"]
     source = root / "cases" / case_id
     project = root / "projects" / case_id
@@ -37,6 +44,8 @@ def score_case(root, case):
         return x
 
     refs = [aligned(source / s["reference"]) for s in case["speakers"]]
+    if include_audio_match_slots and not all(_has_signal(x) for x in refs):
+        raise ValueError(f"参考轨去均值后没有足够能量 {case_id}")
     ref_speech = sum(refs)
     ref_bg = aligned(source / "background.wav")
     if len(refs) != case["count"] or np.max(np.abs(mix - ref_speech - ref_bg)) > 1e-6:
@@ -63,13 +72,23 @@ def score_case(root, case):
             reconstructed += x
 
     # 与对白盲测一致。空轨不计入人数，缺失的参考保留 null，不能满足全员达标。
-    predicted = sum(bool(np.max(np.abs(x)) > 1e-5) for x in speech)
+    audible = [i for i, x in enumerate(speech) if np.max(np.abs(x)) > 1e-5]
+    predicted = len(audible)
     scores = [None] * len(refs)
+    slots = [None] * len(refs)
     if speech:
         matrix = np.array([[si_sdr(y, x) for y in speech] for x in refs])
         rows, cols = linear_sum_assignment(matrix, maximize=True)
         for i, j in zip(rows, cols, strict=True):
             scores[i] = float(matrix[i, j])
+        if include_audio_match_slots:
+            # 保留原音频分数。字幕归属只在有信号的列中分配，静音轨的
+            # 文字一律计作插入。返回过滤前 speech 列的序号。
+            valid = [j for j in audible if _has_signal(speech[j])]
+            if len(valid) != len(speech):
+                rows, cols = linear_sum_assignment(matrix[:, valid], maximize=True)
+            for i, j in zip(rows, cols, strict=True):
+                slots[i] = valid[j]
     power_ratio = np.mean(background**2) / np.mean(mix.astype(float) ** 2)
     row = {
         k: case[k]
@@ -99,6 +118,8 @@ def score_case(root, case):
         runtime_s=run["runtime_s"],
         commit=run["inputs"]["commit"],
     )
+    if include_audio_match_slots:
+        row["audio_match_slots"] = slots
     if "turns" in case:
         row.update({k: case[k] for k in ("condition", "family", "sequence")})
         row["assignment"] = analyze_waveforms(case, predicted, refs, speech)

@@ -209,6 +209,9 @@ def test_micro_average_no_writes_or_content_in_report(bench, tmp_path, itn):
     assert total["project"]["error_rate"] == 0.1
     assert total["project"]["substitutions"] == 1
     assert total["clean"]["error_rate"] == 0
+    assert total["project_audio_aligned"] == total["project"]
+    assert total["clean_by_speaker"] == total["clean"]
+    assert [c["audio_match_slots"] for c in report["cases"]] == [[0], [0]]
     assert report["groups"]["language"]["zh"] == total
     assert report["groups"]["count_status"]["correct"] == total
     encoded = json.dumps(report, allow_nan=False, ensure_ascii=False)
@@ -237,6 +240,150 @@ def test_missing_and_empty_speech_both_count_as_deletions(bench, tmp_path):
     assert d["total"]["project"]["deletions"] == 10
     assert d["groups"]["count_status"]["under"]["project"]["deletions"] == 1
     assert d["audio"]["under"] == 1
+    assert d["cases"][0]["audio_match_slots"] == [None]
+    assert d["cases"][1]["audio_match_slots"] == [0]
+    assert d["total"]["project_audio_aligned"] == d["total"]["project"]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_waveform_assignment_exposes_swapped_words(bench, tmp_path, missing):
+    from benchmarks.bvr_turns.score_audio import score_case
+
+    run, engine = bench
+    source, project = (tmp_path / name / "A" for name in ("cases", "projects"))
+    manifest = _read(tmp_path / "manifest.json")
+    case = manifest["cases"][0]
+    case["count"] = 2
+    case["timing"] = "simultaneous"
+    case["speakers"].append(
+        {"speaker": "second_person", "reference": "ref-2.wav", "text": "星"}
+    )
+    _write(tmp_path / "manifest.json", manifest)
+    first = sf.read(source / "mix.wav", dtype="float32")[0]
+    second = np.random.default_rng(5).normal(0, 0.07, len(first)).astype("f")
+    sf.write(source / "ref-2.wav", second, 16000, subtype="FLOAT")
+    sf.write(source / "background.wav", -second, 16000, subtype="FLOAT")
+    # 反相匹配、静音、常量和额外弱轨。下标为原工程的语音轨次序。
+    stems = {
+        "empty": np.zeros_like(first),
+        "right_voice": np.zeros_like(first) if missing else second,
+        "dc": np.full_like(first, 0.01),
+        "left_voice": -first,
+        "quiet": np.sign(first) * np.float32(1e-5),
+    }
+    tl = _read(project / "timeline.json")
+    voice = tl["tracks"].pop(1)
+    tl["metadata"]["speakers_extracted"] = len(stems)
+    for name, audio in stems.items():
+        sf.write(project / f"{name}.wav", audio, 16000, subtype="FLOAT")
+        tl["tracks"].append({**voice, "track_id": name, "file": f"{name}.wav"})
+    sf.write(
+        project / "background.wav", first - sum(stems.values()), 16000, subtype="FLOAT"
+    )
+    _write(project / "timeline.json", tl)
+    _snapshot(project)
+    original = score_case(tmp_path, case)
+    assert "audio_match_slots" not in original
+    scored = score_case(tmp_path, case, include_audio_match_slots=True)
+    expected = [3, None if missing else 1]
+    assert scored.pop("audio_match_slots") == expected
+    assert original == scored
+
+    def reverse(result):
+        if result["metadata"]["speakers_extracted"] < 2:
+            return
+        # 返回顺序不是分轨顺序。两条真语音互换文字，其他轨都给出额外字幕。
+        for t in result["tracks"]:
+            if t["kind"] == "speech":
+                key = t["track_id"]
+                text = {"right_voice": "明", "left_voice": "星"}.get(key, "错")
+                t["utterances"] = [{**_utterance(text), "track_id": key}]
+        result["tracks"].reverse()
+
+    single = engine.transcribe
+
+    def swapped_clean(self, path):
+        if path.parent.name != "A":
+            return single(self, path)
+        text = "星" if path.name == "ref-1.wav" else "明"
+        return [SimpleNamespace(to_dict=lambda: _utterance(text))]
+
+    engine.problem, engine.transcribe = reverse, swapped_clean
+    report = run()
+    row = report["cases"][0]
+    assert row["audio_match_slots"] == expected
+    assert row["project"]["errors"] == row["project"]["insertions"] == 3
+    assert row["clean"]["errors"] == 0
+    assert row["clean_by_speaker"]["substitutions"] == 2
+    aligned = row["project_audio_aligned"]
+    assert aligned["substitutions"] == (1 if missing else 2)
+    assert aligned["insertions"] == (4 if missing else 3)
+    assert aligned["deletions"] == (1 if missing else 0)
+    errors = 6 if missing else 5
+    assert aligned["error_rate"] == errors / 2
+    assert report["total"]["project_audio_aligned"]["error_rate"] == errors / 11
+    groups = report["groups"]["timing"]
+    assert groups["simultaneous"]["project_audio_aligned"] == aligned
+    for key in ("left_voice", "second_person", "right_voice", "错", "明"):
+        assert key not in json.dumps(report, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("level", [0.0, 1e-5, 0.05])
+def test_silent_or_constant_track_cannot_claim_correct_words(bench, tmp_path, level):
+    run, engine = bench
+    project = tmp_path / "projects" / "A"
+    mix = sf.read(project / "master.wav", dtype="float32")[0]
+    y = np.full_like(mix, level)
+    if level == 1e-5:
+        y[::2] *= -1
+    sf.write(project / "voice.wav", y, 16000, subtype="FLOAT")
+    sf.write(project / "background.wav", mix - y, 16000, subtype="FLOAT")
+    _snapshot(project)
+    engine.problem = lambda result: result["tracks"][1]["utterances"][0].update(
+        text="明"
+    )
+    row = run()["cases"][0]
+    assert row["audio_match_slots"] == [None]
+    assert row["project"]["errors"] == 0
+    aligned = row["project_audio_aligned"]
+    assert aligned["deletions"] == aligned["insertions"] == 1
+    assert aligned["errors"] == 2
+
+
+@pytest.mark.parametrize("fill", [0.0, 0.1])
+def test_reference_without_speech_energy_fails_before_decoding(bench, tmp_path, fill):
+    run, engine = bench
+    source = tmp_path / "cases" / "B"
+    x = sf.read(source / "mix.wav", dtype="float32")[0]
+    sf.write(source / "ref-1.wav", np.full_like(x, fill), 16000, subtype="FLOAT")
+    sf.write(source / "background.wav", x - fill, 16000, subtype="FLOAT")
+    with pytest.raises(ValueError, match="参考"):
+        run()
+    assert not engine.calls
+
+
+def test_quiet_sparse_signal_and_tied_waveforms_keep_original_slot(bench, tmp_path):
+    from benchmarks.bvr_turns.score_audio import score_case
+
+    source, project = (tmp_path / name / "A" for name in ("cases", "projects"))
+    case = _read(tmp_path / "manifest.json")["cases"][0]
+    mix = sf.read(source / "mix.wav", dtype="float32")[0]
+    y = np.zeros_like(mix)
+    y[600:610] = np.nextafter(np.float32(1e-5), np.float32(1.0))
+    sf.write(source / "ref-1.wav", y, 16000, subtype="FLOAT")
+    sf.write(source / "background.wav", mix - y, 16000, subtype="FLOAT")
+    tl = _read(project / "timeline.json")
+    voice = tl["tracks"][1]
+    tl["tracks"].append({**voice, "file": "copy.wav", "track_id": "copy"})
+    sf.write(project / "voice.wav", y, 16000, subtype="FLOAT")
+    sf.write(project / "copy.wav", y, 16000, subtype="FLOAT")
+    sf.write(project / "background.wav", mix - 2 * y, 16000, subtype="FLOAT")
+    tl["metadata"]["speakers_extracted"] = 2
+    _write(project / "timeline.json", tl)
+    _snapshot(project)
+    row = score_case(tmp_path, case, include_audio_match_slots=True)
+    assert row["audio_match_slots"] == [0]
+    assert row["predicted"] == 2
 
 
 @pytest.mark.parametrize(

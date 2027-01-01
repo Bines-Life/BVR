@@ -223,8 +223,8 @@ def _tracks(timeline, result):
     return tracks
 
 
-def _score(refs, hyps):
-    result = transcript_metrics(refs, hyps, unit="mixed")
+def _score(refs, hyps, *, assignment=None):
+    result = transcript_metrics(refs, hyps, unit="mixed", assignment=assignment)
     return {k: getattr(result, k) for k in (*_COUNTS, "error_rate")}
 
 
@@ -233,7 +233,7 @@ def _summary(rows):
         "clips": len(rows),
         "empty_speech_tracks": sum(r["empty_speech_tracks"] for r in rows),
     }
-    for key in ("project", "clean"):
+    for key in ("project", "clean", "project_audio_aligned", "clean_by_speaker"):
         counts = {field: sum(r[key][field] for r in rows) for field in _COUNTS}
         counts["error_rate"] = counts["errors"] / counts["reference_units"]
         result[key] = counts
@@ -253,7 +253,9 @@ def evaluate(
     manifest = read_json(manifest_path)
     if not manifest["cases"] or manifest["sample_rate"] != 16000 or threads < 1:
         raise ValueError("需要非空的 16 kHz 基准清单和正线程数")
-    seen, jobs, audio = set(), [], []
+    seen: set[str] = set()
+    jobs = []
+    audio: list[dict] = []
     settings = checked = None
     for case in manifest["cases"]:
         project, timeline, run, paths, refs, verified = _inputs(root, case, seen)
@@ -275,11 +277,18 @@ def evaluate(
             raise ValueError("不能混用不同提交或配置的分轨工程")
         settings = run
         # 复用音频基准的混音双哈希、参考重建、采样率和输出对齐校验。
-        row = score_case(root, case)
+        row = score_case(root, case, include_audio_match_slots=True)
         if audio and ("assignment" in row) != ("assignment" in audio[0]):
             raise ValueError("不能混用两种基准的清单")
+        # 音频矩阵的列按原时间线的对白轨排列，不能按 ASR 返回顺序解释。
+        speech = [t["track_id"] for t in timeline["tracks"] if t["kind"] == "speech"]
+        assignment = {
+            name: speech[j]
+            for name, j in zip(refs, row["audio_match_slots"], strict=True)
+            if j is not None
+        }
         audio.append(row)
-        jobs.append((project, timeline, paths, refs))
+        jobs.append((project, timeline, paths, refs, assignment))
     engine = Transcriber(
         models_dir=models,
         auto_download=False,
@@ -288,7 +297,9 @@ def evaluate(
         language="auto",
     )
     rows, info = [], None
-    for (project, timeline, paths, refs), row in zip(jobs, audio, strict=True):
+    for (project, timeline, paths, refs, assignment), row in zip(
+        jobs, audio, strict=True
+    ):
         result = engine.transcribe_project(project, write=False)
         tracks = _tracks(timeline, result)
         metadata = result["metadata"]["asr"]
@@ -319,6 +330,7 @@ def evaluate(
                         "timing",
                         "count",
                         "predicted",
+                        "audio_match_slots",
                         "all_8db",
                         "reconstruction_error",
                     )
@@ -332,8 +344,13 @@ def evaluate(
                 ),
                 "project": _score(refs, tracks),
                 "clean": _score(refs, clean),
+                "project_audio_aligned": _score(refs, tracks, assignment=assignment),
+                "clean_by_speaker": _score(
+                    refs, clean, assignment={name: name for name in refs}
+                ),
             }
         )
+    assert settings is not None and info is not None  # 已验证非空清单和每个工程
     return {
         "schema_version": "bvr.project-asr.v1",
         "unit": "mixed",
