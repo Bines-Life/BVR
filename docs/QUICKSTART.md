@@ -342,41 +342,39 @@ timeline = asr.transcribe_project("project/")
 
 ## 10. 离线部署与外部集成
 
-### 不 clone 仓库安装
+### 在新环境中安装
+
+宿主无需源码。下载与选定提交对应的 `bvr-dist` 构建产物，解压并核对 wheel 的 SHA-256。不同开发提交可能同为 `0.7.0`。在仓库外用新虚拟环境安装，检查导入路径和需要的接口。
 
 ```bash
-# 方式一：从固定提交安装
-python -m pip install "bvr @ git+https://github.com/Bines-Life/BVR.git@58e2735"
-
-# 方式二：打包 wheel 后分发（推荐生产环境）
-uv build --wheel                                   # 生成 dist/bvr-0.7.0-py3-none-any.whl
-python -m pip install dist/bvr-0.7.0-py3-none-any.whl
-
-# 方式三：使用 CI 构建的包（不发布 PyPI）
-# 每次 push/PR 在 Actions 的 bvr-dist artifact 下载
-python -m pip install https://github.com/Bines-Life/BVR/releases/download/v0.7.0/bvr-0.7.0-py3-none-any.whl
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install "./bvr-0.7.0-py3-none-any.whl[sepformer]"
+python -m pip check
+python -I -c "import bvr; from bvr import BVRPipeline; from bvr.asr import ordered_utterances; print(bvr.__file__)"
 ```
 
-CI 在每次 push 和 PR 时构建 sdist 与 wheel 并上传为 `bvr-dist` artifact。合并到 `main` 且测试、打包通过后，若 `pyproject.toml` 的版本还没有对应的 `v*` tag，CI 会自动创建 tag 并把 wheel 和 sdist 附到同名 GitHub Release，相同版本不会重复发布。wheel 是纯 Python 包，包含 `bvr` 包与命令行入口；`av`、`sherpa-onnx`、`onnxruntime` 等原生依赖由 pip 按平台安装。模型权重不在 wheel 中，需要单独下载或分发。
+Windows PowerShell 用 `.\.venv\Scripts\Activate.ps1` 激活。如果只需要基础功能，可省略 `[sepformer]`。详见[从固定提交构建、离线安装与进程自检](INTEGRATION.md#1-安装与自检)。
 
 ### 三种接入方式
 
 | 宿主系统 | 接入方式 | 说明 |
 | --- | --- | --- |
-| Python 系统 | 安装后进程内 import | `Decomposer`、`VoiceprintEngine`、`Transcriber` 启动时创建一次并复用 |
+| Python 系统 | 安装后进程内 import | `BVRPipeline` 联合分轨与转写，也可以分别复用 `Decomposer`、`VoiceprintEngine`、`Transcriber` |
 | 任意语言，批量/离线 | 子进程调用 `bvr ... --json` | 从 stdout 读 JSON，按退出码 `0`/`2`/`1` 区分成功、否定结果与错误 |
-| 任意语言，常驻/实时 | 常驻 Python worker + JSON 行或本地 HTTP/gRPC | 模型常驻内存，麦克风分块用 `Transcriber.open_stream` |
+| 任意语言，常驻/实时 | `python -m bvr.examples.stdio` | UTF-8 逐行 JSON，支持联合流水线和麦克风分块转写 |
 
 ### 离线模型分发
 
 ```bash
-# 有网机器下载并校验
-bvr models download                    # 全量
-bvr models download --asr-only         # 只做转写，约 267 MB
+# 在有网机器上，联合流水线需要以下两套模型
+bvr models download                    # 分轨与声纹
+bvr models download --asr-only         # 转写，约 267 MB
 
 # 复制整个模型目录到目标机后
-bvr decompose input.wav --out project/ --models-dir /opt/bvr/models --offline
 bvr models status --models-dir /opt/bvr/models --json
+bvr decompose input.wav --out project/ --models-dir /opt/bvr/models --offline
+bvr transcribe project/ --models-dir /opt/bvr/models --offline
 ```
 
 - 模型目录用 `--models-dir` 或 `BVR_MODELS_DIR` 指定，声纹库用 `--gallery` 或 `BVR_DATA_DIR` 指定。
