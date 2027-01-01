@@ -222,7 +222,7 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 
 #### 已确认只有两人重叠讲话的录音
 
-对已知只有两名说话人、有持续重叠的干净语音，可单独试用 `MossFormer2Separator`，再把两路候选波形各自交给 ASR。不要用它判断人数、认人或处理单人、三人、音乐及明显回声。即使返回了两路，也可能有串音、漏字、伪声或短时换位。保留原录音和常规工程供复核。它不会被 `BVRPipeline`、CLI、worker 或 `num_speakers=2` 自动启用。
+对已知只有两名说话人、有持续重叠的干净语音，可单独试用 `MossFormer2Separator`，再把两路候选波形各自交给 ASR。不要用它判断人数、认人或处理单人、三人、音乐及明显回声。即使返回了两路，也可能有串音、漏字、伪声或短时换位。保留原录音和常规工程供复核。它不会被 `BVRPipeline`、CLI、worker 或 `num_speakers=2` 自动启用。跨语言宿主可用下文的 `transcribe_confirmed_pair` 显式试用。
 
 使用基础 wheel 已包含的 ONNX Runtime。请自行准备 [MossFormer2 SS 16K](https://huggingface.co/alibabasglab/MossFormer2_SS_16K) 的[指定第三方 ONNX 导出](https://huggingface.co/mhavo/mossformer2-ss-16k-onnx/tree/3be7f95237b5121caf41dec4c62b0af341a640af) 中的 `mossformer2_ss_16k.onnx`。构造函数只读取本地普通文件，固定校验 245120037 字节和 SHA-256 `54f956bd96736b6f8713d6d31599c31f12cfe591875768088cbe893193f7f1b6`。模型不随 wheel 分发，也不属于 `bvr models` 管理的缓存。路径、校验或推理出错会抛出 `ModelError` 或其子类。
 
@@ -457,6 +457,7 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 | `process` | `audio` 同上，`output_dir` 必须尚不存在。可选 `source_name`。成功时发布新工程，返回与 `timeline.asr.json` 一致的对象。 |
 | `transcribe_project` | `project` 指向工程目录或清单。按 `write=False` 只读重转，返回带字幕的清单，既有字幕文件保持原样。 |
 | `review_uncovered_speech` | 仅接受 `project`，指向完整工程目录或原始 `timeline.json`。只读复核对白和歌声选区之外的背景，返回候选字幕数组，无候选时为 `[]`。 |
+| `transcribe_confirmed_pair` | 仅限宿主已确认恰好两人持续重叠的干净录音。用下方的完整请求返回两路候选字幕。 |
 | `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和布尔值 `recover_onset`。后者默认开启，传 `"recover_onset":false` 可关闭本流的起音恢复。成功返回空数组。 |
 | `stream_accept` | 传 `stream_id` 和 `pcm`。后者是 16 kHz 单声道、有符号 16 位小端 PCM 的标准 Base64，块长任意，须为完整采样。返回本块新定稿的字幕数组。 |
 | `stream_flush` | 传 `stream_id`，取完剩余字幕并关闭流。 |
@@ -468,6 +469,45 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 `transcribe` 和 `stream_open` 都接受 `track_id`、`speaker_id` 和整数 `offset_ms`。默认轨道名分别为 `speech` 和 `mic`。`stream_id` 需要非空字符串或整数，多条流可以交错发送。重复打开已存在的流会报错并保留原流。Base64 或采样格式错误可修正后重发，进入推理后失败则关闭受影响的流，避免重放已处理的采样。
 
 复核背景时，候选保留工程时间和背景轨的 `track_id`，`speaker_id` 为 `null`。宿主应单独展示供人工确认，避免把误识别的声音自动并入定稿字幕。该调用不读写 `timeline.asr.json`，也不触发工程重转。有待复核的空档时需要本地语义标签模型，缺失时请求失败。
+
+### 已确认双人重叠的候选字幕
+
+宿主确定录音中**恰有两名说话人，且存在持续重叠**时，可用单独的 worker 试读完整录音。只指定本地文件，使用前文固定摘要的 MossFormer2 ONNX 导出和已缓存的 ASR 模型。
+
+```bash
+python -m bvr.examples.stdio --models-dir /opt/bvr/models --pair-model /opt/models/mossformer2_ss_16k.onnx
+```
+
+启动参数只允许此方法使用该文件。分离器在首次有效调用时校验并加载，成功后复用。未指定 `--pair-model` 或进程中有尚未关闭的流时，请求会失败，已有流可以继续接收音频。该方法同步运行，不能中途取消。需要实时响应的录音请留在另一个进程。
+
+例如，宿主用以下 Python 代码生成一行请求，向上述进程的 stdin 发送。其他语言也可直接编码同样的裸采样。
+
+```python
+import base64
+import json
+import wave
+
+with wave.open("two-voices.wav", "rb") as f:
+    if (f.getframerate(), f.getnchannels(), f.getsampwidth()) != (16000, 1, 2):
+        raise ValueError("需要 16 kHz 单声道 PCM16 WAV")
+    pcm = f.readframes(f.getnframes())
+
+print(json.dumps({
+    "id": 9,
+    "method": "transcribe_confirmed_pair",
+    "confirmed_overlap": True,
+    "sample_rate": 16000,
+    "channels": 1,
+    "pcm": base64.b64encode(pcm).decode("ascii"),
+    "offset_ms": 120,
+}), flush=True)
+```
+
+- `confirmed_overlap` 必须为 JSON 的 `true`。这同时确认人数和重叠。采样率、通道数必须为整数 `16000` 和 `1`。裸采样无法自行证明格式或人数，须由宿主核实。单人回声、第三个人短暂插话和音乐均可能导致误分。
+- `pcm` 使用标准 Base64，保留所需的等号填充。只发送有符号 16 位小端裸采样，保留所有静音，无 WAV 头。为限制同步推理时长及缓冲区，示例进程接受 320 毫秒至 60 秒的整段音频。长录音可直接使用 Python 分离器。不要把多条独立请求的槽位拼成固定身份。
+- 可选 `offset_ms` 为非负整数，默认 0。两路字幕和词元共用此起点。偏移加录音毫秒数向上取整后不得超过 `2**53 - 1`。
+- 成功时 `result.candidate_only` 为 `true`。`result` 另含 `sample_rate`、采样数 `samples`、`offset_ms` 和两项 `tracks`。每项保留本次的 `track_id`（`pair-1`、`pair-2`）、`speaker_id: null` 和 `utterances` 字幕数组。未识别到词时该路为 `[]`。两路时段可以重叠，槽位只在本次请求内有效，也可能出现局部换位。
+- 证据不足时返回 `ok: false` 和 `error: "PairSeparationError"`。加载模型或任一路转写失败也不会返回部分字幕。保留常规工程和原录音供复核。此调用不会写工程、改写已有字幕或推断说话人姓名。
 
 ### 短句、实时活动与失败处理
 
