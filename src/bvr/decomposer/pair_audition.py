@@ -6,7 +6,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from ..separation.wideband import WidebandSeparator
-from .recursive_four import affinity
+from .recursive_four import affinity, cached_estimate
 from .shift_consensus import disputed_tiles
 
 
@@ -61,7 +61,12 @@ def _response(
 
 
 def pair_auditions(
-    x: np.ndarray, sources: np.ndarray, separator: WidebandSeparator, rate: int
+    x: np.ndarray,
+    sources: np.ndarray,
+    separator: WidebandSeparator,
+    rate: int,
+    *,
+    local_only: bool = False,
 ) -> np.ndarray | None:
     """每个 speaker 做出一条覆盖全长的独立估计，同时给它配一个对手做对照喵。
 
@@ -69,6 +74,27 @@ def pair_auditions(
     当 cue、后半段当测试，另一次反过来。两次结果按相反顺序拼回各自 speaker 下，
     只要有一个组合没通过 `_response` 就整体返回 None。
     """
+    # 复核已接受的结果时，遮罩不能在拼接 cue 时被静默抹掉。
+    if local_only and (
+        rate != 16000
+        or not isinstance(x, np.ndarray)
+        or x.ndim != 1
+        or len(x) < 2
+        or not isinstance(sources, np.ndarray)
+        or sources.ndim != 2
+        or len(sources) < 2
+        or sources.shape[1] != len(x)
+        or any(np.ma.isMaskedArray(a) or a.dtype.kind != "f" for a in (x, sources))
+    ):
+        return None
+    if local_only:
+        x, sources = np.asarray(x), np.asarray(sources)
+        with np.errstate(over="ignore", invalid="ignore"):
+            if any(
+                not np.isfinite(np.square(a).sum()) or np.any(np.ptp(a, axis=-1) == 0)
+                for a in (x, sources)
+            ):
+                return None
     n = len(x)
     cut = n // 2
     # 两次 separation 之间垫 75 ms 静音，防止两段 cue 在边界处串到一起喵。
@@ -85,7 +111,12 @@ def pair_auditions(
             ([j, i], slice(cut, None), slice(None, cut)),
         ):
             a, b = sources[indices, cue]
-            raw = separator.separate(np.concatenate((a, gap, b, gap, pair[test])))
+            samples = np.concatenate((a, gap, b, gap, pair[test]))
+            raw = (
+                cached_estimate(separator, samples, 2)
+                if local_only
+                else separator.separate(samples)
+            )
             heard = _response(
                 raw, a, b, len(gap), pair[test], sources[indices, test], rate
             )
