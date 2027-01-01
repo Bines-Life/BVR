@@ -379,6 +379,21 @@ class SpeechRenderingMixin(_DecomposerContext):
             models.append(self.config.voiceprint_model)
             if candidate.identity_model is not None:
                 models.append(candidate.identity_model)
+            # 单独通过四人验证的轨已做两两活动与身份核验。它属于分离结果，
+            # 但不能因导出标记改变而再次拆分。其他分离来源仍按原规则复核。
+            reviewable_stem = any(
+                item
+                in (
+                    DENOISE_ORIGIN,
+                    STEREO_ORIGIN,
+                    ECHO_ORIGIN,
+                    VARIABLE_MODEL_ID,
+                    TURN_ORIGIN,
+                )
+                or "voxlock" in item
+                or item.startswith(("sepformer:", "spleeter:"))
+                for item in candidate.origins
+            )
             # 音频先除掉整体 `gain` 恢复原始电平，再以连续 float32 数组写入 track。
             rendered.append(
                 _RenderedTrack(
@@ -391,22 +406,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                     # 真正的分离 stem 标 SEPARATED_STEM，其余只裁剪区间的标 REGION_SLICE。
                     render_mode=(
                         RenderMode.SEPARATED_STEM
-                        if any(
-                            item
-                            in (
-                                DENOISE_ORIGIN,
-                                STEREO_ORIGIN,
-                                ECHO_ORIGIN,
-                                FOUR_ORIGIN,
-                                VARIABLE_MODEL_ID,
-                                TURN_ORIGIN,
-                            )
-                            or "voxlock" in item
-                            or item.startswith(("sepformer:", "spleeter:"))
-                            for item in candidate.origins
-                        )
+                        if reviewable_stem or FOUR_ORIGIN in candidate.origins
                         else RenderMode.REGION_SLICE
                     ),
+                    identity_review_eligible=reviewable_stem,
                     clips=clips,
                     confidence=candidate.confidence,
                     speaker_id=track_speaker,

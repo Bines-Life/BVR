@@ -177,6 +177,7 @@ def _eligible(t):
     return (
         t.kind == TrackKind.SPEECH
         and t.render_mode == RenderMode.SEPARATED_STEM
+        and t.identity_review_eligible
         and not t.speaker_id
     )
 
