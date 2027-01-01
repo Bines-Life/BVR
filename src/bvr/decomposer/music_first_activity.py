@@ -6,7 +6,6 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ..audio import remove_dc
 from ..soundscape import SoundscapeFrame
 from .constants import (
     _MUSIC_FIRST_ACTIVITY_GAP_SECONDS,
@@ -25,6 +24,18 @@ from .constants import (
 )
 from .types import _ClassifiedVocalRegion
 
+_MUSIC_STEM_CHUNK_SAMPLES = 262_144
+_MUSIC_VOCAL_STAT_BATCH = 256
+
+
+def _centered_chunk(
+    samples: np.ndarray, start: int, end: int, mean: float
+) -> np.ndarray:
+    """按 remove_dc 的 float32 舍入口径返回分块中心化结果喵。"""
+    return (np.asarray(samples[start:end], dtype=np.float64) - mean).astype(
+        np.float32
+    ).astype(np.float64)
+
 
 def _fit_music_stems(
     mixture: np.ndarray,
@@ -34,29 +45,65 @@ def _fit_music_stems(
     """把 Spleeter 的两条 stem 线性拟合回原 mixture，但不改它们各自的 mask 喵。"""
     if len(mixture) == 0 or not (len(mixture) == len(vocals) == len(accompaniment)):
         return None
-    # 两列最小二乘求系数，先去掉 DC 免得偏置干扰拟合结果。
-    matrix = np.stack(
+    vocal_flat = np.asarray(vocals, dtype=np.float32).reshape(-1)
+    accompaniment_flat = np.asarray(accompaniment, dtype=np.float32).reshape(-1)
+    mixture_flat = np.asarray(mixture, dtype=np.float32).reshape(-1)
+    vocal_mean = float(np.mean(vocal_flat, dtype=np.float64))
+    accompaniment_mean = float(np.mean(accompaniment_flat, dtype=np.float64))
+    mixture_mean = float(np.mean(mixture_flat, dtype=np.float64))
+    # 只累计两列最小二乘需要的 2x2 Gram 矩阵和右端项，避免构造 (N, 2) float64 矩阵喵。
+    vocal_sq = accompaniment_sq = vocal_accompaniment = 0.0
+    vocal_target = accompaniment_target = 0.0
+    for start in range(0, len(vocal_flat), _MUSIC_STEM_CHUNK_SAMPLES):
+        end = min(len(vocal_flat), start + _MUSIC_STEM_CHUNK_SAMPLES)
+        vocal = _centered_chunk(vocal_flat, start, end, vocal_mean)
+        accompaniment = _centered_chunk(
+            accompaniment_flat, start, end, accompaniment_mean
+        )
+        target = _centered_chunk(mixture_flat, start, end, mixture_mean)
+        vocal_sq += float(np.dot(vocal, vocal))
+        accompaniment_sq += float(np.dot(accompaniment, accompaniment))
+        vocal_accompaniment += float(np.dot(vocal, accompaniment))
+        vocal_target += float(np.dot(vocal, target))
+        accompaniment_target += float(np.dot(accompaniment, target))
+    gram = np.asarray(
         (
-            remove_dc(vocals).astype(np.float64),
-            remove_dc(accompaniment).astype(np.float64),
+            (vocal_sq, vocal_accompaniment),
+            (vocal_accompaniment, accompaniment_sq),
         ),
-        axis=1,
+        dtype=np.float64,
     )
-    target = remove_dc(mixture).astype(np.float64)
-    coefficients, *_ = np.linalg.lstsq(matrix, target, rcond=None)
+    rhs = np.asarray((vocal_target, accompaniment_target), dtype=np.float64)
+    coefficients, *_ = np.linalg.lstsq(gram, rhs, rcond=None)
     if coefficients.shape != (2,) or not np.all(np.isfinite(coefficients)):
         return None
     # 系数太小等于没在重建，太大则说明拟合在乱放大，都直接判失败喵。
     if np.any((np.abs(coefficients) < 0.10) | (np.abs(coefficients) > 10.0)):
         return None
-    fitted_vocals = (vocals * float(coefficients[0])).astype(np.float32)
-    fitted_accompaniment = (accompaniment * float(coefficients[1])).astype(np.float32)
-    reconstructed = fitted_vocals.astype(np.float64) + fitted_accompaniment
+    vocal_coefficient = float(coefficients[0])
+    accompaniment_coefficient = float(coefficients[1])
+    fitted_vocals = np.empty(len(vocal_flat), dtype=np.float32)
+    fitted_accompaniment = np.empty(len(vocal_flat), dtype=np.float32)
+    target_sq = residual_sq = 0.0
+    for start in range(0, len(vocal_flat), _MUSIC_STEM_CHUNK_SAMPLES):
+        end = min(len(vocal_flat), start + _MUSIC_STEM_CHUNK_SAMPLES)
+        fitted_vocal_chunk = (
+            vocal_flat[start:end] * vocal_coefficient
+        ).astype(np.float32)
+        fitted_accompaniment_chunk = (
+            accompaniment_flat[start:end] * accompaniment_coefficient
+        ).astype(np.float32)
+        fitted_vocals[start:end] = fitted_vocal_chunk
+        fitted_accompaniment[start:end] = fitted_accompaniment_chunk
+        target = _centered_chunk(mixture_flat, start, end, mixture_mean)
+        reconstructed = fitted_vocal_chunk.astype(np.float64) + (
+            fitted_accompaniment_chunk
+        )
+        target_sq += float(np.dot(target, target))
+        residual = target - reconstructed
+        residual_sq += float(np.dot(residual, residual))
     # 相对重建误差，用 target 的范数归一化，分母留 1e-12 防除零。
-    error = float(
-        np.linalg.norm(target - reconstructed)
-        / max(1e-12, float(np.linalg.norm(target)))
-    )
+    error = float(np.sqrt(residual_sq) / max(1e-12, float(np.sqrt(target_sq))))
     if not np.isfinite(error):
         return None
     return fitted_vocals, fitted_accompaniment, error
@@ -80,35 +127,49 @@ def _detect_vocal_activity(
     hop = max(1, round(_MUSIC_FIRST_VOCAL_HOP_SECONDS * sample_rate))
     if len(vocals) < window:
         return []
-    vocal64 = vocals.astype(np.float64)
-    accompaniment64 = accompaniment.astype(np.float64)
-    # 用累积平方和做 O(1) 的滑动能量查询，别每帧从头再算一遍喵。
-    vocal_energy = np.concatenate(([0.0], np.cumsum(vocal64 * vocal64)))
-    accompaniment_energy = np.concatenate(
-        ([0.0], np.cumsum(accompaniment64 * accompaniment64))
+    starts = np.arange(0, len(vocals) - window + 1, hop, dtype=np.int64)
+    vocal_windows = np.lib.stride_tricks.sliding_window_view(vocals, window)
+    accompaniment_windows = np.lib.stride_tricks.sliding_window_view(
+        accompaniment, window
     )
+    vocal_rms = np.empty(len(starts), dtype=np.float64)
+    accompaniment_rms = np.empty(len(starts), dtype=np.float64)
+    for batch_start in range(0, len(starts), _MUSIC_VOCAL_STAT_BATCH):
+        batch_end = min(len(starts), batch_start + _MUSIC_VOCAL_STAT_BATCH)
+        batch_starts = starts[batch_start:batch_end]
+        vocal_batch = vocal_windows[batch_starts]
+        accompaniment_batch = accompaniment_windows[batch_starts]
+        vocal_rms[batch_start:batch_end] = np.sqrt(
+            np.maximum(
+                0.0,
+                np.mean(
+                    np.square(vocal_batch, dtype=np.float64),
+                    axis=1,
+                ),
+            )
+        )
+        accompaniment_rms[batch_start:batch_end] = np.sqrt(
+            np.maximum(
+                0.0,
+                np.mean(
+                    np.square(accompaniment_batch, dtype=np.float64),
+                    axis=1,
+                ),
+            )
+        )
     active: list[tuple[int, int]] = []
     run_start: int | None = None
-    for offset in range(0, len(vocals) - window + 1, hop):
-        vocal_rms = float(
-            np.sqrt(
-                max(0.0, vocal_energy[offset + window] - vocal_energy[offset]) / window
-            )
-        )
-        accompaniment_rms = float(
-            np.sqrt(
-                max(
-                    0.0,
-                    accompaniment_energy[offset + window]
-                    - accompaniment_energy[offset],
-                )
-                / window
-            )
-        )
+    for frame_index, offset in enumerate(starts.tolist()):
+        vocal_level = float(vocal_rms[frame_index])
+        accompaniment_level = float(accompaniment_rms[frame_index])
         # 绝对电平低于 -120 dBFS 当作静音，避免对 0 取对数。
-        vocal_db = 20.0 * np.log10(vocal_rms) if vocal_rms > 1e-12 else -120.0
+        vocal_db = (
+            20.0 * np.log10(vocal_level) if vocal_level > 1e-12 else -120.0
+        )
         accompaniment_db = (
-            20.0 * np.log10(accompaniment_rms) if accompaniment_rms > 1e-12 else -120.0
+            20.0 * np.log10(accompaniment_level)
+            if accompaniment_level > 1e-12
+            else -120.0
         )
         # 两个条件都要满足：绝对电平够响，而且明显比伴奏高出一截，才算是人声活动喵。
         is_active = bool(

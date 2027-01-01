@@ -6,12 +6,15 @@
 
 from __future__ import annotations
 
+import stat
 from contextlib import nullcontext
 from pathlib import Path
 
-from ..errors import ModelChecksumError, ModelUnavailableError
+from .._options import boolean
+from .._paths import io_path, raw_path, resolve_directory
+from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import (
-    ASR_ASSETS,
+    ASR_CORE_ASSETS,
     AUDIO_TAGGER_ARCHIVE,
     AUDIO_TAGGER_LABELS,
     AUDIO_TAGGER_MODEL,
@@ -48,6 +51,36 @@ from .storage import (
     default_models_dir,
 )
 
+_SEPFORMER_FILES = (
+    SEPFORMER_HYPERPARAMS,
+    SEPFORMER_ENCODER,
+    SEPFORMER_DECODER,
+    SEPFORMER_MASKNET,
+)
+
+
+def sepformer_uninstalled(root: Path) -> bool:
+    """只识别完全未安装的可选套件，半套和异常文件交给严格校验。"""
+    directory = (root / SEPFORMER_HYPERPARAMS.filename).parent
+    try:
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            return True
+        # 目录链接允许指向只读缓存，断链和不可访问的目录不能当成未安装。
+        # Win32 访问普通文件下的子项时也可能报 FileNotFoundError。
+        if not stat.S_ISDIR(directory.stat().st_mode):
+            raise NotADirectoryError(directory)
+        for asset in _SEPFORMER_FILES:
+            try:
+                (root / asset.filename).lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError as exc:
+        raise ModelError(f"无法检查 SepFormer 模型目录 {directory}：{exc}") from exc
+    return True
+
 
 def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) -> None:
     """确保单个模型文件存在且校验通过喵。
@@ -69,24 +102,69 @@ def _ensure_file(asset: ModelAsset, root: Path, download: bool, command: str) ->
     _download_asset(asset, root)
 
 
+def verify_stream_vad(root: Path) -> None:
+    """每个流都要从磁盘新建检测器，只复验它实际读取的权重。"""
+    try:
+        _ensure_file(SILERO_VAD_MODEL, root, False, "bvr models download --asr-only")
+    except OSError as exc:
+        raise ModelError(f"无法读取 Silero VAD 模型：{exc}") from exc
+
+
+def stream_semantic_files(root: Path) -> tuple[Path, Path] | None:
+    """只读校验流式语义资产。旧版纯 ASR 缓存允许完全不安装标签器。"""
+    try:
+        _ensure_archive(
+            root, AUDIO_TAGGER_ARCHIVE, download=False, display_name="流式语义门控模型"
+        )
+    except ModelUnavailableError:
+        return None
+    return root / AUDIO_TAGGER_MODEL.filename, root / AUDIO_TAGGER_LABELS.filename
+
+
+def _model_root(models_dir: Path | str | None) -> Path:
+    """按文件系统解释 ..，普通相对目录仍按原样返回给命令行和调用方。"""
+    try:
+        root = (
+            default_models_dir()
+            if models_dir is None
+            else raw_path(models_dir).expanduser()
+        )
+        root = io_path(root)
+        # 取锁会递归建目录。先确认已有前缀都能实际穿过，避免创建 missing/..，
+        # 只允许普通末级目录缺失。保留 root 本身，兼容相对路径的显示约定。
+        resolve_directory(root)
+        return root
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModelError(f"无法解析模型目录：{exc}") from exc
+
+
 def ensure_asr_models(
-    models_dir: Path | str | None = None, *, download: bool = True
+    models_dir: Path | str | None = None,
+    *,
+    download: bool = True,
+    include_semantic: bool = True,
 ) -> Path:
     """校验独立 ASR 资产并返回它们的缓存根目录喵。
 
-    `models_dir` 为空时用 `default_models_dir()`；`download=True` 时全程持有下载锁，
-    只检查或安装 `ASR_ASSETS`（SenseVoice 模型、词表与 VAD），不会碰别的模型。
+    `models_dir` 为空时用 `default_models_dir()`；`download=True` 时全程持有下载锁。
+    必装 `ASR_CORE_ASSETS`（SenseVoice 模型、词表与 VAD）。默认还会安装 AudioSet
+    音效标签器，供流式转写识别纯背景/纯音乐；`include_semantic=False` 可跳过它。
     """
-    root = (
-        Path(models_dir).expanduser()
-        if models_dir is not None
-        else default_models_dir()
-    )
+    download = boolean(download, "download")
+    include_semantic = boolean(include_semantic, "include_semantic")
+    root = _model_root(models_dir)
     # 不下载就不需要加锁，用 `nullcontext` 占位保持分支结构一致。
     lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
     with lock:
-        for asset in ASR_ASSETS:
+        for asset in ASR_CORE_ASSETS:
             _ensure_file(asset, root, download, "bvr models download --asr-only")
+        if include_semantic:
+            _ensure_archive(
+                root,
+                AUDIO_TAGGER_ARCHIVE,
+                download=download,
+                display_name="流式语义门控模型",
+            )
     return root
 
 
@@ -114,14 +192,27 @@ def ensure_models(
     `include_wideband` 对应 ConvTasNet，`include_denoiser` 对应 GTCRN；
     `include_semantic`（音效标签）、`include_diarization`（pyannote 分段）、
     `include_target_extraction`（VoxLock）、`include_music_separation`（Spleeter）
-    以压缩包形式安装。`download=False` 时只做离线校验，缺文件不会联网。
+    以压缩包形式安装。`download=False` 时只读校验，不创建目录或下载锁。
     """
-    root = (
-        Path(models_dir).expanduser()
-        if models_dir is not None
-        else default_models_dir()
+    download = boolean(download, "download")
+    include_denoiser = boolean(include_denoiser, "include_denoiser")
+    include_semantic = boolean(include_semantic, "include_semantic")
+    include_diarization = boolean(include_diarization, "include_diarization")
+    include_target_extraction = boolean(
+        include_target_extraction, "include_target_extraction"
     )
-    root.mkdir(parents=True, exist_ok=True)
+    include_blind_separation = boolean(
+        include_blind_separation, "include_blind_separation"
+    )
+    include_wideband = boolean(include_wideband, "include_wideband")
+    include_cinematic = boolean(include_cinematic, "include_cinematic")
+    include_music_separation = boolean(
+        include_music_separation, "include_music_separation"
+    )
+    include_eres2net = boolean(include_eres2net, "include_eres2net")
+    include_wespeaker_en = boolean(include_wespeaker_en, "include_wespeaker_en")
+    include_titanet = boolean(include_titanet, "include_titanet")
+    root = _model_root(models_dir)
     # 必选的两个模型：说话人 embedding 与 VAD，缺了核心流程直接跑不起来。
     required = [CAMPPUS_MODEL, SILERO_VAD_MODEL]
     if include_eres2net:
@@ -131,22 +222,15 @@ def ensure_models(
     if include_titanet:
         required.append(TITANET_LARGE_MODEL)
     if include_blind_separation:
-        # SepFormer 需要 hyperparams + encoder/decoder/masknet 四个文件齐活。
-        required.extend(
-            (
-                SEPFORMER_HYPERPARAMS,
-                SEPFORMER_ENCODER,
-                SEPFORMER_DECODER,
-                SEPFORMER_MASKNET,
-            )
-        )
+        required.extend(_SEPFORMER_FILES)
     if include_cinematic:
         required.append(CINEMATIC_MODEL)
     if include_wideband:
         required.extend((CONVTASNET_LIBRI3MIX, CONVTASNET_LIBRI2MIX))
     if include_denoiser:
         required.append(GTCRN_MODEL)
-    with _DownloadLock(root / ".models.lock"):
+    lock = _DownloadLock(root / ".models.lock") if download else nullcontext()
+    with lock:
         for asset in required:
             # 电影感人声模型有专属开关，提示命令时要带上 `--cinematic-vocals`。
             command = "bvr models download" + (
@@ -238,6 +322,7 @@ def wideband_checkpoint(
     校验通过返回路径；`download=False` 时缺了就返回 `None`，等于告诉调用方
     “旧的离线缓存也能凑合用”；`download=True` 时才加锁补齐。
     """
+    download = boolean(download, "download")
     path = root / asset.filename
     if _matches(path, asset):
         return path
@@ -257,11 +342,7 @@ def model_status(
     每行含 `key`、`path`、`present`、`valid`、`size`、`sha256`、`license`、`source`；
     文件不存在时 `valid` 恒为 `False`，不会去算哈希。
     """
-    root = (
-        Path(models_dir).expanduser()
-        if models_dir is not None
-        else default_models_dir()
-    )
+    root = _model_root(models_dir)
     rows = []
     for asset in assets:
         path = root / asset.filename

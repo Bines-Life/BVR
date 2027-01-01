@@ -7,6 +7,7 @@ from ..diarization_types import (
     pad_diarization_segments,
 )
 from .diarizer import SherpaDiarizer
+from .mossformer2 import MossFormer2Separator
 from .sepformer import SepFormerSeparator
 from .spleeter import SpleeterSeparator
 from .target_extractor import TargetSpeakerExtractor
@@ -15,6 +16,7 @@ __all__ = [
     "AdaptivePyannoteDiarizer",
     "DiarizationResult",
     "DiarizationSegment",
+    "MossFormer2Separator",
     "SepFormerSeparator",
     "SherpaDiarizer",
     "SpleeterSeparator",

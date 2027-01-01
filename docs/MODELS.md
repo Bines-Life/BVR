@@ -11,7 +11,7 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的�
 | `sensevoice/model.int8.onnx`、`sensevoice/tokens.txt` | 中文、英文、粤语、日语、韩语语音转写与 token 时间戳 | [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)，经 [固定 INT8 ONNX 转换](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) 发布 | [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) |
 | `nemo_en_titanet_large.onnx` | 可选的 192 维说话人嵌入 | [NVIDIA TitaNet-Large](https://huggingface.co/nvidia/speakerverification_en_titanet_large)，由 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) 转为 ONNX | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `gtcrn_simple.onnx` | 条件语音增强 | [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | MIT |
-| `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
+| `audio_tagger/model.int8.onnx` 及标签表 | AudioSet 语义门控与流式纯背景/纯音乐识别 | [sherpa-onnx audio-tagging-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models) | Apache-2.0 |
 | `diarization/pyannote_segmentation_3_0.onnx` | 说话人日志分段 | [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)，经 [sherpa-onnx speaker-segmentation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) 发布 | MIT |
 | `voxlock/enroll.onnx`、`voxlock/chunk_int8.onnx` | 目标说话人提取与重叠人声剥离 | [VoxLock](https://github.com/arbazsiddiqui/voxlock)，经 [sherpa-onnx speech-enhancement-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) 发布 | Apache-2.0 |
 | `sepformer_libri3mix/*.ckpt`、`hyperparams.yaml` | 最多 3 路盲说话人分离（可选 PyTorch 前端） | [SpeechBrain SepFormer-Libri3Mix](https://huggingface.co/speechbrain/sepformer-libri3mix) | Apache-2.0 |
@@ -20,7 +20,29 @@ BVR 不在 Git 中存放 ONNX 权重。`bvr models download` 从清单锁定的�
 | `spleeter/vocals.int8.onnx`、`spleeter/accompaniment.int8.onnx` | 音乐伴奏/残余歌声分离 | [Spleeter](https://github.com/deezer/spleeter)，经 [sherpa-onnx source-separation-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models) 发布 | MIT |
 | BandIt v2 双输出权重（可选） | 复核影视配乐中的歌声 | [原始多语言 DnR 模型](https://zenodo.org/records/12701995)、[固定版本的 FP16 转换](https://huggingface.co/ph99/bandit-v2-fp16/tree/3abc5166ca729575cb7804af5c7c28d7588ee66f) | CC BY-SA 4.0 |
 
-ASR 模型不随默认的 `bvr models download` 下载，单独运行 `bvr models download --asr-only` 会校验识别模型、配套词表和 Silero VAD，合计约 240 MB。
+ASR 模型不随默认的 `bvr models download` 下载，单独运行 `bvr models download --asr-only` 会校验识别模型、配套词表、Silero VAD 和 AudioSet 音效标签器，合计约 267 MB。标签器用于流式转写识别纯背景和纯音乐安全窗；离线部署如果只分发旧的 ASR 三个文件，流式接口会自动退回 VAD 加单段上限。
+
+## 只读部署
+
+同时使用分轨和转写时，先在可写目录分别运行 `bvr models download` 和 `bvr models download --asr-only`。将准备好的目录以只读方式挂载到宿主，设置 `BVR_MODELS_DIR` 并在运行时指定 `--offline` 或 `auto_download=False`。
+
+`ensure_models(download=False)` 和 `ensure_asr_models(download=False)` 不创建模型目录、不打开下载锁，也不联网。它们仍按文件大小和 SHA-256 校验所选权重及解包文件。下载进程之间通过 `.models.lock` 串行写入，离线校验不会等待下载完成。同一目录正在更新时，校验可能暂时报缺失或损坏，请在更新结束后重试。工程输出、声纹库和第三方运行库的缓存另行配置。
+
+`Transcriber.open_stream()` 每次创建新检测器前都会只读复验 Silero VAD 权重。缺失或损坏会抛出 `ModelUnavailableError` 或 `ModelChecksumError`。启用流式语义门控时，实例在首次开流时再校验 AudioSet 模型和标签表。两者都没安装时直接使用 VAD 和时长上限。安装不完整、校验失败或标签器加载失败时记录一次告警并使用同样的回退方式。修复缓存后请新建实例以启用门控。`stream_semantic=False` 会跳过这些可选文件。开流不会触发下载。
+
+## 离线使用 SepFormer
+
+`enable_blind_speaker_separation=True` 是默认值，表示可用时启用。关闭时跳过 SepFormer。CPU 缺少 Torch 或 SpeechBrain 时，分轨器沿用已有的安装提示。显式选择 MPS 时必须能启动对应的分离器。
+
+Python 依赖已装好、`sepformer_libri3mix` 下四个文件都未安装时，以下条件同时满足才允许继续分轨。
+
+- 离线，推理和分离设备均为 CPU，`single` 为 `all` 或 `speech`，人数自动估计。
+- 说话人分段、目标提取和盲发现均开启，所需的核心模型通过校验。
+- 未请求连续 SepFormer 音轨、声纹库引导、拥挤语音精修、对白缺口补全或影视歌声复核。
+
+这时可用说话人分段和 VoxLock 处理对白，但重叠发言可能漏拆或误拆。工程的 `warnings` 会带有 `blind_speaker_separation_unavailable:` 提示，`metadata.separator_device` 为 `null`。需要盲分离时请在部署前运行 `bvr models download` 并重新创建实例。仅用 ConvTasNet 宽带权重无法代替 SepFormer。宽带模型仍按需校验和加载。
+
+分轨器探测到 Python 依赖、准备启用 SepFormer 时，离线缓存中部分文件缺失、链接失效或校验不通过均会报错。直接调用 `ensure_models(include_blind_separation=True, download=False)` 也始终要求四个文件齐全且校验通过。
 
 ## 固定校验值
 

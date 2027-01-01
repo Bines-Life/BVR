@@ -19,7 +19,7 @@ from ..embedding import (
 )
 from ..errors import BvrError
 from ..separation import DiarizationSegment
-from .audio_ops import _fade_regions
+from .audio_ops import _AUDIO_CHUNK_SAMPLES, _fade_regions
 from .constants import (
     _MUSIC_FIRST_SPLIT_CONTEXT_SECONDS,
     _MUSIC_FIRST_SPLIT_EDGE_GUARD_SECONDS,
@@ -108,16 +108,24 @@ def _has_speaker_overlap(
 
 def _signal_residual_ratio(source: np.ndarray, extracted: np.ndarray) -> float:
     """返回未被提取部分相对期望语音信号的残差比例喵。"""
-    expected = np.asarray(source, dtype=np.float64)
-    actual = np.asarray(extracted, dtype=np.float64)
     # 形状对不上根本没法比，按最坏情况返回 1.0。
-    if expected.shape != actual.shape:
+    if np.shape(source) != np.shape(extracted):
         return 1.0
+    expected = np.asarray(source).reshape(-1)
+    actual = np.asarray(extracted).reshape(-1)
+    expected_energy = 0.0
+    difference_energy = 0.0
+    for start in range(0, len(expected), _AUDIO_CHUNK_SAMPLES):
+        end = start + _AUDIO_CHUNK_SAMPLES
+        left = np.asarray(expected[start:end], dtype=np.float64)
+        right = np.asarray(actual[start:end], dtype=np.float64)
+        expected_energy += float(np.dot(left, left))
+        difference = left - right
+        difference_energy += float(np.dot(difference, difference))
     # 原信号几乎为零时，残差比例无从谈起，直接当作 0。
-    denominator = float(np.linalg.norm(expected))
-    if denominator <= 1e-12:
+    if expected_energy <= 1e-24:
         return 0.0
-    return float(np.linalg.norm(expected - actual) / denominator)
+    return float(np.sqrt(difference_energy / expected_energy))
 
 
 def _mask_music_first_turn(

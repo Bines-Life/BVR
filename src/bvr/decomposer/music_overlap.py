@@ -14,6 +14,7 @@ from ..timeline import merge_intervals
 from .audio_ops import _fade_regions
 from .constants import _MUSIC_FIRST_MAX_OVERLAP_RESIDUAL_RATIO
 from .context import _DecomposerContext
+from .continuous_music import continuous_pair
 from .music_first_turns import _signal_residual_ratio
 from .music_overlap_evidence import verified_music_pair
 from .music_overlap_render import MusicEdits
@@ -157,6 +158,18 @@ def recover_music_overlap(
         # 只有走空间解的那部分才计入 spatial_overlap_intervals。
         if pair.spatial:
             spatial.append((lo / rate, hi / rate))
+    models = [*state.background_models, "sepformer-libri3mix"]
+    if not accepted and master.channels == 1:
+        whole = continuous_pair(engine, state, mix, tracks)
+        if whole is not None:
+            edits.tracks = whole.speakers
+            edits.bed = whole.accompaniment
+            edits.residual = mix.copy()
+            for t in edits.tracks:
+                edits.residual -= t.audio
+            models.append("convtasnet-libri3mix-16k")
+            # 与局部恢复一样，此字段记录新波形替换的范围。
+            accepted.append((0.0, len(mix) / rate))
     if accepted:
         # 拿整段录音和最初那版独立 vocal 估计比残差，别只比新两条 stem 自己的和，
         # 那样等于拿自己的答案批自己的卷子，漏掉的语音根本看不出来喵。
@@ -179,8 +192,6 @@ def recover_music_overlap(
             ),
             verified_overlap_intervals=tuple(merge_intervals(accepted)),
             spatial_overlap_intervals=tuple(merge_intervals(spatial)),
-            background_models=tuple(
-                dict.fromkeys((*state.background_models, "sepformer-libri3mix"))
-            ),
+            background_models=tuple(dict.fromkeys(models)),
         )
     return edits.tracks, edits.residual

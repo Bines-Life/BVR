@@ -8,7 +8,7 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..timeline import merge_intervals
-from .audio_ops import _frame_activity_intervals
+from .audio_ops import _embed_engine_bounded, _frame_activity_intervals
 from .soundtrack_cues import spoken_cues
 from .soundtrack_gaps import overlap
 from .sung_evidence import correlation, scores
@@ -25,7 +25,7 @@ def confirmed_singer(engine, prior, vocal, reader, singer):
     # 四路输入任一近乎静音就没法做角色判别。
     if min(norm(prior), norm(vocal), norm(reader), norm(singer)) < 1e-6:
         return None
-    vec = lambda z: engine._embedder.embed(normalize_level(z), r)
+    vec = lambda z: _embed_engine_bounded(engine, normalize_level(z), r)
     a, b = vec(reader), vec(singer)
     roles = []
     # prior 和 vocal 两个来源，各自用 pair / wideband 两种模型做角色分离，共 4 次。

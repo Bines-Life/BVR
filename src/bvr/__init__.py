@@ -17,6 +17,8 @@ from .errors import (
     ModelError,
     ModelMismatchError,
     ModelUnavailableError,
+    PairSeparationError,
+    PipelineCancelledError,
     ProfileExistsError,
     ProfileNotFoundError,
 )
@@ -34,6 +36,7 @@ from .evaluation import (
 )
 from .gallery import Gallery
 from .models import default_data_dir, default_models_dir, ensure_models, model_status
+from .pipeline import BVRPipeline
 from .speaker_clustering import (
     SpeakerClusteringResult,
     cluster_speaker_embeddings,
@@ -59,6 +62,7 @@ __all__ = [
     "AnalysisReport",
     "AnalysisStatus",
     "AudioLoadError",
+    "BVRPipeline",
     "BvrError",
     "CalibrationError",
     "CalibrationReport",
@@ -76,6 +80,8 @@ __all__ = [
     "ModelError",
     "ModelMismatchError",
     "ModelUnavailableError",
+    "PairSeparationError",
+    "PipelineCancelledError",
     "ProfileExistsError",
     "ProfileNotFoundError",
     "ProfileSummary",
@@ -110,4 +116,4 @@ __all__ = [
 ]
 
 # 包版本号，打包和诊断信息都会读它，别随手改坏啦。
-__version__ = "0.7.0"
+__version__ = "0.8.0"

@@ -8,17 +8,20 @@ from __future__ import annotations
 import numpy as np
 
 from ..audio import normalize_level
+from .audio_ops import _embed_engine_bounded
 from .context import _DecomposerContext
 from .types import _SpeechCandidate
 
 
-def _simultaneous(first: np.ndarray, second: np.ndarray, rate: int) -> bool:
-    """检查两路波形是否在同一时刻真正同时发声，而不是先后出现的同一个移动说话人喵。"""
+def simultaneous_frames(
+    first: np.ndarray, second: np.ndarray, rate: int, *, peak: float = 0.0
+) -> np.ndarray:
+    """返回有独立并发能量的 40 ms 帧。可指定输入峰值，排除两条微弱残差。"""
     # 左右声道在相邻对话轮里交替活跃，可能只是一个人在移动；必须抓到同时独立发声的证据。
     size = max(1, round(0.04 * rate))
     stop = len(first) // size * size
     if not stop:
-        return False
+        return np.zeros(0, dtype=bool)
     a, b = (v[:stop].reshape(-1, size) for v in (first, second))
     ea, eb = (np.einsum("ij,ij->i", v, v) for v in (a, b))
     # 两路都要有能量（各自峰值 0.6% 以上），且不能一边强一边弱到 2% 以下。
@@ -26,6 +29,13 @@ def _simultaneous(first: np.ndarray, second: np.ndarray, rate: int) -> bool:
     both &= np.minimum(ea, eb) > 0.02 * np.maximum(ea, eb)
     # 相关系数平方要低于 0.35，才算两路真的不同源。
     both &= np.einsum("ij,ij->i", a, b) ** 2 < 0.35 * ea * eb
+    return both & (np.maximum(ea, eb) > 0.006 * peak)
+
+
+def _simultaneous(first: np.ndarray, second: np.ndarray, rate: int) -> bool:
+    """检查两路波形是否真正同时发声。"""
+    size = max(1, round(0.04 * rate))
+    both = simultaneous_frames(first, second, rate)
     # 累计至少 0.32 s 同时发声，且得连续 3 帧都能看到。
     return bool(
         np.count_nonzero(both) * size >= 0.32 * rate
@@ -142,7 +152,7 @@ def _speech_excerpts(
             0.65, assessment.interference_probability + 0.10
         ):
             return None
-        vectors.append(engine._embedder.embed(norm, rate))
+        vectors.append(_embed_engine_bounded(engine, norm, rate))
     return np.stack(vectors)
 
 

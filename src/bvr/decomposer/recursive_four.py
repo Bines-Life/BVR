@@ -12,6 +12,7 @@ from scipy.signal import butter, sosfiltfilt
 from ..separation import SepFormerSeparator
 from ..separation.wideband import WidebandSeparator
 from .shift_consensus import disputed_tiles
+from .subset_progress import Pulse
 
 
 def affinity(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -20,9 +21,26 @@ def affinity(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return (a @ b.T) / np.maximum(1e-12, np.outer(norm(a, axis=1), norm(b, axis=1)))
 
 
-def _narrow(separator: SepFormerSeparator, audio: np.ndarray) -> np.ndarray | None:
+def _narrow(
+    separator: SepFormerSeparator, audio: np.ndarray, *, strict: bool = False
+) -> np.ndarray | None:
     """用窄带 SepFormer 分出三路，输出形状必须是 (3, 样本) 且有限，否则 None 喵。"""
-    raw = np.asarray(separator.separate(audio))
+    readings = separator.separate(audio)
+    if strict and (
+        not isinstance(readings, (tuple, list, np.ndarray))
+        or np.ma.isMaskedArray(readings)
+        or (isinstance(readings, np.ndarray) and readings.ndim != 2)
+        or len(readings) != 3
+        or any(
+            not isinstance(row, np.ndarray)
+            or np.ma.isMaskedArray(row)
+            or row.dtype.kind != "f"
+            or row.shape != audio.shape
+            for row in readings
+        )
+    ):
+        return None
+    raw = np.asarray(readings)
     if raw.shape != (3, len(audio)) or not np.isfinite(raw).all():
         return None
     gains, _, rank, _ = np.linalg.lstsq(raw.T.astype(float), audio, rcond=None)
@@ -73,6 +91,33 @@ def _exclusions(
     return np.asarray(rows)
 
 
+def cached_estimate(
+    separator: WidebandSeparator, audio: np.ndarray, count: int
+) -> np.ndarray | None:
+    """仅从本地权重获取完整观测，保留遮罩和形状检查至合并前。"""
+    result = separator.separate_cached(audio)
+    if (
+        not isinstance(result, np.ndarray)
+        or np.ma.isMaskedArray(result)
+        or result.dtype.kind != "f"
+        or result.shape != (count, len(audio))
+    ):
+        return None
+    # 观测将参与互相关和能量比较，有限的极端幅度也可能在平方后溢出。
+    result = np.asarray(result)
+    with np.errstate(over="ignore", invalid="ignore"):
+        power = np.square(result).sum(axis=1)
+    return result if np.isfinite(power).all() else None
+
+
+def _anchor_slot(strength: np.ndarray, minimum: float) -> int | None:
+    """按候选顺序打破双精度内的平局，所选候选本身仍须满足原门槛。"""
+    best = float(strength.max())
+    if not np.isfinite(best) or best < minimum:
+        return None
+    return int(np.argmax(strength >= max(minimum, best - 1e-12)))
+
+
 def recursive_images(
     x: np.ndarray,
     guides: np.ndarray,
@@ -81,6 +126,8 @@ def recursive_images(
     rate: int,
     *,
     count: int = 4,
+    local_only: bool = False,
+    pulse: Pulse | None = None,
 ) -> np.ndarray | None:
     """递归地给 count 个（4 或 5）声源找锚点并验证，成功返回 (count, 样本) 波形，否则 None喵。"""
     # 5 阶 3300 Hz 低通，只保留窄带模型可信的频段来做交叉验证
@@ -92,7 +139,15 @@ def recursive_images(
 
     def independent(a: np.ndarray) -> np.ndarray | None:
         """只走窄带模型的独立分离视图喵。"""
-        return _narrow(narrow, a)
+        if pulse is not None:
+            pulse(f"正在用窄带模型复核 {count} 人候选")
+        return _narrow(narrow, a, strict=local_only)
+
+    def separate(a: np.ndarray) -> np.ndarray | None:
+        if pulse is not None:
+            pulse(f"正在用宽带模型复核 {count} 人候选")
+        # 复核已经可用的结果时，所有递归分离（含逐个排除的子集）均不得下载。
+        return cached_estimate(wide, a, 3) if local_only else wide.separate(a)
 
     if count not in (4, 5):
         return None
@@ -100,7 +155,7 @@ def recursive_images(
     seeds: list[np.ndarray] = []
     # 要比 3 人多出几个，就先逐个扣掉几个锚点源
     for k in range(count - 3):
-        primary, witness = wide.separate(remaining), independent(remaining)
+        primary, witness = separate(remaining), independent(remaining)
         if primary is None or witness is None:
             return None
         # 第一轮只看 guide，之后把宽带分离结果也加进候选池
@@ -110,18 +165,22 @@ def recursive_images(
             pool = pool[abs(affinity(pool, np.stack(seeds))).max(1) < 0.28]
         if not len(pool):
             return None
-        old = low(pool)
-        # 必须在宽带和窄带两个视图里都够强，取两者的较小值当 strength
+        # 五人第二轮的 pool 在原始引导轨后面追加了宽带候选。两种模型
+        # 若把同两人合成一条，其自相关也等于 1。用双精度累加再按原顺序
+        # 解平局，避免 float32 归约误差让混合轨抢先一次扣掉两个人。
+        dtype = np.float64 if seeds else np.float32
+        old = low(pool).astype(dtype, copy=False)
         strength = np.minimum(
-            affinity(old, low(primary)).max(1), affinity(old, low(witness)).max(1)
+            affinity(old, low(primary).astype(dtype, copy=False)).max(1),
+            affinity(old, low(witness).astype(dtype, copy=False)).max(1),
         )
-        # 五人假设的第一轮放宽到 0.80，其余都要 >= 0.85
-        if strength.max() < (0.80 if count == 5 and k == 0 else 0.85):
+        slot = _anchor_slot(strength, 0.80 if count == 5 and k == 0 else 0.85)
+        if slot is None:
             return None
-        anchor = pool[int(np.argmax(strength))]
+        anchor = pool[slot]
         seeds.append(anchor)
         remaining = remaining - anchor
-    rest = wide.separate(remaining)
+    rest = separate(remaining)
     if rest is None:
         return None
     y = np.stack([*seeds, *rest])
@@ -133,15 +192,19 @@ def recursive_images(
         # 任何一路能量不到原始混音 8% 就当作空槽，直接放弃
         if np.min(norm(y, axis=1)) < 0.08 * norm(x):
             return None
-        views = _exclusions(x, y, wide.separate, lambda a: a, minimum)
+        views = _exclusions(x, y, separate, lambda a: a, minimum)
         if views is None:
             return None
+        if pulse is not None:
+            pulse(f"正在合并 {count} 人候选的分离结果")
         y = np.median(views, axis=1)
 
     # 窄带模型从没见过孤立的目标，它必须在任意两个竞争者都在场的情况下也能把目标找回来。
     views = _exclusions(x, y, independent, low, 0.90)
     if views is None:
         return None
+    if pulse is not None:
+        pulse(f"正在交叉核对 {count} 人候选")
     base = low(y)
     disputes = [disputed_tiles(base, low(v), rate) for v in views.transpose(1, 0, 2)]
     # 五人假设里有 6 个不同的三元组包含每个声音，四人则是 4 个；

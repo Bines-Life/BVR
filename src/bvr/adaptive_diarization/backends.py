@@ -10,7 +10,7 @@ import sherpa_onnx
 from ..errors import ModelError
 
 
-def _create_onnx_session(model: Path, *, num_threads: int, provider: str):
+def _create_onnx_session(model: Path | bytes, *, num_threads: int, provider: str):
     """按指定线程数和执行后端创建 ONNX Runtime 推理会话，返回可用的 `InferenceSession`。
 
     `provider` 不认识或者当前环境没装对应后端时会静默退回 CPU，哼，别指望本喵报错给你看。
@@ -18,6 +18,8 @@ def _create_onnx_session(model: Path, *, num_threads: int, provider: str):
     options = ort.SessionOptions()
     options.intra_op_num_threads = int(num_threads)
     options.inter_op_num_threads = 1
+    # 分段模型单次激活很大，关闭 CPU 内存池避免一次推理后长期保留峰值占用喵。
+    options.enable_cpu_mem_arena = False
     # 日志级别压到只报 error，推理时的 warning 太吵了喵。
     options.log_severity_level = 3
     normalized = provider.strip().casefold()
@@ -33,7 +35,7 @@ def _create_onnx_session(model: Path, *, num_threads: int, provider: str):
     )
     try:
         return ort.InferenceSession(
-            str(model),
+            model if isinstance(model, bytes) else str(model),
             sess_options=options,
             providers=providers,
         )

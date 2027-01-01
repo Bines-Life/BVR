@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import csv
 import threading
+from math import lcm
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
 
+from ._audio_clock import minimum_tagger_samples
+from ._resampling import resample
+from .audio import _sample_rate
 from .config import EngineConfig
-from .errors import ModelError
+from .errors import AudioLoadError, ModelError
 from .types import SemanticAssessment, SemanticEvent
 
 # 视为「人声」的 AudioSet 标签，命中这些就计入 speech 概率吖。
@@ -77,6 +81,14 @@ def classify_probabilities(
     )
 
 
+def _resample_for_tagger(audio: np.ndarray, rate: int) -> np.ndarray:
+    """只处理原生标签器时钟无法表示的采样率，保留源时间轴。"""
+    try:
+        return resample(audio, rate, 16000, tagger=True)
+    except AudioLoadError as exc:
+        raise ModelError("音效标签器输入重采样失败") from exc
+
+
 class SemanticAssessor:
     """本地 AudioSet 打标器，作为 VAD 之后的第二道防线喵。"""
 
@@ -127,13 +139,45 @@ class SemanticAssessor:
             return SemanticAssessment()
         return classify_probabilities(probabilities)
 
+    def speech_probability(
+        self, samples: np.ndarray, sample_rate: int = 16000
+    ) -> float:
+        """只计算语音类最高分，保持与 assess() 相同的空结果默认值。"""
+        score = self._speech_probability_or_none(samples, sample_rate)
+        return 0.0 if score is None else score
+
+    def _speech_probability_or_none(
+        self, samples: np.ndarray, sample_rate: int
+    ) -> float | None:
+        """一次推理即可区分没有标签和有标签但语音分为零。"""
+        values = self.probabilities(samples, sample_rate)
+        if not values:
+            return None
+        return max(
+            (
+                float(np.clip(p, 0.0, 1.0))
+                for label, p in values.items()
+                if label.casefold().strip() in _SPEECH_LABELS
+            ),
+            default=0.0,
+        )
+
     def probabilities(
         self, samples: np.ndarray, sample_rate: int = 16000
     ) -> dict[str, float]:
-        """返回 ``{标签名: 概率}`` 的原始打分字典，空音频返回空字典喵。"""
-        audio = np.ascontiguousarray(samples, dtype=np.float32)
-        if len(audio) == 0:
+        """音频不足锁定标签模型的一窗时不产生证据，避免把补零当作实际事件。"""
+        sample_rate = _sample_rate(sample_rate)
+        audio = np.asarray(samples)
+        if audio.ndim != 1:
+            raise ValueError("AudioSet 需要一维单声道采样")
+        if len(audio) < minimum_tagger_samples(sample_rate):
             return {}
+        # sherpa-onnx 使用 int32 表示原采样率与 16 kHz 的最小公倍数。
+        if lcm(sample_rate, 16000) > np.iinfo(np.int32).max:
+            audio = _resample_for_tagger(audio, sample_rate)
+            sample_rate = 16000
+        else:
+            audio = np.ascontiguousarray(audio, dtype=np.float32)
         with self._lock:
             stream = self._tagger.create_stream()
             stream.accept_waveform(float(sample_rate), audio.tolist())

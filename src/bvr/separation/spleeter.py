@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from math import gcd
+from math import lcm
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
-from scipy.signal import resample_poly
 
-from ..errors import ModelError
+from ..audio import _resample, _sample_rate
+from ..errors import AudioLoadError, ModelError
 
 
 def _suppress_boundary_outliers(
@@ -51,6 +51,10 @@ class SpleeterSeparator:
     _BOUNDARY_TRANSIENT_SECONDS = 0.032
     # 每个异常点向两侧各扩 1 ms 一起清零。
     _BOUNDARY_OUTLIER_PAD_SECONDS = 0.001
+    # 长音频按 60 秒分块、相邻块重叠 2 秒再交叉淡化，避免整段频谱驻留内存喵。
+    # 60 秒以内的素材保持单次推理，短音频的结果和分块前完全一致。
+    _MAX_CHUNK_SECONDS = 60.0
+    _CHUNK_OVERLAP_SECONDS = 2.0
 
     def __init__(
         self,
@@ -87,22 +91,54 @@ class SpleeterSeparator:
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if len(audio) == 0:
             return audio.copy(), audio.copy()
-        # 模型只接受立体声，把单声道复制成两路送进去。
-        stereo = np.ascontiguousarray(np.stack([audio, audio]))
-        output = self._separator.process(samples=stereo, sample_rate=int(sample_rate))
+        sample_rate = _sample_rate(sample_rate)
+        chunk_samples = max(1, round(self._MAX_CHUNK_SECONDS * sample_rate))
+        if len(audio) <= chunk_samples:
+            return self._separate_chunk(audio, sample_rate)
+        return self._separate_chunked(audio, sample_rate, chunk_samples)
+
+    @staticmethod
+    def _crossfade_ramp(length: int, *, rising: bool) -> np.ndarray:
+        """返回两端为 0 的余弦交叉淡化曲线喵。"""
+        if length <= 0:
+            return np.ones(0, dtype=np.float32)
+        if length == 1:
+            return np.ones(1, dtype=np.float32)
+        phase = np.linspace(0.0, np.pi, length, dtype=np.float32)
+        ramp = 0.5 - 0.5 * np.cos(phase)
+        return np.ascontiguousarray(ramp if rising else ramp[::-1], dtype=np.float32)
+
+    def _separate_chunk(
+        self, audio: np.ndarray, sample_rate: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """对单个连续片段跑一次 Spleeter，并完成声道合并、重采样和边界脉冲清理喵。"""
+        # 锁定的 Spleeter 模型使用 44.1 kHz。原生转换时钟溢出时会静默输出全零。
+        rate, signal = sample_rate, audio
+        if lcm(sample_rate, 44100) > np.iinfo(np.int32).max:
+            rate, signal = 44100, _resample(audio, sample_rate, 44100)
+        stereo = np.stack([signal, signal])
+        output = self._separator.process(samples=stereo, sample_rate=rate)
         if len(output.stems) != 2:
             raise ModelError(f"Spleeter 应返回 2 条 stem，实际返回 {len(output.stems)}")
+        try:
+            output_rate = _sample_rate(output.sample_rate)
+        except AudioLoadError as exc:
+            raise ModelError("Spleeter 返回了无效采样率") from exc
         result = []
         for stem in output.stems:
-            # 两声道取均值并回单声道，保证输出形状和输入一致。
-            mono = np.mean(np.asarray(stem.data, dtype=np.float32), axis=0)
-            if output.sample_rate != sample_rate:
-                divisor = gcd(int(output.sample_rate), int(sample_rate))
-                mono = resample_poly(
-                    mono,
-                    int(sample_rate) // divisor,
-                    int(output.sample_rate) // divisor,
-                ).astype(np.float32)
+            # 先校验模型输出，避免将空轨补成静音或把非有限数送入拟合与回混。
+            channels = np.asarray(stem.data, dtype=np.float32)
+            if (
+                channels.ndim != 2
+                or channels.shape[0] not in (1, 2)
+                or not channels.size
+            ):
+                raise ModelError("Spleeter 返回了无效声道或空波形")
+            mono = np.mean(channels, axis=0)
+            if output_rate != sample_rate:
+                mono = _resample(mono, output_rate, sample_rate)
+            if not np.isfinite(mono).all():
+                raise ModelError("Spleeter 返回了非有限波形")
             if len(mono) < len(audio):
                 mono = np.pad(mono, (0, len(audio) - len(mono)))
             mono = mono[: len(audio)].copy()
@@ -132,3 +168,43 @@ class SpleeterSeparator:
                 )
             result.append(np.ascontiguousarray(mono, dtype=np.float32))
         return result[0], result[1]
+
+    def _separate_chunked(
+        self, audio: np.ndarray, sample_rate: int, chunk_samples: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """把长音频切成重叠块逐块分离，再按交叉淡化权重拼回完整长度喵。"""
+        overlap_samples = min(
+            max(1, chunk_samples - 1),
+            max(1, round(self._CHUNK_OVERLAP_SECONDS * sample_rate)),
+        )
+        # 固定重叠步进，最后一块按剩余长度收短，避免尾块整段重复计算喵。
+        chunks: list[tuple[int, int]] = []
+        start = 0
+        while start < len(audio):
+            end = min(len(audio), start + chunk_samples)
+            chunks.append((start, end))
+            if end == len(audio):
+                break
+            start = end - overlap_samples
+        vocals = np.zeros(len(audio), dtype=np.float32)
+        accompaniment = np.zeros(len(audio), dtype=np.float32)
+        weights = np.zeros(len(audio), dtype=np.float32)
+        for index, (start, end) in enumerate(chunks):
+            chunk_vocals, chunk_accompaniment = self._separate_chunk(
+                audio[start:end], sample_rate
+            )
+            weight = np.ones(end - start, dtype=np.float32)
+            if index > 0:
+                overlap = min(len(weight), chunks[index - 1][1] - start)
+                if overlap > 0:
+                    weight[:overlap] *= self._crossfade_ramp(overlap, rising=True)
+            if index + 1 < len(chunks):
+                overlap = min(len(weight), end - chunks[index + 1][0])
+                if overlap > 0:
+                    weight[-overlap:] *= self._crossfade_ramp(overlap, rising=False)
+            vocals[start:end] += chunk_vocals * weight
+            accompaniment[start:end] += chunk_accompaniment * weight
+            weights[start:end] += weight
+        np.divide(vocals, weights, out=vocals, where=weights > 1e-8)
+        np.divide(accompaniment, weights, out=accompaniment, where=weights > 1e-8)
+        return vocals, accompaniment

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from math import gcd
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
-from scipy.signal import resample_poly
 
 from ..adaptive_diarization import AdaptivePyannoteDiarizer
+from ..audio import _resample
 from ..diarization_types import (
     DiarizationResult,
     DiarizationSegment,
@@ -17,6 +16,7 @@ from ..diarization_types import (
 )
 from ..errors import ModelError
 from ..speaker_clustering import SPEAKER_COUNT_MODES
+from .pair_activity import PairActivity
 
 
 class SherpaDiarizer:
@@ -41,10 +41,14 @@ class SherpaDiarizer:
         min_cluster_weight_ratio: float = 0.03,
         min_solo_evidence_seconds: float = 1.0,
         max_speakers: int = 8,
+        batch_size: int = 1,
         num_threads: int = 2,
         provider: str = "cpu",
     ):
-        """校验参数并择一初始化自适应后端或 sherpa 离线 diarization 配置。"""
+        """校验参数并择一初始化自适应后端或 sherpa 离线 diarization 配置。
+
+        `batch_size` 只控制 adaptive 后端分段模型每次推理的窗口数；threshold 后端没有该参数。
+        """
         segmentation_model = Path(segmentation_model)
         embedding_model = Path(embedding_model)
         if not segmentation_model.is_file():
@@ -65,12 +69,20 @@ class SherpaDiarizer:
             raise ValueError("Diarization durations must be valid")
         if max_speakers < 1:
             raise ValueError("max_speakers must be positive")
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
 
         self.num_speakers = int(num_speakers)
         self.speaker_count_mode = speaker_count_mode
         self.boundary_padding_seconds = float(boundary_padding_seconds)
+        self.batch_size = int(batch_size)
         self._adaptive: AdaptivePyannoteDiarizer | None = None
         self._diarizer = None
+        self._pair_activity = (
+            PairActivity(segmentation_model, num_threads, provider)
+            if self.num_speakers == 2 and speaker_count_mode == "adaptive"
+            else None
+        )
         # 只有 adaptive 模式且没指定人数时才用自研后端；否则退回 sherpa 原生实现。
         if speaker_count_mode == "adaptive" and self.num_speakers == -1:
             self.sample_rate = 16000
@@ -86,6 +98,7 @@ class SherpaDiarizer:
                 boundary_padding_seconds=boundary_padding_seconds,
                 num_threads=num_threads,
                 provider=provider,
+                batch_size=batch_size,
             )
             self.sample_rate = self._adaptive.sample_rate
             return
@@ -120,6 +133,14 @@ class SherpaDiarizer:
         self._diarizer = sherpa_onnx.OfflineSpeakerDiarization(config)
         self.sample_rate = int(self._diarizer.sample_rate)
 
+    def pair_activity(
+        self, signals: list[np.ndarray], offset: int
+    ) -> tuple[np.ndarray, np.ndarray, float] | None:
+        """仅供明确两人的独立证据复核，保留原生固定人数日志的处理方式。"""
+        if self._pair_activity is None:
+            return None
+        return self._pair_activity.read(signals, offset)
+
     def local_activity(
         self, signals: list[np.ndarray], offset: int
     ) -> tuple[np.ndarray, np.ndarray, float] | None:
@@ -134,16 +155,7 @@ class SherpaDiarizer:
         """对单条波形跑说话人日志，按采样率重采样后分发给当前后端并统一成 `DiarizationResult`。"""
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if sample_rate != self.sample_rate:
-            # gcd 约分后多相重采样，把输入对齐到后端采样率。
-            divisor = gcd(int(sample_rate), self.sample_rate)
-            audio = np.ascontiguousarray(
-                resample_poly(
-                    audio,
-                    self.sample_rate // divisor,
-                    int(sample_rate) // divisor,
-                ),
-                dtype=np.float32,
-            )
+            audio = _resample(audio, sample_rate, self.sample_rate)
         if self._adaptive is not None:
             return self._adaptive.process(audio, self.sample_rate)
         assert self._diarizer is not None

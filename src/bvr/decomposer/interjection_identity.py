@@ -7,6 +7,7 @@ import numpy as np
 
 from ..audio import normalize_level
 from ..errors import BvrError
+from .audio_ops import _embed_engine_bounded
 from .short_turn_identity import _preference
 from .soundtrack_word_identity import _reference
 
@@ -26,7 +27,7 @@ def distinct_from_reader(engine, word, reader):
     ):
         return False
     halves = np.array_split(reader, 2)
-    embed = lambda z: engine._embedder.embed(normalize_level(z), rate)
+    embed = lambda z: _embed_engine_bounded(engine, normalize_level(z), rate)
     query = embed(word)
     for anchor, held in (halves, halves[::-1]):
         v = embed(anchor)

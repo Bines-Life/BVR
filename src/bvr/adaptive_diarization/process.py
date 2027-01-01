@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from math import gcd
-
 import numpy as np
-from scipy.signal import resample_poly
 
+from ..audio import _resample
 from ..diarization_types import (
     DiarizationResult,
     DiarizationSegment,
@@ -27,16 +25,7 @@ class _AdaptiveProcessMixin(_AdaptiveState):
         """
         audio = np.ascontiguousarray(samples, dtype=np.float32)
         if sample_rate != self.sample_rate:
-            # 用 gcd 约分后做多相重采样，避免浮点比值带来的漂移。
-            divisor = gcd(int(sample_rate), self.sample_rate)
-            audio = np.ascontiguousarray(
-                resample_poly(
-                    audio,
-                    self.sample_rate // divisor,
-                    int(sample_rate) // divisor,
-                ),
-                dtype=np.float32,
-            )
+            audio = _resample(audio, sample_rate, self.sample_rate)
         if len(audio) == 0:
             return DiarizationResult(segments=(), num_speakers=0)
         # 整个推理链持有可重入锁，防止并发调用把 session 和 embedder 搅在一起。

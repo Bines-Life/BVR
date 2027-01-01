@@ -9,13 +9,27 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import tarfile
 import time
 from pathlib import Path
+from typing import Protocol
 from urllib.request import Request, urlopen
 
+from .._paths import resolve_directory
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import ArchiveAsset, ModelAsset
+
+
+class _FileIdentity(Protocol):
+    @property
+    def key(self) -> str: ...
+
+    @property
+    def size(self) -> int: ...
+
+    @property
+    def sha256(self) -> str: ...
 
 
 def default_models_dir() -> Path:
@@ -33,6 +47,19 @@ def default_models_dir() -> Path:
     return base / "bvr" / "models"
 
 
+def resolve_models_dir(models_dir: Path | str | None) -> Path:
+    """在实例初始化时固定缓存根目录，避免延迟加载受宿主切换工作目录影响。"""
+    try:
+        root = (
+            default_models_dir()
+            if models_dir is None
+            else Path(models_dir).expanduser()
+        )
+        return resolve_directory(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModelError(f"无法解析模型目录：{exc}") from exc
+
+
 def default_data_dir() -> Path:
     """返回用户数据目录喵。
 
@@ -48,6 +75,23 @@ def default_data_dir() -> Path:
     return base / "bvr"
 
 
+def _verified_bytes(path: Path, asset: _FileIdentity) -> bytes:
+    """只读一次固定大小的本地文件，加载器直接使用已校验的同一份字节。"""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        state = os.fstat(fd)
+        if not stat.S_ISREG(state.st_mode) or state.st_size != asset.size:
+            raise ModelError(f"{asset.key} 模型大小或类型异常")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(asset.size + 1)
+    finally:
+        os.close(fd)
+    if len(data) != asset.size or hashlib.sha256(data).hexdigest() != asset.sha256:
+        raise ModelError(f"{asset.key} 模型校验失败")
+    return data
+
+
 def file_sha256(path: Path) -> str:
     """按 1 MiB 分块计算文件 SHA-256，返回十六进制小写串喵；大模型也不会一口吃爆内存。"""
     digest = hashlib.sha256()
@@ -59,11 +103,15 @@ def file_sha256(path: Path) -> str:
 
 def _matches(path: Path, asset: ModelAsset) -> bool:
     """判断本地文件是否与清单一致：先比大小省一次哈希，再比 SHA-256 喵。"""
-    return (
-        path.is_file()
-        and path.stat().st_size == asset.size
-        and file_sha256(path) == asset.sha256
-    )
+    try:
+        return (
+            path.is_file()
+            and path.stat().st_size == asset.size
+            and file_sha256(path) == asset.sha256
+        )
+    except FileNotFoundError:
+        # 只读校验不持下载锁，另一个进程可能刚好移除了待修复的文件。
+        return False
 
 
 class _DownloadLock:

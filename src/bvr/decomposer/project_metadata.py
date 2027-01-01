@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..timeline import Track, TrackKind
+from . import single_vad
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
 from .crowded_dialogue import ORIGIN as AUDITION_ORIGIN
@@ -10,10 +11,13 @@ from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .reflected_dialogue import ORIGIN as REFLECTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .turn_export import ORIGIN as TURN_ORIGIN
@@ -36,7 +40,21 @@ class ProjectMetadataMixin(_DecomposerContext):
         # speaker_count_estimated 为真表示 num_speakers == -1，即说话人数由算法估计
         return {
             "analysis_sample_rate": self.sample_rate,
+            "background_reduction_applied": any(
+                DENOISE_ORIGIN in c.origins for c in candidates
+            ),
             "max_speakers": cfg.max_speakers,
+            "single": cfg.single,
+            **(
+                {
+                    "remix_track_ids": [
+                        t.track_id for t in tracks if t.kind != TrackKind.MASTER
+                    ],
+                    "remix_target": "mono_master_channel_mean",
+                }
+                if cfg.single == "remix"
+                else {}
+            ),
             "speaker_count_estimated": cfg.num_speakers == -1,
             "speakers_extracted": len(candidates),
             "soundtrack_residual_copies": list(music_first.soundtrack_residual_copies)
@@ -79,6 +97,8 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if music_first is not None
                 else STEREO_ORIGIN
                 if any(STEREO_ORIGIN in c.origins for c in candidates)
+                else REFLECTED_ORIGIN
+                if any(REFLECTED_ORIGIN in c.origins for c in candidates)
                 else ECHO_ORIGIN
                 if any(ECHO_ORIGIN in c.origins for c in candidates)
                 else TURN_ORIGIN
@@ -105,6 +125,10 @@ class ProjectMetadataMixin(_DecomposerContext):
                 if any(PROMPTED_ORIGIN in c.origins for c in candidates)
                 else "mono:independent_speech"
                 if any(CONSENSUS_ORIGIN in c.origins for c in candidates)
+                else single_vad.ORIGIN
+                if any(single_vad.ORIGIN in c.origins for c in candidates)
+                else SOLO_ORIGIN
+                if any(SOLO_ORIGIN in c.origins for c in candidates)
                 else "gallery_guided"
                 if any(
                     origin.startswith("sepformer:gallery_")

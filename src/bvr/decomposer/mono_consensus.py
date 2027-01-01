@@ -24,13 +24,17 @@ from .fragment_remix import verified_fragment_remix, verified_fragment_triplet
 from .guide_coverage import accounted_speech
 from .independent_speech import ORIGIN
 from .music_first_turns import _signal_residual_ratio
+from .overlap_complement import recover_complement, retry_quiet_overlap
+from .pair_refresh import propose_pair, refresh_pair
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
 from .residual_windows import contains_two_voices
 from .role_context import ORIGIN as CONTEXT_ORIGIN
+from .subset_progress import _PulseFailure
 from .subset_recovery import recover_subsets
 from .sung_evidence import consistent_role, correlation
+from .trio_challenge import challenge_trio
 from .types import _SpeechCandidate
 from .wideband_dialogue import verified_render, wideband_dialogue
 from .wideband_merge import split_verified_pair
@@ -46,7 +50,11 @@ def recover_mono(
 
     返回 (新候选列表, 残差) 或 None；拆分分支的异常只记录、不向外抛。
     """
-    normal = _recover_sources(engine, x, old, residual)
+    try:
+        normal = _recover_sources(engine, x, old, residual)
+    except _PulseFailure as exc:
+        # 已离开模型失败的降级范围。保持宿主回调或任务取消的原异常对象。
+        raise exc.error from None
     guides, rem = normal if normal is not None else (old, residual)
     # 残差很小可能意味着两个真实声音共用了一条输出。要等常规恢复跑完、
     # 另一路 WAV 能原样保留之后，才去拆那条 guide。
@@ -62,6 +70,31 @@ def recover_mono(
     if normal is not None or not engine.config.refine_crowded_speech:
         return normal
     return recover_subsets(engine, x, old)
+
+
+def recover_verified_pair(
+    engine: _DecomposerContext,
+    x: np.ndarray,
+    old: list[_SpeechCandidate],
+    residual: np.ndarray,
+) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
+    """仅在整组恢复、轮次和额外说话人拆分均未采用时，复核已输出的两人。"""
+    if len(old) != 2:
+        return None
+    norm = float(np.linalg.norm(x))
+    ratio = float(np.linalg.norm(residual)) / max(norm, 1e-12)
+    try:
+        pair = propose_pair(engine, x, old, residual, norm, ratio)
+        if pair is None:
+            return None
+        aligned = _align_replacement(
+            engine, x, old, pair, ratio, norm, recovered_triple=False
+        )
+        if aligned is None:
+            return None
+        return refresh_pair(engine, x, old, aligned[0], residual, ratio, norm)
+    except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
+        return None
 
 
 def _recover_sources(
@@ -98,6 +131,8 @@ def _recover_sources(
     if norm < 1e-7:
         return None
     try:
+        if len(old) == 1 and 0.18 <= old_ratio < 0.30:
+            return retry_quiet_overlap(engine, x, old, residual)
         if (
             not usual_retry
             and len(old) < 3
@@ -131,6 +166,13 @@ def _recover_sources(
                 ):
                     continue
                 if accepted is not None:
+                    if usual_retry and len(old) == 3:
+                        return (
+                            challenge_trio(
+                                engine, x, old, residual, candidates, accepted
+                            )
+                            or accepted
+                        )
                     return accepted
                 # 两条候选 + 多于两条旧 guide 时，试试片段重混
                 if views and len(candidates) == 2 and len(old) > 2:
@@ -159,8 +201,13 @@ def _recover_sources(
                     engine, x, accepted[0], old
                 ):
                     return accepted
-        four = recover_four(engine, x, old)
-        return four if four is not None else crowded_dialogue(engine, x, old)
+        multi = recover_four(engine, x, old)
+        if multi is None:
+            multi = crowded_dialogue(engine, x, old)
+        if multi is not None or not views:
+            return multi
+        # 原有的整组替换均失败时，复用已有分离观测，只补一位能独立验证的说话人。
+        return recover_complement(engine, x, old, views)
     except (BvrError, RuntimeError, ValueError, OSError, np.linalg.LinAlgError):
         return None
 
@@ -171,7 +218,6 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
     候选数少于旧 guide 时转交 `reassemble`；否则保持旧的命名和槽位顺序，
     必要时逐条保留已隔离好的旧波形，最后返回 (结果列表, 残差) 或 None。
     """
-    rate = engine.sample_rate
     if len(candidates) < len(old):
         return reassemble(engine, x, old, candidates, old_ratio)
     recovered_triple = len(candidates) == 3 and any(
@@ -180,6 +226,14 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
     # 非“常规重试”场景下，只有确实救回了三人的情况才继续
     if not usual_retry and not recovered_triple:
         return None
+    return _align_replacement(
+        engine, x, old, candidates, old_ratio, norm, recovered_triple=recovered_triple
+    )
+
+
+def _align_replacement(engine, x, old, candidates, old_ratio, norm, *, recovered_triple):
+    """按现有轨序对齐替代组，核对覆盖，保留可靠的原轨，再复算实际残差。"""
+    rate = engine.sample_rate
     empty = np.zeros_like(x)
     if not accounted_speech(old, candidates, empty, empty, rate):
         return None

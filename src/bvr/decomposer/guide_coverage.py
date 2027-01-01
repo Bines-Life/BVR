@@ -6,12 +6,81 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
 import numpy as np
 
 from .types import _SpeechCandidate
+
+
+def preserves_speech(
+    before: np.ndarray,
+    after: np.ndarray,
+    rate: int,
+    *,
+    relative_floor: float = 1e-4,
+    original: np.ndarray | None = None,
+    all_offsets: bool = False,
+) -> bool:
+    """校验原轨短音的时刻、轨道和波形。分频检查时 original 提供原轨全频功率。"""
+    signals = (before, after) if original is None else (before, after, original)
+    if not 0 <= relative_floor < 1 or any(
+        not isinstance(a, np.ndarray)
+        or np.ma.isMaskedArray(a)
+        or a.ndim != 1
+        or a.shape != before.shape
+        or a.dtype.kind != "f"
+        or not np.isfinite(a).all()
+        for a in signals
+    ):
+        return False
+    if round(rate * 0.01) < 1 or round(rate * 0.08) > len(before):
+        return False
+    for _, energy, margin, reference in projection_windows(
+        before, after, rate, original, all_offsets=all_offsets
+    ):
+        # 默认保护低至该轨峰值功率以下 40 dB 的语音。任何一个活跃窗
+        # 里原声同向分量衰减超过一半，就保留原先的整组轨道。
+        # 分频时以相同窗长的全频峰功率作参考，带内可以没有活跃窗，
+        # 但全频轨不能全静音。这样不会把带限录音中的底噪当成短音。
+        floor = relative_floor * reference.max()
+        if not np.any(reference > floor) or not np.all(margin[energy > floor] >= 0):
+            return False
+    return True
+
+
+def projection_windows(
+    before: np.ndarray,
+    after: np.ndarray,
+    rate: int,
+    original: np.ndarray | None,
+    *,
+    all_offsets: bool,
+) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
+    """给出窗宽、能量、半幅余量和原半窗步进下的参考能量。"""
+    # 前缀和用于计算原轨功率与新轨在原波形方向上的投影。分别检查
+    # 瞬态和音节，窗口重叠一半，最后一窗对齐录音末尾。
+    old = before.astype(np.float64)
+    # 先逐样本减掉允许的衰减量。恰好减半的一整窗会精确累加零，
+    # 避免两个大前缀分别相减后在临界值附近误判。
+    terms = [old * old, old * (after - 0.5 * old)]
+    if original is not None:
+        terms.append(np.square(original, dtype=np.float64))
+    values = np.stack(terms)
+    sums = np.cumsum(np.pad(values, ((0, 0), (1, 0))), axis=1)
+    for seconds in (0.01, 0.08):
+        width = round(rate * seconds)
+        last = len(old) - width
+        starts = np.r_[np.arange(0, last, max(1, width // 2)), last]
+        windows = sums[:, starts + width] - sums[:, starts]
+        energy, margin = windows[:2]
+        reference = energy if original is None else windows[2]
+        # 仅对需要逐采样点保护的场景加密。门槛仍以原来各窗长的
+        # 半步网格及尾窗定标，不因新发现的更高峰值而漏检原有轻声。
+        if all_offsets:
+            energy, margin = sums[:2, width:] - sums[:2, :-width]
+        yield width, energy, margin, reference
 
 
 def coverage(

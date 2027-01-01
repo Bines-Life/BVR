@@ -71,6 +71,42 @@ def retains_guides(
     if not _upper_band_agrees(sources, views, rate):
         return False
 
+    # 把四个 speaker 分成两两一对，共有三种划分方式。每种重建只使用对应 cue
+    # 之后的音频，也就是在轮流检验两两组合能不能解释原 mix 喵。
+    def image(i, j):
+        """取 views 里第 i 个 speaker 针对对手 j 的那张 image 喵。"""
+        return views[i, [k for k in range(4) if k != i].index(j)]
+
+    signals = [sources.sum(0)]
+    for rival in (1, 2, 3):
+        c, d = (i for i in (1, 2, 3) if i != rival)
+        signals.append(image(0, rival) + image(rival, 0) + image(c, d) + image(d, c))
+    return _explains_guides(mix, guides, signals, rate)
+
+
+def _explains_guides(
+    mix: np.ndarray,
+    guides: list[_SpeechCandidate],
+    signals: list[np.ndarray],
+    rate: int,
+) -> bool:
+    """用同一个传递函数检查每条原轨能否由混音和每个子集重建。"""
+    if (
+        not isinstance(mix, np.ndarray)
+        or mix.ndim != 1
+        or len(mix) < 512
+        or not guides
+        or not signals
+        or any(
+            not isinstance(a, np.ndarray)
+            or np.ma.isMaskedArray(a)
+            or a.dtype.kind != "f"
+            or a.shape != mix.shape
+            or not np.isfinite(a).all()
+            for a in (mix, *signals, *(c.audio for c in guides))
+        )
+    ):
+        return False
     # 逐条 track 整体拟合对剥离过的音节不管用，因为它们的增益随时间和频率都在变。
     # 这里改用相邻频点来估传递函数，正在预测的那个频点要扣掉，哪怕在文件边界也一样喵。
     x = _spec(mix)
@@ -84,16 +120,6 @@ def retains_guides(
 
     power = np.maximum(1e-12, neighbor(abs(x) ** 2))
 
-    # 把四个 speaker 分成两两一对，共有三种划分方式。每种重建只使用对应 cue
-    # 之后的音频，也就是在轮流检验两两组合能不能解释原 mix 喵。
-    def image(i, j):
-        """取 views 里第 i 个 speaker 针对对手 j 的那张 image 喵。"""
-        return views[i, [k for k in range(4) if k != i].index(j)]
-
-    signals = [sources.sum(0)]
-    for rival in (1, 2, 3):
-        c, d = (i for i in (1, 2, 3) if i != rival)
-        signals.append(image(0, rival) + image(rival, 0) + image(c, d) + image(d, c))
     observed = [x, *[_spec(s) for s in signals]]
 
     # 按约 0.32 秒一片统计能量，既保护很轻但局部重要的短语，也看总能量喵。
@@ -119,14 +145,18 @@ def retains_guides(
         threshold = 0.34 if narrow else 0.58
 
         signal = tiles(energy)
-        if signal.sum() < 1e-12:
+        if not np.isfinite(signal).all() or signal.sum() < 1e-12:
             return False
         for spec in observed:
             error = tiles(abs(g - transfer * spec) ** 2)
             # 总误差按阈值平方卡，单片的误差还允许比阈值再宽 0.16 的裕量喵。
-            if error.sum() > threshold**2 * signal.sum() or np.any(
-                error
-                > (threshold + 0.16) ** 2 * np.maximum(signal, 0.03 * signal.max())
+            if (
+                not np.isfinite(error).all()
+                or error.sum() > threshold**2 * signal.sum()
+                or np.any(
+                    error
+                    > (threshold + 0.16) ** 2 * np.maximum(signal, 0.03 * signal.max())
+                )
             ):
                 return False
     return True

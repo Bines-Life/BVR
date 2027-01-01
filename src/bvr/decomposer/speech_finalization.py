@@ -14,6 +14,7 @@ from .constants import (
     _WINDOWED_GATING_WINDOW_SECONDS,
 )
 from .context import _DecomposerContext
+from .residual_selection import recover_displaced_speaker
 from .turn_refinement import split_recurrent_voices
 from .types import _ConventionalState, _SpeechCandidate
 
@@ -25,6 +26,7 @@ class SpeechFinalizationMixin(_DecomposerContext):
         self, state: _ConventionalState
     ) -> tuple[list[_SpeechCandidate], np.ndarray, list[str]]:
         """走完常规路线的筛选与编号流程，返回候选列表、残差波形和诊断信息。"""
+        self._conventional_progress(0.94, "正在筛选并校验说话人候选")
         # 没有 extractor 时用 diarization 兜底生成候选。
         self._extract_diarization_without_extractor(state)
         windowed_diagnostics = list(
@@ -46,13 +48,22 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 windowed_diagnostics.append(
                     f"windowed_final_candidates_pruned:{pruned}"
                 )
-            self._refresh_windowed_residual(state)
+            self._refresh_residual(state)
         else:
-            state.candidates = self._select_final_candidates(
+            chosen = self._select_final_candidates(
                 state.candidates, state.estimated_target
             )
+            restored = recover_displaced_speaker(self, state, chosen)
+            # 旧残差仍用于分离和事件判断。普通裁剪未把淘汰的候选放回，
+            # 写出时另外核对实际背景。已恢复的候选下方会直接刷新残差。
+            self._review_pruned_background = restored is None and len(chosen) < len(
+                state.candidates
+            )
+            state.candidates = restored if restored is not None else chosen
             if state.prefer_diarization_extraction:
                 self._refine_diarization_tracks(state)
+            if restored is not None:
+                self._refresh_residual(state)
         self._assign_unique_cluster_ids(state)
         # 诊断字符串去重后并入 warnings；各类回退计数单独写成一条。
         state.warnings.extend(dict.fromkeys(windowed_diagnostics))
@@ -65,8 +76,10 @@ class SpeechFinalizationMixin(_DecomposerContext):
                 f"crosstalk_gate_fallbacks:{state.crosstalk_fallbacks}"
             )
         candidates = state.candidates
+        self._conventional_progress(0.98, "正在匹配说话人身份")
         state.warnings.extend(self._assign_known_identities(candidates))
         candidates.sort(key=lambda item: item.start)
+        self._conventional_progress(1.0, "常规语音分轨完成")
         return candidates, state.residual, state.warnings
 
     def _refine_diarization_tracks(self, state: _ConventionalState) -> None:
@@ -207,11 +220,11 @@ class SpeechFinalizationMixin(_DecomposerContext):
             diagnostics.append(f"windowed_gate_dropped_candidates:{dropped_candidates}")
         return diagnostics
 
-    def _refresh_windowed_residual(self, state: _ConventionalState) -> None:
+    def _refresh_residual(self, state: _ConventionalState) -> None:
         """从缩放后的 mix 里减掉所有候选音频，刷新连续存放的 float32 残差。"""
         residual = state.mixture_scaled.copy()
         for candidate in state.candidates:
-            residual = residual - candidate.audio
+            residual -= candidate.audio
         state.residual = np.ascontiguousarray(residual, dtype=np.float32)
 
     def _extract_diarization_without_extractor(self, state: _ConventionalState) -> None:

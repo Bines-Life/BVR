@@ -9,7 +9,7 @@ import numpy as np
 from ..audio import normalize_level
 from ..errors import BvrError
 from ..timeline import merge_intervals
-from .audio_ops import _fade_regions
+from .audio_ops import _embed_engine_bounded, _fade_regions
 from .interjection_identity import keep_reader_bursts
 from .soundtrack_consensus import consensus_turn
 from .soundtrack_cues import prompted_part, spoken_cues, voice_activity
@@ -65,7 +65,7 @@ def correct_roles(engine, state, mix, tracks, song):
                 (
                     lo,
                     hi,
-                    engine._embedder.embed(normalize_level(v), rate),
+                    _embed_engine_bounded(engine, normalize_level(v), rate),
                     scores(engine, v)["singing"],
                 )
             )

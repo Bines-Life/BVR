@@ -20,6 +20,7 @@ from ..embedding import (
 )
 from ..errors import BvrError
 from ..gallery import GallerySearchSnapshot, decide_match
+from ..semantic import SemanticAssessor
 from ..separation import (
     DiarizationResult,
     DiarizationSegment,
@@ -31,7 +32,8 @@ from ..speaker_clustering import (
 from ..timeline import (
     merge_intervals,
 )
-from ..types import RecognitionStatus
+from ..types import RecognitionStatus, SemanticAssessment
+from .audio_ops import _BOUNDED_EMBED_MAX_SECONDS
 from .context import _DecomposerContext
 from .types import (
     _SpeechCandidate,
@@ -41,11 +43,18 @@ from .types import (
 class PrototypeMixin(_DecomposerContext):
     """负责 diarization 原型、候选 embedding 与身份映射这一块的能力喵。"""
 
-    def _speech_probability(self, audio: np.ndarray) -> float:
+    def _speech_probability(self, audio: np.ndarray) -> float | None:
         """返回这段音频是语音的概率；没装语义模型时就当作 1.0。"""
         if self._semantic is None:
             return 1.0
-        return self._semantic.assess(audio, self.sample_rate).speech_probability
+        if isinstance(self._semantic, SemanticAssessor):
+            return self._semantic._speech_probability_or_none(audio, self.sample_rate)
+        assessment = self._semantic.assess(audio, self.sample_rate)
+        return (
+            None
+            if assessment == SemanticAssessment()
+            else assessment.speech_probability
+        )
 
     def _embed_track(
         self, audio: np.ndarray, intervals: Sequence[tuple[float, float]]
@@ -69,10 +78,13 @@ class PrototypeMixin(_DecomposerContext):
         )
         # 先算区间覆盖了多少样本，得到语音占比，再决定走全上下文还是逐窗口
         speech_ratio = covered_samples / len(audio) if len(audio) else 0.0
+        full_context_limit = min(
+            self._engine_config.full_context_max_seconds,
+            _BOUNDED_EMBED_MAX_SECONDS,
+        )
         if (
             self._engine_config.use_full_context_embedding
-            and len(audio)
-            <= round(self._engine_config.full_context_max_seconds * self.sample_rate)
+            and len(audio) <= round(full_context_limit * self.sample_rate)
             and speech_ratio >= self._engine_config.min_full_context_speech_ratio
         ):
             return self._embedder.embed(normalized, self.sample_rate)
@@ -346,8 +358,12 @@ class PrototypeMixin(_DecomposerContext):
                 else None
             )
         # 够短就用全上下文一次 embed，长音频则逐窗口加权聚合
+        full_context_limit = min(
+            cfg.full_context_max_seconds,
+            _BOUNDED_EMBED_MAX_SECONDS,
+        )
         if cfg.use_full_context_embedding and count <= round(
-            cfg.full_context_max_seconds * self.sample_rate
+            full_context_limit * self.sample_rate
         ):
             speech = normalize_level(
                 np.concatenate(pieces),
@@ -372,6 +388,8 @@ class PrototypeMixin(_DecomposerContext):
         snapshot: GallerySearchSnapshot | None = None,
     ) -> list[str]:
         """在 gallery 里查候选的说话人身份，成功就写回 `speaker_id` 等字段，返回告警列表喵。"""
+        if snapshot is None:
+            snapshot = self._gallery_snapshot
         gallery = snapshot if snapshot is not None else self._gallery
         if gallery is None:
             return []

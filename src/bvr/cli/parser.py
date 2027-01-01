@@ -7,11 +7,14 @@ import argparse
 from .. import __version__
 from ..asr.service import LANGUAGES
 from ..config import SPEAKER_MODELS
+from ..decomposer.config import SINGLE_MODES
 from ..speaker_clustering import SPEAKER_COUNT_MODES
+from ._trials import trial_probability
 from .common import _add_context_options, _add_runtime_options
 from .decompose import _cmd_decompose
 from .diarize import _cmd_diarize
 from .evaluate import (
+    _cmd_evaluate_asr,
     _cmd_evaluate_diarization,
     _cmd_evaluate_separation,
     _cmd_evaluate_speaker,
@@ -83,7 +86,25 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--language", choices=LANGUAGES, default="auto")
     transcribe.add_argument("--threads", type=int, default=4, help="CPU 推理线程数")
     transcribe.add_argument(
+        "--quiet-vad",
+        action="store_true",
+        help="仅单音频，尝试检出整体偏轻的对白，可能误识别机械噪声",
+    )
+    transcribe.add_argument(
+        "--reduce-echo",
+        action="store_true",
+        help="仅单音频，尝试在识别前减弱固定延时的回声，可能误伤复读",
+    )
+    transcribe.add_argument(
+        "--no-itn",
+        action="store_true",
+        help="关闭 ITN 文本规范化与标点，保留模型原始文本（默认开启 ITN）",
+    )
+    transcribe.add_argument(
         "--json", action="store_true", help="将完整转写结果打印为 JSON"
+    )
+    transcribe.add_argument(
+        "--progress", action="store_true", help="在 stderr 显示实时处理进度"
     )
     transcribe.set_defaults(func=_cmd_transcribe)
 
@@ -122,6 +143,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--num-speakers", type=int, default=-1, help="已知说话人数；未知时使用 -1"
     )
     decompose.add_argument("--max-speakers", type=int, default=8)
+    decompose.add_argument(
+        "--diarization-batch-size",
+        type=int,
+        default=1,
+        metavar="N",
+        help="adaptive 日志分段模型每次推理的窗口数；默认 1，增大可提速但占用更多内存",
+    )
     decompose.add_argument("--cluster-threshold", type=float, default=0.5)
     decompose.add_argument(
         "--speaker-count-mode",
@@ -154,12 +182,21 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["campplus", "eres2net_base"],
         default="eres2net_base",
     )
+    decompose.add_argument(
+        "--identity-review",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="匿名话轮分组与末端复核。auto 仅用缓存双模型，on 要求模型就绪，off 关闭",
+    )
     decompose.add_argument("--no-diarization", action="store_true")
     decompose.add_argument("--no-target-extraction", action="store_true")
     decompose.add_argument(
         "--no-blind-separation",
         action="store_true",
-        help="关闭 SepFormer-Libri3Mix 盲分离前端，仅使用 VoxLock 剥离",
+        help=(
+            "关闭 SepFormer-Libri3Mix 盲分离。单人录音可配合 --single speech "
+            "--num-speakers 1 --no-diarization --no-target-extraction 按语音活动裁切"
+        ),
     )
     decompose.add_argument(
         "--continuous-sepformer-stems",
@@ -171,14 +208,39 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="短单声道对白仍混有多人时，额外搜索并核验四至五人；较慢，无需指定人数",
     )
+    decompose.add_argument(
+        "--separator-device",
+        choices=("cpu", "mps"),
+        default="cpu",
+        help="仅为 SepFormer 指定设备；mps 使用 Apple Silicon GPU，CPU 为兼容默认值",
+    )
     decompose.add_argument("--no-blind-speakers", action="store_true")
-    decompose.add_argument("--no-music", action="store_true")
-    decompose.add_argument("--no-events", action="store_true")
+    decompose.add_argument(
+        "--no-music",
+        action="store_true",
+        help="关闭伴奏和歌声分离，不能与 --single vocal 或 --single remix 一起使用",
+    )
+    decompose.add_argument(
+        "--no-events",
+        action="store_true",
+        help="关闭动物和环境事件轨，音乐分离仍需 AudioSet 标签模型。remix 模式不支持此选项",
+    )
+    decompose.add_argument(
+        "--single",
+        choices=SINGLE_MODES,
+        default="all",
+        help="speech 仅对白及残差；vocal 仅歌声；all 为传统多视图工程；remix 导出可相加的对白、歌声、伴奏及剩余背景（需 BandIt 模型）",
+    )
     _add_context_options(decompose)
     decompose.add_argument(
         "--no-extraction-consistency",
         action="store_true",
         help="关闭提取轨与声纹簇原型的一致性检查",
+    )
+    decompose.add_argument(
+        "--no-background-reduction",
+        action="store_true",
+        help="关闭常规分轨前的持续背景降噪",
     )
     decompose.add_argument(
         "--no-crosstalk-gating",
@@ -189,11 +251,16 @@ def build_parser() -> argparse.ArgumentParser:
     decompose.add_argument("--threads", type=int, default=None)
     decompose.add_argument("--overwrite", action="store_true")
     decompose.add_argument("--json", action="store_true")
+    decompose.add_argument(
+        "--progress", action="store_true", help="在 stderr 显示实时处理进度"
+    )
     decompose.set_defaults(func=_cmd_decompose)
 
     diarize = subparsers.add_parser("diarize", help="只运行说话人日志并输出 RTTM")
     diarize.add_argument("audio")
-    diarize.add_argument("--rttm", metavar="FILE")
+    diarize.add_argument(
+        "--rttm", metavar="FILE", help="新建 RTTM 文件，目标已存在则退出"
+    )
     diarize.add_argument("--num-speakers", type=int, default=-1)
     diarize.add_argument("--cluster-threshold", type=float, default=0.5)
     diarize.add_argument(
@@ -203,6 +270,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     diarize.add_argument("--min-speaker-eigengap", type=float, default=0.01)
     diarize.add_argument("--max-speakers", type=int, default=8)
+    diarize.add_argument(
+        "--diarization-batch-size",
+        type=int,
+        default=1,
+        metavar="N",
+        help="adaptive 日志分段模型每次推理的窗口数；默认 1，增大可提速但占用更多内存",
+    )
     diarize.add_argument(
         "--boundary-padding",
         type=float,
@@ -222,15 +296,39 @@ def build_parser() -> argparse.ArgumentParser:
     diarize.add_argument("--json", action="store_true")
     diarize.set_defaults(func=_cmd_diarize)
 
-    # evaluate：挂五个互不相同的评测子命令，结果大多可写成 JSON。
+    # evaluate：挂载不同的评测子命令，结果大多可写成 JSON。
     evaluate = subparsers.add_parser(
         "evaluate", help="运行分离、声纹 trial、日志等可复现评测"
     )
     evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
+    asr_eval = evaluate_sub.add_parser("asr", help="对照逐人参考文本计算转写错误率")
+    asr_eval.add_argument(
+        "--reference", required=True, help="参考 ID 到文本的 JSON 对象"
+    )
+    asr_eval.add_argument(
+        "--hypothesis",
+        required=True,
+        help="工程目录、timeline.asr.json 或单音频转写 JSON",
+    )
+    asr_eval.add_argument(
+        "--unit",
+        choices=("mixed", "char", "word"),
+        default="mixed",
+        help="默认中日韩文字按字、英文按词；char 按字，word 按词",
+    )
+    asr_eval.add_argument(
+        "--assignment",
+        metavar="JSON",
+        help="指定参考 ID 到字幕 track_id 的 JSON 配对文件，未配对的文字算漏字或多字",
+    )
+    asr_eval.add_argument("--out", metavar="JSON")
+    asr_eval.add_argument("--json", action="store_true")
+    asr_eval.set_defaults(func=_cmd_evaluate_asr)
+
     stems = evaluate_sub.add_parser("stems", help="用对齐的干声参考检查已有工程的分轨")
     stems.add_argument("project", help="含 timeline.json 的工程目录")
     stems.add_argument("--references", required=True, nargs="+", metavar="AUDIO")
-    stems.add_argument("--out", metavar="JSON")
+    stems.add_argument("--out", metavar="JSON", help="新建评测报告，不覆盖已有文件")
     stems.set_defaults(func=_cmd_evaluate_stems)
     wsj = evaluate_sub.add_parser(
         "wsj0mix", help="用固定人数的 WSJ0-Mix 基准模型导出匿名分轨"
@@ -257,7 +355,9 @@ def build_parser() -> argparse.ArgumentParser:
     separation.add_argument("--models-dir", metavar="DIR")
     separation.add_argument("--offline", action="store_true")
     separation.add_argument("--threads", type=int, default=None)
-    separation.add_argument("--out", metavar="JSON")
+    separation.add_argument(
+        "--out", metavar="JSON", help="新建评测报告，不覆盖已有文件"
+    )
     separation.add_argument("--json", action="store_true")
     separation.set_defaults(func=_cmd_evaluate_separation)
 
@@ -267,7 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
     speaker_eval.add_argument("trials", help="trial 列表：file1 file2 label")
     speaker_eval.add_argument("--root", help="相对音频路径的数据集根目录")
     speaker_eval.add_argument("--limit", type=int, default=None)
-    speaker_eval.add_argument("--p-target", type=float, default=0.01)
+    speaker_eval.add_argument("--p-target", type=trial_probability, default=0.01)
     speaker_eval.add_argument(
         "--embedding-model",
         choices=SPEAKER_MODELS,
@@ -287,7 +387,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="跳过门控拒绝的语音及涉及它们的 trial，并在报告记录覆盖率",
     )
-    speaker_eval.add_argument("--out", metavar="JSON")
+    speaker_eval.add_argument(
+        "--out", metavar="JSON", help="新建评测报告，不覆盖已有文件"
+    )
     speaker_eval.add_argument("--json", action="store_true")
     speaker_eval.set_defaults(func=_cmd_evaluate_speaker)
 
@@ -301,7 +403,9 @@ def build_parser() -> argparse.ArgumentParser:
     diarization.add_argument("--step", type=float, default=0.01)
     diarization.add_argument("--collar", type=float, default=0.0)
     diarization.add_argument("--ignore-overlap", action="store_true")
-    diarization.add_argument("--out", metavar="JSON")
+    diarization.add_argument(
+        "--out", metavar="JSON", help="新建评测报告，不覆盖已有文件"
+    )
     diarization.add_argument("--json", action="store_true")
     diarization.set_defaults(func=_cmd_evaluate_diarization)
 
@@ -372,7 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
         "calibrate", help="用带标签的同人/不同人配对校准阈值"
     )
     calibrate.add_argument("pairs", help="CSV: file_a,file_b,same")
-    calibrate.add_argument("--target-far", type=float, default=0.01)
+    calibrate.add_argument("--target-far", type=trial_probability, default=0.01)
     calibrate.add_argument("--json", action="store_true")
     _add_runtime_options(calibrate)
     calibrate.set_defaults(func=_cmd_calibrate)

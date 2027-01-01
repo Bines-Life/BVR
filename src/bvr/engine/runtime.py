@@ -12,14 +12,15 @@ from ..audio import normalize_level
 from ..config import DenoiseMode, EngineConfig
 from ..embedding import load_speaker_embedder
 from ..enhance import GtcrnDenoiser
-from ..gallery import Gallery
+from ..errors import GalleryError
+from ..gallery import Gallery, _GalleryFile
 from ..models import (
     ModelPaths,
     default_data_dir,
-    default_models_dir,
     ensure_models,
     speaker_model_components,
 )
+from ..models.storage import resolve_models_dir
 from ..semantic import SemanticAssessor
 from ..types import SemanticAssessment
 from ..vad import SileroSegmenter
@@ -38,7 +39,9 @@ class _EngineRuntimeMixin(_EngineState):
         gallery_path: Path | str | None = None,
     ):
         """初始化配置、校验并加载所需模型、构造各子组件；声纹库本身延迟到首次访问再打开喵。"""
-        self.config = config or EngineConfig()
+        if config is not None and not issubclass(type(config), EngineConfig):
+            raise TypeError("config 必须是 EngineConfig 或 None")
+        self.config = EngineConfig() if config is None else config
         # always 模式必须同时启用降噪器，否则配置自相矛盾。
         if (
             self.config.denoise_mode is DenoiseMode.ALWAYS
@@ -47,9 +50,16 @@ class _EngineRuntimeMixin(_EngineState):
             raise ValueError("denoise_mode=always requires enable_denoiser=True")
         include_denoiser = self.config.enable_denoiser
         include_semantic = self.config.enable_semantic_filter
-        self._models_dir = (
-            Path(models_dir).expanduser() if models_dir else default_models_dir()
-        )
+        self._models_dir = resolve_models_dir(models_dir or None)
+        # 即使首次打开库发生在另一个工作目录，仍使用构造引擎时选定的文件。
+        try:
+            if gallery_path is None:
+                gallery_path = default_data_dir() / "voices.sqlite3"
+            self._gallery_file = _GalleryFile.bind(gallery_path)
+        except (GalleryError, OSError, RuntimeError, ValueError) as exc:
+            # 单独分析不需要声纹库。延迟报告错误，但不在另一个目录重试解析。
+            self._gallery_file = None
+            self._gallery_error = f"声纹库不可用：{exc}"
         # 按所选嵌入模型拆出需要的子组件，只校验/下载真正用得到的资产。
         components = speaker_model_components(self.config.embedding_model)
         self.model_paths: ModelPaths = ensure_models(
@@ -83,11 +93,6 @@ class _EngineRuntimeMixin(_EngineState):
             self.model_paths, self.config
         )
         self._speaker_model_id = self._embedder.model_id
-        self._gallery_path = (
-            Path(gallery_path).expanduser()
-            if gallery_path is not None
-            else default_data_dir() / "voices.sqlite3"
-        )
         # 声纹库用 RLock：`gallery` property 与内部调用可能重入同一把锁。
         self._gallery: Gallery | None = None
         self._gallery_lock = threading.RLock()
@@ -98,7 +103,7 @@ class _EngineRuntimeMixin(_EngineState):
         with self._gallery_lock:
             if self._gallery is None:
                 self._gallery = Gallery(
-                    self._gallery_path,
+                    self._bound_gallery().checked(allow_missing=True).path,
                     model_id=self.embedding_recipe_id,
                     model_sha256=self._speaker_model_sha256,
                     embedding_dim=self._embedder.dim,
@@ -110,10 +115,15 @@ class _EngineRuntimeMixin(_EngineState):
         """模型加上会改变嵌入的几何/电平设置组成的配方指纹喵。"""
         return f"{self._speaker_model_id}{self.config.embedding_recipe_suffix}"
 
+    def _bound_gallery(self) -> _GalleryFile:
+        if self._gallery_file is None:
+            raise GalleryError(self._gallery_error)
+        return self._gallery_file
+
     @property
     def gallery_path(self) -> Path:
         """声纹库 SQLite 的最终路径，默认落在用户数据目录下喵。"""
-        return self._gallery_path
+        return self._bound_gallery().path
 
     def _semantic_assessment(self, samples: np.ndarray) -> SemanticAssessment:
         """对样本做语义评估；未启用语义过滤时直接当作纯人声喵。"""
@@ -188,7 +198,10 @@ class _EngineRuntimeMixin(_EngineState):
 
         # 只有 VAD 的话，唱歌、口哨、动物叫声都可能触发。绝不能让增强器
         # 把原信号里本就没有人声证据的片段“变”出人声来。
-        if has_semantic and raw_speech < cfg.min_raw_speech_evidence:
+        if has_semantic and (
+            raw_semantic == SemanticAssessment()
+            or raw_speech < cfg.min_raw_speech_evidence
+        ):
             return None
 
         raw_ok = (not has_semantic) or (
@@ -224,7 +237,8 @@ class _EngineRuntimeMixin(_EngineState):
             else cfg.speech_probability_threshold
         )
         enhanced_ok = not has_semantic or (
-            final_speech >= required_speech
+            final_semantic != SemanticAssessment()
+            and final_speech >= required_speech
             and final_interference <= cfg.residual_interference_threshold
             and final_speech >= raw_speech - 0.10
         )

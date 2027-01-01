@@ -10,9 +10,11 @@ import pytest
 import bvr.separation.diarizer as diarizer_module
 from bvr.cli import build_parser
 from bvr.decomposer import DecompositionConfig
+from bvr.errors import ModelError
 from bvr.separation import (
     DiarizationResult,
     DiarizationSegment,
+    SepFormerSeparator,
     SpleeterSeparator,
     pad_diarization_segments,
 )
@@ -81,6 +83,7 @@ def test_decomposition_config_validates_boundary_padding() -> None:
     assert config.diarization_embedding == "eres2net_base"
     assert config.min_speaker_eigengap == 0.01
     assert config.max_speakers == 8
+    assert config.diarization_batch_size == 1
     assert config.enforce_extraction_consistency is True
     assert config.enable_crosstalk_gating is True
     assert config.music_first_speaker_similarity == 0.50
@@ -93,6 +96,9 @@ def test_decomposition_config_validates_boundary_padding() -> None:
     )
     with pytest.raises(ValueError, match="diarization_boundary_padding_seconds"):
         DecompositionConfig(diarization_boundary_padding_seconds=-0.1)
+    assert DecompositionConfig(diarization_batch_size=4).diarization_batch_size == 4
+    with pytest.raises(ValueError, match="diarization_batch_size"):
+        DecompositionConfig(diarization_batch_size=0)
     with pytest.raises(ValueError, match="speaker_count_mode"):
         DecompositionConfig(speaker_count_mode="fixed")
     with pytest.raises(ValueError, match="extraction_consistency_threshold"):
@@ -115,6 +121,8 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
     assert decompose.diarization_embedding == "eres2net_base"
     assert diarize.max_speakers == 8
     assert decompose.max_speakers == 8
+    assert diarize.diarization_batch_size == 1
+    assert decompose.diarization_batch_size == 1
     # 显式传一组非默认参数，检查每个都能解析到正确的字段上。
     adaptive = parser.parse_args(
         [
@@ -130,6 +138,8 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
             "0.62",
             "--no-extraction-consistency",
             "--no-crosstalk-gating",
+            "--diarization-batch-size",
+            "4",
         ]
     )
     assert adaptive.speaker_count_mode == "threshold"
@@ -137,6 +147,11 @@ def test_cli_exposes_boundary_padding_and_zero_disables_it() -> None:
     assert adaptive.no_extraction_consistency is True
     assert adaptive.no_crosstalk_gating is True
     assert adaptive.music_first_speaker_similarity == 0.62
+    assert adaptive.diarization_batch_size == 4
+    diarize_batch = parser.parse_args(
+        ["diarize", "meeting.wav", "--diarization-batch-size", "4"]
+    )
+    assert diarize_batch.diarization_batch_size == 4
 
 
 def test_sherpa_diarizer_enables_cluster_confidence_and_pads_segments(
@@ -250,6 +265,7 @@ def test_adaptive_diarizer_delegates_to_chunk_slot_backend(
         boundary_padding_seconds=0.0,
         min_speaker_eigengap=0.2,
         max_speakers=5,
+        batch_size=4,
         num_threads=1,
     )
 
@@ -260,9 +276,37 @@ def test_adaptive_diarizer_delegates_to_chunk_slot_backend(
     assert captured["kwargs"]["max_speakers"] == 5
     assert captured["kwargs"]["min_speaker_eigengap"] == 0.2
     assert captured["kwargs"]["boundary_padding_seconds"] == 0.0
+    assert captured["kwargs"]["batch_size"] == 4
+    assert diarizer.batch_size == 4
     assert captured["samples"] == 2 * 16000
     assert result.num_speakers == 1
     assert result.clustering == {"estimated": True, "num_speakers": 1}
+
+
+def test_sherpa_diarizer_rejects_non_positive_batch_size(tmp_path) -> None:
+    """batch_size 必须为正整数，0 或负数在构造阶段直接拒绝。"""
+    segmentation = tmp_path / "segmentation.onnx"
+    embedding = tmp_path / "embedding.onnx"
+    segmentation.write_bytes(b"placeholder")
+    embedding.write_bytes(b"placeholder")
+
+    with pytest.raises(ValueError, match="batch_size"):
+        diarizer_module.SherpaDiarizer(segmentation, embedding, batch_size=0)
+
+
+@pytest.mark.parametrize(
+    "data", [np.empty((2, 0)), np.ones(8), np.ones((8, 2)), [[np.nan]], [[np.inf]]]
+)
+def test_spleeter_rejects_invalid_stems_before_reconstruction(data):
+    separator = object.__new__(SpleeterSeparator)
+    separator._separator = SimpleNamespace(
+        process=lambda samples, sample_rate: SimpleNamespace(
+            stems=(SimpleNamespace(data=samples), SimpleNamespace(data=data)),
+            sample_rate=sample_rate,
+        )
+    )
+    with pytest.raises(ModelError, match="Spleeter"):
+        separator.separate(np.ones(8, dtype=np.float32))
 
 
 def test_spleeter_separator_suppresses_boundary_impulses_without_truncating_output() -> (
@@ -353,3 +397,188 @@ def test_spleeter_separator_preserves_a_real_onset_at_sample_zero() -> None:
     # 没有脉冲时输出应与输入逐点相同，包括第 0 个采样。
     np.testing.assert_array_equal(vocals, samples)
     np.testing.assert_array_equal(accompaniment, -0.5 * samples)
+
+
+def test_spleeter_separator_chunks_long_audio_with_short_overlap() -> None:
+    """超过单块上限的长音频要分块处理，尾块收短并靠交叉淡化无缝拼回原长度。"""
+    sample_rate = 1000
+    samples = np.linspace(0.05, 0.25, 65 * sample_rate, dtype=np.float32)
+    calls: list[int] = []
+
+    class FakeSpleeter:
+        """替身 Spleeter：记录每块长度，并把输入原样作为两路 stem 返回。"""
+
+        def process(self, samples, sample_rate):
+            """校验双声道输入，返回按固定比例缩放的两条 stem。"""
+            assert samples.shape[0] == 2
+            assert sample_rate == 1000
+            calls.append(samples.shape[1])
+            mono = samples[0]
+            stems = (
+                SimpleNamespace(data=np.stack([mono, mono])),
+                SimpleNamespace(data=np.stack([-0.5 * mono, -0.5 * mono])),
+            )
+            return SimpleNamespace(stems=stems, sample_rate=sample_rate)
+
+    separator = object.__new__(SpleeterSeparator)
+    separator._separator = FakeSpleeter()
+
+    vocals, accompaniment = separator.separate(samples, sample_rate=sample_rate)
+
+    # 60 秒整块加一个 7 秒尾块，相邻两块共享 2 秒交叉淡化区。
+    assert calls == [60_000, 7_000]
+    assert vocals.shape == accompaniment.shape == samples.shape
+    assert vocals.dtype == accompaniment.dtype == np.float32
+    np.testing.assert_allclose(vocals, samples, rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(accompaniment, -0.5 * samples, rtol=1e-6, atol=1e-7)
+
+
+def test_spleeter_single_sample_crossfade_keeps_full_weight() -> None:
+    """交叉淡化区只剩一个采样点时不能把两端权重都乘成零喵。"""
+    np.testing.assert_array_equal(
+        SpleeterSeparator._crossfade_ramp(1, rising=True),
+        np.ones(1, dtype=np.float32),
+    )
+
+
+def test_spleeter_keeps_sixty_second_audio_in_a_single_call() -> None:
+    """不超过 60 秒的音频保持单次推理，避免分块边界改变原有分轨结果喵。"""
+    sample_rate = 1000
+    samples = np.linspace(0.05, 0.25, 60 * sample_rate, dtype=np.float32)
+    calls: list[int] = []
+
+    class FakeSpleeter:
+        """替身 Spleeter：记录单次输入长度并原样返回两条 stem。"""
+
+        def process(self, samples, sample_rate):
+            """返回与输入同长的两条 stem。"""
+            calls.append(samples.shape[1])
+            mono = samples[0]
+            stems = (
+                SimpleNamespace(data=np.stack([mono, mono])),
+                SimpleNamespace(data=np.stack([mono, mono])),
+            )
+            return SimpleNamespace(stems=stems, sample_rate=sample_rate)
+
+    separator = object.__new__(SpleeterSeparator)
+    separator._separator = FakeSpleeter()
+
+    vocals, accompaniment = separator.separate(samples, sample_rate=sample_rate)
+
+    assert calls == [60_000]
+    np.testing.assert_array_equal(vocals, samples)
+    np.testing.assert_array_equal(accompaniment, samples)
+
+
+def test_sepformer_chunks_long_audio_and_crossfades_each_source() -> None:
+    """超长输入会被限制在 8 秒块内，三路输出按权重拼回原始长度喵。"""
+    sample_rate = SepFormerSeparator.sample_rate
+    calls: list[int] = []
+    separator = object.__new__(SepFormerSeparator)
+
+    def fake_direct(audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """记录每次送入模型的长度，并返回三个不同常量作为三路输出。"""
+        calls.append(len(audio))
+        return tuple(
+            np.full(len(audio), float(index + 1), dtype=np.float32)
+            for index in range(separator.num_sources)
+        )
+
+    separator._separate_direct = fake_direct  # type: ignore[method-assign]
+    samples = np.zeros(13 * sample_rate, dtype=np.float32)
+
+    outputs = separator.separate(samples)
+
+    assert calls == [8 * sample_rate, 7 * sample_rate]
+    assert all(output.shape == samples.shape for output in outputs)
+    assert all(output.dtype == np.float32 for output in outputs)
+    for index, output in enumerate(outputs, 1):
+        np.testing.assert_allclose(output, index, rtol=1e-6, atol=1e-6)
+
+
+def test_sepformer_keeps_ten_second_audio_on_direct_path() -> None:
+    """不超过 10 秒的输入仍走单次模型推理，保持现有短音频行为喵。"""
+    sample_rate = SepFormerSeparator.sample_rate
+    calls: list[int] = []
+    separator = object.__new__(SepFormerSeparator)
+
+    def fake_direct(audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """记录单次输入长度并返回三路空信号。"""
+        calls.append(len(audio))
+        return tuple(np.zeros_like(audio) for _ in range(separator.num_sources))
+
+    separator._separate_direct = fake_direct  # type: ignore[method-assign]
+    separator.separate(np.zeros(10 * sample_rate, dtype=np.float32))
+
+    assert calls == [10 * sample_rate]
+
+
+def test_sepformer_separate_bounded_chunks_nine_second_audio() -> None:
+    """调用方可以要求更小的单次上限，九秒输入会被切成两块八秒以内的片段喵。"""
+    sample_rate = SepFormerSeparator.sample_rate
+    calls: list[int] = []
+    separator = object.__new__(SepFormerSeparator)
+
+    def fake_direct(audio: np.ndarray) -> tuple[np.ndarray, ...]:
+        """记录每块长度并返回三路常量信号。"""
+        calls.append(len(audio))
+        return tuple(np.ones_like(audio) for _ in range(separator.num_sources))
+
+    separator._separate_direct = fake_direct  # type: ignore[method-assign]
+    outputs = separator.separate_bounded(
+        np.zeros(9 * sample_rate, dtype=np.float32), max_seconds=8.0
+    )
+
+    assert calls == [8 * sample_rate, 3 * sample_rate]
+    assert all(len(output) == 9 * sample_rate for output in outputs)
+
+
+def test_sepformer_follows_speakers_when_each_chunk_changes_slots(monkeypatch):
+    """共享区能确认身份时，两次不同的槽位交换都必须在淡化之前还原。"""
+    separator = object.__new__(SepFormerSeparator)
+    rate = separator.sample_rate
+    refs = np.random.default_rng(42).normal(0, 0.1, (3, 17 * rate)).astype("float32")
+    chunks = iter(((0, (0, 1, 2)), (6, (2, 0, 1)), (12, (1, 0, 2))))
+
+    def permuted(x):
+        offset, slots = next(chunks)
+        start = offset * rate
+        return tuple(refs[i, start : start + len(x)] for i in slots)
+
+    monkeypatch.setattr(separator, "_separate_direct", permuted)
+    actual = separator.separate(refs.sum(axis=0))
+    np.testing.assert_allclose(actual, refs, atol=1e-7)
+
+
+def test_sepformer_keeps_order_without_unique_overlap_evidence(monkeypatch):
+    """两个槽位共享完全相同的串音，另外一条是静音，不能据此重排后半段。"""
+    separator = object.__new__(SepFormerSeparator)
+    rate = separator.sample_rate
+    common = np.random.default_rng(73).normal(0, 0.1, 2 * rate).astype("float32")
+    left = np.zeros((3, 8 * rate), dtype="float32")
+    left[:2, -len(common) :] = common
+    right = np.zeros((3, 5 * rate), dtype="float32")
+    right[1:, : len(common)] = common
+    right[:, -1] = [1, 2, 3]
+    chunks = iter((left, right))
+    monkeypatch.setattr(separator, "_separate_direct", lambda x: tuple(next(chunks)))
+    actual = separator.separate(np.zeros(11 * rate, dtype="float32"))
+    np.testing.assert_array_equal(np.stack(actual)[:, -1], [1, 2, 3])
+
+
+def test_sepformer_keeps_unmatched_slot_when_one_voice_continues(monkeypatch):
+    """只有一个人的语音跨块持续时，第三个没有冲突的槽位保持原样。"""
+    separator = object.__new__(SepFormerSeparator)
+    rate = separator.sample_rate
+    common = np.random.default_rng(19).normal(0, 0.1, 2 * rate).astype("float32")
+    left = np.zeros((3, 8 * rate), dtype="float32")
+    left[0, -len(common) :] = common
+    right = np.zeros((3, 4 * rate), dtype="float32")
+    right[1, : len(common)] = common
+    right[:, -1] = [1, 2, 3]
+    chunks = iter((left, right))
+    monkeypatch.setattr(separator, "_separate_direct", lambda x: tuple(next(chunks)))
+    actual = separator.separate_bounded(
+        np.zeros(10 * rate, dtype="float32"), max_seconds=8
+    )
+    np.testing.assert_array_equal(np.stack(actual)[:, -1], [2, 1, 3])

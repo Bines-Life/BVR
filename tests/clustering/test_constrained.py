@@ -78,6 +78,17 @@ def test_constrained_clustering_falls_back_without_violating_groups() -> None:
         assert len(set(result.labels[start : start + 3])) == 3
 
 
+def test_overfull_window_assigns_tied_rows_in_input_order() -> None:
+    embeddings = np.array([[1, 0], [1, 0], [1, 0]], dtype=np.float32)
+
+    result = cluster_constrained_speaker_embeddings(
+        embeddings, groups=(0, 0, 0), max_speakers=2
+    )
+
+    # 同分时前两行依次占用空簇，最后一行才复用已有的簇。
+    assert result.labels == (0, 1, 0)
+
+
 def test_tiny_cluster_is_not_counted_but_main_speakers_remain() -> None:
     """验证权重极低的极小簇不计入人数，但两个主要说话人仍完整保留。"""
     rng = np.random.default_rng(10)

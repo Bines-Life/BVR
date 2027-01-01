@@ -10,8 +10,10 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import fftconvolve, resample_poly
+from scipy.signal import fftconvolve
 
+from .._paths import io_path, raw_path
+from .._resampling import resample
 from ..errors import AudioLoadError
 
 
@@ -51,7 +53,7 @@ _ROOM_RESPONSE_SUFFIXES = {".wav", ".flac", ".ogg"}
 
 def discover_room_responses(directory: Path | str) -> tuple[Path, ...]:
     """扫描 `directory` 下的房间响应文件，按文件名排序返回 tuple，顺序保证可复现喵。"""
-    root = Path(directory).expanduser()
+    root = io_path(raw_path(directory).expanduser())
     if not root.is_dir():
         raise ValueError(f"房间响应目录不存在：{root}")
     paths = tuple(
@@ -80,11 +82,11 @@ def load_room_response(
     多声道 RIR 不做 downmix，选中的 `channel` 就代表一支麦克风。重采样走
     polyphase 滤波，和 BVR 自己的音频链路保持一致喵。
     """
-    source = Path(path).expanduser()
+    source = raw_path(path).expanduser()
     if sample_rate <= 0:
         raise ValueError("sample_rate 必须为正整数")
     try:
-        data, source_rate = sf.read(source, dtype="float32", always_2d=True)
+        data, source_rate = sf.read(io_path(source), dtype="float32", always_2d=True)
     except Exception as exc:
         raise AudioLoadError(f"无法解码房间响应：{source}") from exc
     if data.shape[0] == 0:
@@ -99,16 +101,7 @@ def load_room_response(
     # 去直流，避免把偏置当成能量卷进混响尾巴
     response -= float(np.mean(response))
     if source_rate != sample_rate:
-        # 用最大公约数约简，把重采样比压到最简
-        divisor = math.gcd(int(source_rate), int(sample_rate))
-        response = np.asarray(
-            resample_poly(
-                response,
-                int(sample_rate) // divisor,
-                int(source_rate) // divisor,
-            ),
-            dtype=np.float64,
-        )
+        response = resample(response, source_rate, sample_rate)
     rms = float(np.sqrt(np.mean(np.square(response))))
     # RMS 低于 1e-8 视为静音，归一化只会把噪声放大
     if rms <= 1e-8:

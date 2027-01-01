@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
+from pickle import UnpicklingError
 from threading import RLock
+from typing import Any
 
 import numpy as np
 
+from .._options import boolean
 from ..errors import ModelError
 from ..models.manifest import CONVTASNET_LIBRI2MIX, CONVTASNET_LIBRI3MIX
+from ..models.storage import _verified_bytes
 from ..models.sync import wideband_checkpoint
 
 
-def _load(checkpoint: Path, sources: int = 3):
+def _load(checkpoint: Path | BytesIO, sources: int = 3):
     """加载 Asteroid 训练好的 Conv-TasNet 权重，把参数名映射到 TorchAudio 后返回 eval 模式网络。"""
     import torch
     from torchaudio.models import ConvTasNet
@@ -59,9 +64,9 @@ class WidebandSeparator:
         # 2 路和 3 路各有一套预训练权重，别拿错了。
         self.asset = CONVTASNET_LIBRI2MIX if sources == 2 else CONVTASNET_LIBRI3MIX
         self.root = root
-        self.download = download
+        self.download = boolean(download, "download")
         self._attempted = False
-        self._net = None
+        self._net: Any | None = None
         self._lock = RLock()
 
     @property
@@ -70,6 +75,43 @@ class WidebandSeparator:
         if self._attempted:
             return self._net is not None
         return self.download or (self.root / self.asset.filename).is_file()
+
+    @property
+    def has_local_weights(self) -> bool:
+        """只做本地预检，首次实际读取时仍须校验内容，不触发下载或加载。"""
+        with self._lock:
+            if self._net is not None:
+                return True
+            try:
+                return (self.root / self.asset.filename).is_file()
+            except (OSError, ValueError):
+                return False
+
+    def separate_cached(self, audio: np.ndarray) -> np.ndarray | None:
+        """仅用现有权重复核。失败不消耗常规分离的加载机会，不改变下载策略。"""
+        with self._lock:
+            if self._net is None:
+                try:
+                    with BytesIO(
+                        _verified_bytes(self.root / self.asset.filename, self.asset)
+                    ) as data:
+                        net = _load(data, self.sources)
+                except (
+                    ImportError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    ModelError,
+                    EOFError,
+                    KeyError,
+                    UnpicklingError,
+                ):
+                    return None
+                if net is None:
+                    return None
+                self._net = net
+                self._attempted = True
+            return self._infer(audio)
 
     def separate(self, audio: np.ndarray) -> np.ndarray | None:
         """对波形做 Conv-TasNet 分离，返回 `(sources, len(audio))` 的提议数组；失败返回 `None`。"""
@@ -87,17 +129,23 @@ class WidebandSeparator:
                     return None
             if self._net is None:
                 return None
-            import torch
-            from torch.nn import functional as F
+            return self._infer(audio)
 
-            x = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
-            net = self._net
-            with torch.inference_mode():
-                # Asteroid 用 valid 帧，未覆盖的尾部补零，这里手动复现同样的前向。
-                features = F.conv1d(x[None, None], net.encoder.weight, stride=16)
-                masked = net.mask_generator(features) * features[:, None]
-                y = F.conv_transpose1d(masked[0], net.decoder.weight, stride=16)[:, 0]
-                raw = F.pad(y, (0, len(x) - y.shape[-1])).numpy()
+    def _infer(self, audio: np.ndarray) -> np.ndarray | None:
+        """调用方已在锁内准备好网络，推理不再查找或下载权重。"""
+        import torch
+        from torch.nn import functional as F
+
+        x = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
+        net = self._net
+        if net is None:
+            return None
+        with torch.inference_mode():
+            # Asteroid 用 valid 帧，未覆盖的尾部补零，这里手动复现同样的前向。
+            features = F.conv1d(x[None, None], net.encoder.weight, stride=16)
+            masked = net.mask_generator(features) * features[:, None]
+            y = F.conv_transpose1d(masked[0], net.decoder.weight, stride=16)[:, 0]
+            raw = F.pad(y, (0, len(x) - y.shape[-1])).numpy()
         if not np.isfinite(raw).all():
             return None
         # 训练时尺度不变，这里用最小二乘还原输入的真实电平，

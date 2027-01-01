@@ -81,6 +81,7 @@ class _RenderedTrack:
     identity_score: float | None = None
     models: tuple[str, ...] = ()  # 参与生成这条轨的模型名
     notes: tuple[str, ...] = ()  # 给诊断看的备注
+    identity_review_eligible: bool = True  # 仅用于渲染后的跨话轮身份复核
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,7 @@ class _MusicFirstState:
     soundtrack_residual_copies: tuple[tuple[float, float], ...] = ()
     soundtrack_returned_words: tuple[tuple[float, float], ...] = ()
     soundtrack_role_models: tuple[str, ...] = ()
+    mixture_labels_valid: bool = False
 
 
 @dataclass

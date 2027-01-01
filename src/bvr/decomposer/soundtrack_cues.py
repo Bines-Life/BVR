@@ -7,6 +7,7 @@ from scipy.signal import istft, stft
 
 from ..audio import normalize_level
 from ..timeline import merge_intervals
+from .audio_ops import _embed_engine_bounded
 from .context import _DecomposerContext
 from .soundtrack_gaps import overlap
 from .sung_evidence import correlation, scores
@@ -71,7 +72,13 @@ def spoken_cues(
                 np.tile(unit, max(1, int(np.ceil(3.2 * rate / len(unit)))))
             )
             result.append(
-                Cue(i, lo, hi, prompt, engine._embedder.embed(normalize_level(x), rate))
+                Cue(
+                    i,
+                    lo,
+                    hi,
+                    prompt,
+                    _embed_engine_bounded(engine, normalize_level(x), rate),
+                )
             )
             if sum(c.owner == i for c in result) >= 4:
                 break
@@ -91,7 +98,7 @@ def prompted_part(
     eligible = [c for c in cues if c.hi <= lo or c.lo >= hi]
     if not eligible or np.mean(voice * voice) < 1e-8 or engine._extractor is None:
         return None
-    vector = engine._embedder.embed(normalize_level(voice), rate)
+    vector = _embed_engine_bounded(engine, normalize_level(voice), rate)
     ranked = sorted(eligible, key=lambda c: float(vector @ c.vector), reverse=True)
     cue = ranked[0]
     affinity = float(vector @ cue.vector)
@@ -136,7 +143,7 @@ def prompted_part(
         or scores(engine, y)["speech"] < 0.75
     ):
         return None
-    vy = engine._embedder.embed(normalize_level(y), rate)
+    vy = _embed_engine_bounded(engine, normalize_level(y), rate)
     # 提取结果还得回炉验证：不仅要像本方 cue，也不能被别的说话人 cue 追平喵。
     if vy @ cue.vector < min_match or any(
         vy @ c.vector + engine.config.extraction_consistency_margin > vy @ cue.vector

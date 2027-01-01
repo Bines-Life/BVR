@@ -8,9 +8,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from bvr import EngineConfig, RecognitionStatus, VerificationStatus, VoiceprintEngine
-from bvr.errors import EnrollmentError
+from bvr.audio import load_audio
+from bvr.errors import AudioLoadError, EnrollmentError
 from bvr.gallery import Gallery
 from bvr.types import SemanticAssessment
 from bvr.vad import SpeechSegment
@@ -86,6 +88,75 @@ def two_turns(first, second):
     return (np.concatenate([first, np.zeros(16000, dtype="float32"), second]), 16000)
 
 
+@pytest.mark.parametrize(
+    "integer", [np.int16, np.int32, np.int64, np.uint16, np.uint64]
+)
+def test_single_pcm_enrollment_uses_same_rate_contract_as_analysis(engine, integer):
+    class Recording(tuple):
+        pass
+
+    wave = tone(1, 0, 4) * 32768
+    pcm = np.stack([wave, -wave], axis=1).astype(">i2")[::-1]
+    pcm.setflags(write=False)
+    source = Recording((pcm, integer(16000)))
+    report = engine.analyze(source)
+    expected = engine.enroll("pcm", [(pcm, 16000)])
+    vector = engine.gallery.get_profile("pcm")["embedding"]
+    actual = engine.enroll("pcm", source, replace=True)
+    assert actual == replace(expected, replaced=True)
+    assert actual.sample_count == 1 and actual.accepted_seconds == report.speech_seconds
+    np.testing.assert_array_equal(
+        engine.gallery.get_profile("pcm")["embedding"], vector
+    )
+
+
+def test_enrollment_keeps_pairs_of_recordings_separate(engine, tmp_path):
+    pcm = (tone(1, 0, 4), np.int32(16000))
+    path = tmp_path / "sample.wav"
+    sf.write(path, *pcm)
+    for pair in ((pcm, pcm), (path, path.read_bytes()), (load_audio(path), pcm)):
+        result = engine.enroll("alice", pair, replace=True)
+        assert result.sample_count == 2 and result.accepted_seconds == 8.0
+    quiet = (np.zeros(64000, dtype=np.int16), np.uint64(16000))
+    with pytest.raises(EnrollmentError):
+        engine.enroll("alice", quiet, replace=True)
+    assert engine.enroll("alice", (quiet, pcm), replace=True).sample_count == 1
+    for invalid in ((pcm[0], pcm[0]), [pcm[0], 16000], (pcm, object())):
+        with pytest.raises(AudioLoadError):
+            engine.enroll("alice", invalid, replace=True)
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        True,
+        np.bool_(True),
+        16000.0,
+        np.float32(16000),
+        "16000",
+        np.array(16000),
+        np.array([16000]),
+        np.timedelta64(16000, "s"),
+        np.int32(999),
+        np.uint64(2**64 - 1),
+        768001,
+        None,
+    ],
+)
+def test_invalid_pcm_rate_cannot_replace_an_existing_profile(engine, rate):
+    previous = engine.gallery.get_profile("alice")["embedding"]
+    source = (tone(0, 1, 4), rate)
+    with pytest.raises(AudioLoadError) as error:
+        engine.analyze(source)
+    for inputs in (source, [(source[0], 16000), source]):
+        with pytest.raises(AudioLoadError) as rejected:
+            engine.enroll("alice", inputs, replace=True)
+        assert str(rejected.value) == str(error.value)
+    np.testing.assert_array_equal(
+        engine.gallery.get_profile("alice")["embedding"], previous
+    )
+
+
 def test_clean_impostor_retains_raw_scores_and_respects_calibration(engine):
     """验证干净冒认者保留原始分数但受校准约束：库内对比度不足判 AMBIGUOUS，显式阈值或单人阈值可以放行。"""
     # 把 bob 改成 alice 的反方向，再塞一个夹角很小的第三人，人为压低库内对比度。
@@ -123,6 +194,7 @@ def test_close_region_winners_do_not_invent_multiple_speakers(engine):
 
 def test_full_recording_requires_one_supporting_registration(engine):
     """验证整段被判为单人语音时，至少要有一条注册样本明确支持该说话人，否则降级为 UNKNOWN。"""
+
     class Speech:
         """永远判定为语音的语义评估替身。"""
 
@@ -266,6 +338,7 @@ def test_cross_recording_threshold_is_independent_of_identification_cutoff(engin
 @pytest.mark.parametrize("legacy, expected", [(False, "alice"), (True, "bob")])
 def test_full_context_uses_selected_enhancement(engine, legacy, expected):
     """验证 legacy_raw_context 开关决定整段上下文取降噪后还是降噪前的音频，且降噪路径确实生效。"""
+
     class Denoiser:
         """把任意输入替换成 alice 音调的降噪替身，还故意截短 32 个采样点。"""
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import math
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
 
+from ._audio_clock import finite_real, integer, sample_grid, seconds
 from ._soundscape_taxonomy import family_scores
+from .audio import _sample_rate
 from .semantic import SemanticAssessor
 
 
@@ -55,8 +57,11 @@ class SoundscapeAnalyzer:
         window_seconds: float = 2.0,
         hop_seconds: float = 1.0,
         confidence_threshold: float = 0.30,
+        progress: Callable[[int, int], None] | None = None,
     ):
         """保存分析器参数；窗口和步长必须为正，否则直接抛 ``ValueError``喵。"""
+        window_seconds = seconds(window_seconds, "window_seconds")
+        hop_seconds = seconds(hop_seconds, "hop_seconds")
         if window_seconds <= 0 or hop_seconds <= 0:
             raise ValueError("soundscape window and hop must be positive")
         self.assessor = assessor
@@ -64,57 +69,91 @@ class SoundscapeAnalyzer:
         self.hop_seconds = float(hop_seconds)
         # 最高 family 分数低于该阈值时统一判成 "unknown"。
         self.confidence_threshold = float(confidence_threshold)
+        # 可选的逐帧进度回调，每算完一帧回调一次 `(已完成帧数, 总帧数)`喵。
+        self.progress = progress
+
+    def _family_scores(self, probabilities: dict[str, float]) -> dict[str, float]:
+        return family_scores(probabilities)
 
     def frames(
-        self, samples: np.ndarray, sample_rate: int = 16000
+        self,
+        samples: np.ndarray,
+        sample_rate: int = 16000,
     ) -> list[SoundscapeFrame]:
         """按步长输出每个时间格子的 ``SoundscapeFrame``，音频为空返回空列表喵。"""
+        return list(self._iter_frames(samples, sample_rate))
+
+    def _iter_frames(
+        self,
+        samples: np.ndarray,
+        sample_rate: int,
+        *,
+        normalization: tuple[float, float] | None = None,
+    ) -> Iterator[SoundscapeFrame]:
+        """沿用同一时钟和窗口，只有告警复核可以在证据充足时提前结束。"""
+        native = isinstance(self.assessor, SemanticAssessor)
+        if native:
+            sample_rate = _sample_rate(sample_rate)
+        else:
+            sample_rate = integer(sample_rate, "sample_rate")
+            if not 1 <= sample_rate <= 768000:
+                raise ValueError("sample_rate 必须为 1 至 768000 Hz 的整数")
+        target, hop = sample_grid(
+            self.window_seconds, self.hop_seconds, sample_rate, tagger=native
+        )
         audio = np.ascontiguousarray(samples, dtype=np.float32)
-        duration = len(audio) / float(sample_rate)
-        if duration <= 0:
-            return []
-        # 至少产出 1 帧：极短音频向上取整后也有一帧可看。
-        frame_count = max(1, math.ceil(duration / self.hop_seconds))
-        result: list[SoundscapeFrame] = []
+        if audio.ndim != 1:
+            raise ValueError("音效分析需要一维单声道采样")
+        # 整数时间格避免浮点除法在末尾多算一帧。首尾窗口尽量使用真实音频，
+        # 补零只送入模型，标签和进度仍严格按原始采样时钟输出。
+        frame_count = (len(audio) + hop - 1) // hop
         for index in range(frame_count):
-            start = index * self.hop_seconds
-            end = min(duration, start + self.hop_seconds)
-            # 以当前格子中心为中心取一个完整窗，再把窗夹回 [0, duration] 内。
-            center = (start + end) / 2.0
-            window_start = max(0.0, center - self.window_seconds / 2.0)
-            window_end = min(duration, window_start + self.window_seconds)
-            window_start = max(0.0, window_end - self.window_seconds)
-            first = round(window_start * sample_rate)
-            last = round(window_end * sample_rate)
-            window = audio[first:last]
-            target = round(self.window_seconds * sample_rate)
+            left = index * hop
+            right = min(len(audio), left + hop)
+            first = max(0, min(len(audio) - target, round((left + right - target) / 2)))
+            window = audio[first : first + target]
+            if normalization is not None:
+                # 导出背景沿用混音的直流和增益。只复制当前窗口，补零不参与归一化。
+                dc, gain = normalization
+                window = np.subtract(window, dc, dtype=np.float32)
+                window *= gain
             if len(window) < target:
                 # 首尾窗口不足整窗时补零，模型输入长度必须固定。
                 window = np.pad(window, (0, target - len(window)))
             probabilities = self.assessor.probabilities(window, sample_rate)
-            scores = family_scores(probabilities)
+            # 额外复核须有可靠的竞争分数，损坏或非有限值不能当作无干扰。
+            if normalization is not None and (
+                not isinstance(probabilities, dict)
+                or any(
+                    not isinstance(label, str)
+                    or not label.strip()
+                    or not 0 <= finite_real(score, "标签概率") <= 1
+                    for label, score in probabilities.items()
+                )
+            ):
+                raise ValueError("导出背景的标签概率无效")
+            scores = self._family_scores(probabilities)
             # speech 单独拎出来汇报，不参与后面「非语音 family」的竞争。
             speech = scores.pop("speech")
             family, confidence = max(scores.items(), key=lambda item: item[1])
-            if confidence < self.confidence_threshold:
+            if not probabilities or confidence < self.confidence_threshold:
                 family = "unknown"
             ranked_events = tuple(
                 sorted(probabilities.items(), key=lambda item: item[1], reverse=True)[
                     :5
                 ]
             )
-            result.append(
-                SoundscapeFrame(
-                    start=start,
-                    end=end,
-                    family=family,
-                    confidence=float(confidence),
-                    speech_probability=float(speech),
-                    events=ranked_events,
-                    scores=tuple(scores.items()),
-                )
+            yield SoundscapeFrame(
+                start=left / sample_rate,
+                end=right / sample_rate,
+                family=family,
+                confidence=float(confidence),
+                speech_probability=float(speech),
+                events=ranked_events,
+                scores=tuple(scores.items()),
             )
-        return result
+            if self.progress is not None:
+                self.progress(index + 1, frame_count)
 
 
 def smooth_and_merge_frames(frames: list[SoundscapeFrame]) -> list[EventRegion]:

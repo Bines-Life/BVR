@@ -104,7 +104,7 @@ class SepFormerRecoveryMixin(_DecomposerContext):
             elif gate_state is False:
                 crosstalk_fallbacks += 1
             # 无论网关怎么判，都从残差里扣掉这一路；再存进候选池并可能开新 cluster
-            updated_residual = updated_residual - candidate.audio
+            updated_residual -= candidate.audio
             next_cluster_id = self._store_blind_candidate(
                 candidate,
                 candidates,

@@ -8,6 +8,14 @@ class BvrError(Exception):
     """BVR 所有预期内失败的基类，用来和真正的程序 bug 区分开喵。"""
 
 
+class PipelineCancelledError(BvrError):
+    """任务在交付音频或发布工程前被取消。"""
+
+
+class PairSeparationError(BvrError):
+    """分离结果不可用或无法可靠对齐双路波形。"""
+
+
 class AudioLoadError(BvrError):
     """输入无法被解码成音频时抛出喵。"""
 

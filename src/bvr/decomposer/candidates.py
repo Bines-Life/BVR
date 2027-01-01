@@ -18,6 +18,7 @@ from ..timeline import (
     merge_intervals,
 )
 from ..vad import SpeechSegment
+from . import single_vad
 from .audio_ops import (
     _fade_regions,
 )
@@ -50,7 +51,12 @@ class CandidateMixin(_DecomposerContext):
             for segment in segments
         ]
         # 间隙不超过 0.10 秒的语音段并在一起，算整段有效时长
-        merged = merge_intervals(intervals, max_gap_seconds=0.10)
+        if origin == single_vad.ORIGIN:
+            merged, rendered = single_vad.speech_intervals(
+                audio, self.sample_rate, intervals, self.config
+            )
+        else:
+            merged = rendered = merge_intervals(intervals, max_gap_seconds=0.10)
         total_duration = sum(end - start for start, end in merged)
         if total_duration < self.config.min_speaker_track_seconds:
             return None
@@ -67,7 +73,10 @@ class CandidateMixin(_DecomposerContext):
             if remaining <= 0:
                 break
         speech_probability = self._speech_probability(np.concatenate(excerpts))
-        if speech_probability < self.config.semantic_speech_threshold:
+        if (
+            speech_probability is None
+            or speech_probability < self.config.semantic_speech_threshold
+        ):
             return None
         masked = _fade_regions(
             audio, self.sample_rate, merged, fade_ms=self.config.fade_ms
@@ -83,7 +92,12 @@ class CandidateMixin(_DecomposerContext):
         if level is None or level < self.config.min_track_rms_dbfs:
             return None
         embedding = self._embed_track(masked, merged)
-        clips = tuple((start, end, float(speech_probability)) for start, end in merged)
+        # 保留轻微起音和尾音。上下文不参与时长、电平或声纹判定。
+        if rendered != merged:
+            masked = _fade_regions(
+                audio, self.sample_rate, rendered, fade_ms=self.config.fade_ms
+            )
+        clips = tuple((start, end, float(speech_probability)) for start, end in rendered)
         return _SpeechCandidate(
             audio=masked,
             clips=clips,

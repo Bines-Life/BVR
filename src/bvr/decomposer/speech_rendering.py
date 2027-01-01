@@ -13,21 +13,33 @@ from ..timeline import (
     TimelineClip,
     TrackKind,
 )
+from ..types import SemanticAssessment
+from . import single_vad
 from .activity_edges import ORIGIN as EDGE_ORIGIN
 from .activity_evidence import ORIGIN as ACTIVITY_ORIGIN
 from .context import _DecomposerContext
+from .continuous_music import ORIGIN as CONTINUOUS_MUSIC_ORIGIN
 from .crowded_dialogue import ORIGIN as AUDITION_ORIGIN
 from .echo_recovery import ORIGIN as ECHO_ORIGIN
 from .four_dialogue import ORIGIN as FOUR_ORIGIN
 from .fragment_groups import ORIGIN as FRAGMENT_ORIGIN
 from .independent_speech import ORIGIN as CONSENSUS_ORIGIN
+from .mixed_coverage import PAIR_CHECKED
 from .music_overlap_evidence import MUSIC_PAIR_ORIGIN
+from .noise_reduction import ORIGIN as DENOISE_ORIGIN
+from .overlap_complement import WEAK_ORIGIN
+from .pair_refresh import PAIR_ORIGIN
+from .partial_music import ORIGIN as PARTIAL_ORIGIN
 from .program_speakers import ORIGIN as PROGRAM_ORIGIN
 from .prompted_speech import ORIGIN as PROMPTED_ORIGIN
+from .reflected_dialogue import ORIGIN as REFLECTED_ORIGIN
 from .remix_sources import ORIGIN as REMIX_ORIGIN
 from .residual_triple import ORIGIN as RESIDUAL_ORIGIN
 from .residual_windows import ORIGIN as PHRASE_ORIGIN
+from .solo_turns import ECHO_TURN_ORIGIN
+from .solo_turns import ORIGIN as SOLO_ORIGIN
 from .soundtrack_provenance import transfer_models
+from .spoken_music import ORIGIN as SPOKEN_TURN_ORIGIN
 from .stereo_recovery import STEREO_ORIGIN
 from .subset_recovery import ORIGIN as SUBSET_ORIGIN
 from .turn_export import ORIGIN as TURN_ORIGIN
@@ -37,6 +49,22 @@ from .types import (
 )
 from .vocal_bus import ORIGIN as VOCAL_BUS_ORIGIN
 from .wideband_dialogue import ORIGIN as WIDEBAND_ORIGIN
+
+
+def _stem_metadata(origins: tuple[str, ...]) -> tuple[RenderMode, bool]:
+    """分离标记与末端复核资格，供实时导出和离线重放共用。"""
+    if any(
+        item in (DENOISE_ORIGIN, STEREO_ORIGIN, ECHO_ORIGIN, VARIABLE_MODEL_ID, TURN_ORIGIN)
+        or "voxlock" in item
+        or item.startswith(("sepformer:", "spleeter:"))
+        for item in origins
+    ):
+        return RenderMode.SEPARATED_STEM, True
+    if FOUR_ORIGIN in origins:
+        # 四人路线已做两两活动与身份核验，保持原有的末端复核决策。
+        return RenderMode.SEPARATED_STEM, False
+    # 区间切片由 render_mode 排除。重放缺来源的旧 stem 时保留默认资格。
+    return RenderMode.REGION_SLICE, True
 
 
 class SpeechRenderingMixin(_DecomposerContext):
@@ -75,7 +103,8 @@ class SpeechRenderingMixin(_DecomposerContext):
         assessment = self._semantic.assess(combined, self.sample_rate)
         # 语音概率要过阈值，且不低于干扰（音乐等）概率才算未解决语音。
         return bool(
-            assessment.speech_probability >= self.config.semantic_speech_threshold
+            assessment != SemanticAssessment()
+            and assessment.speech_probability >= self.config.semantic_speech_threshold
             and assessment.speech_probability >= assessment.interference_probability
         )
 
@@ -160,6 +189,10 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "two independent overlapping voices verified at distinct stereo positions"
                 )
+            elif REFLECTED_ORIGIN in candidate.origins:
+                notes.append(
+                    "speech recovered from the accompaniment estimate after echo and identity checks"
+                )
             elif ECHO_ORIGIN in candidate.origins:
                 notes.append(
                     "direct speech checked separately; verified reflections rendered with its speaker"
@@ -208,9 +241,21 @@ class SpeechRenderingMixin(_DecomposerContext):
                 notes.append(
                     "speech image corroborated across shifted separator inputs"
                 )
+            elif PARTIAL_ORIGIN in candidate.origins:
+                notes.append(
+                    "two primary voices recovered over music. Other speech may remain mixed"
+                )
+            elif CONTINUOUS_MUSIC_ORIGIN in candidate.origins:
+                notes.append(
+                    "simultaneous speech and accompaniment verified across the full recording"
+                )
             elif MUSIC_PAIR_ORIGIN in candidate.origins:
                 notes.append(
                     "speech images recovered inside verified music-backed overlap intervals; other turns retained"
+                )
+            elif ECHO_TURN_ORIGIN in candidate.origins:
+                notes.append(
+                    "original turns retained after speaker and overlap checks on de-reverberated speech"
                 )
             elif candidate.audio is not None:
                 music_first_origin = any(
@@ -233,6 +278,14 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             # 先按来源标签汇总转移模型，再按特殊路线追加对应的 VAD/分离/提取模型。
             models: list[str] = transfer_models(candidate.origins, self.config)
+            if PAIR_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "convtasnet-libri2mix-16k",
+                        "convtasnet-libri3mix-16k",
+                        "pyannote-segmentation-3.0",
+                    )
+                )
             if VARIABLE_MODEL_ID in candidate.origins:
                 models.extend((VARIABLE_MODEL_ID, "spleeter"))
             # `guide:` 前缀只是标记引导来源，不参与模型名匹配。
@@ -255,6 +308,7 @@ class SpeechRenderingMixin(_DecomposerContext):
                 )
             if (
                 AUDITION_ORIGIN in candidate.origins
+                or PAIR_CHECKED in candidate.origins
                 or SUBSET_ORIGIN in candidate.origins
                 or TURN_ORIGIN in candidate.origins
             ):
@@ -275,6 +329,11 @@ class SpeechRenderingMixin(_DecomposerContext):
                     models.append("convtasnet-libri3mix-16k")
             if PROMPTED_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "voxlock"))
+            if WEAK_ORIGIN in candidate.origins:
+                notes.append(
+                    "overlap supported by shifted speech estimates, independent wideband speech and diarization"
+                )
+                models.extend(("pyannote-segmentation-3.0", "convtasnet-libri3mix-16k"))
             if (
                 WIDEBAND_ORIGIN in candidate.origins
                 or REMIX_ORIGIN in candidate.origins
@@ -284,9 +343,58 @@ class SpeechRenderingMixin(_DecomposerContext):
                 models.extend(("silero-vad", "audio-tagger", "sepformer-libri3mix"))
             if PROGRAM_ORIGIN in candidate.origins:
                 models.extend(("silero-vad", "audio-tagger", "spleeter"))
-            if any(item.startswith("diarization:") for item in model_origins):
+            if DENOISE_ORIGIN in candidate.origins:
+                models.append("gtcrn")
+            if ECHO_TURN_ORIGIN in candidate.origins:
+                models.append("sepformer-libri3mix")
+            if single_vad.ORIGIN in candidate.origins:
+                models.append("silero-vad")
+                notes.append("single speaker specified by caller, overlapping voices remain mixed")
+            if SOLO_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "silero-vad",
+                        "pyannote-segmentation-3.0",
+                        "eres2net_base",
+                        "wespeaker_en_r34_lm",
+                    )
+                )
+                if self._semantic is not None:
+                    models.append("audio-tagger")
+            elif any(item.startswith("diarization:") for item in model_origins):
                 models.extend(
                     ("pyannote-segmentation-3.0", self.config.diarization_embedding)
+                )
+            if (
+                CONTINUOUS_MUSIC_ORIGIN in candidate.origins
+                or REFLECTED_ORIGIN in candidate.origins
+                or PARTIAL_ORIGIN in candidate.origins
+            ):
+                models.extend(
+                    (
+                        "silero-vad",
+                        "audio-tagger",
+                        "pyannote-segmentation-3.0",
+                        "spleeter",
+                        "convtasnet-libri2mix-16k"
+                        if REFLECTED_ORIGIN in candidate.origins
+                        else "convtasnet-libri3mix-16k",
+                        "eres2net_base",
+                        "wespeaker_en_r34_lm",
+                    )
+                )
+            if SPOKEN_TURN_ORIGIN in candidate.origins:
+                models.extend(
+                    (
+                        "audio-tagger",
+                        "silero-vad",
+                        "pyannote-segmentation-3.0",
+                        "eres2net_base",
+                        "wespeaker_en_r34_lm",
+                    )
+                )
+                notes.append(
+                    "isolated spoken turn confirmed on the vocal stem and accompaniment"
                 )
             if any("voxlock" in item for item in model_origins):
                 models.append("voxlock")
@@ -298,6 +406,7 @@ class SpeechRenderingMixin(_DecomposerContext):
             models.append(self.config.voiceprint_model)
             if candidate.identity_model is not None:
                 models.append(candidate.identity_model)
+            mode, eligible = _stem_metadata(candidate.origins)
             # 音频先除掉整体 `gain` 恢复原始电平，再以连续 float32 数组写入 track。
             rendered.append(
                 _RenderedTrack(
@@ -307,23 +416,8 @@ class SpeechRenderingMixin(_DecomposerContext):
                     audio=np.ascontiguousarray(
                         candidate.audio / gain, dtype=np.float32
                     ),
-                    # 真正的分离 stem 标 SEPARATED_STEM，其余只裁剪区间的标 REGION_SLICE。
-                    render_mode=(
-                        RenderMode.SEPARATED_STEM
-                        if any(
-                            item
-                            in (
-                                STEREO_ORIGIN,
-                                ECHO_ORIGIN,
-                                VARIABLE_MODEL_ID,
-                                TURN_ORIGIN,
-                            )
-                            or "voxlock" in item
-                            or item.startswith(("sepformer:", "spleeter:"))
-                            for item in candidate.origins
-                        )
-                        else RenderMode.REGION_SLICE
-                    ),
+                    render_mode=mode,
+                    identity_review_eligible=eligible,
                     clips=clips,
                     confidence=candidate.confidence,
                     speaker_id=track_speaker,

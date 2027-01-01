@@ -20,7 +20,9 @@ project/
     └── environment.wav        # 环境/机械/警报等区域切片
 ```
 
-所有派生轨都从 `t=0` 开始，并与母带保持相同采样率和总帧数。`timeline.json` 允许片段重叠：两个人同时说话时，两条语音轨在同一时间段都有内容。残差关系固定为 `master ≈ Σ speech.* + music.vocals + background`；`music.wav` 是伴奏平行视图，不参与这条重建和。
+所有派生轨都从 `t=0` 开始，并与母带保持相同采样率和总帧数。`timeline.json` 允许片段重叠，两个人同时说话时，两条语音轨在同一时间段都有内容。如需分别静音对白、歌声、伴奏和剩余背景，请运行 `bvr decompose input.wav --single remix --out project/`（需要 PyTorch 与 BandIt v2 模型，见[独立混音轨](docs/DECOMPOSITION.md#独立混音轨remix)）。
+
+默认 `all` 的重建关系为 `单声道参考 ≈ Σ speech.* + music.vocals + background`。`music.wav` 是伴奏平行视图，不参与这条重建和。单声道参考通常取母带各声道均值。若非静音双声道录音从头到尾逐样本严格反相，BVR 用左声道作为参考，避免相加后人声消失。详见[声道与极性](docs/DECOMPOSITION.md#声道与极性)。
 
 ## 安装
 
@@ -51,6 +53,10 @@ bvr gui project/
 
 拖入音频并选择保存位置，输出保存在新建的 `文件名.bvr/` 工程目录。点击频谱或拖动游标定位，「播放输入」和「播放输出」从同一位置切换；每轨可单独试听、静音，有声时高亮。
 
+顶部「配置」按钮可设置 `asr`、`use_itn` 和 `single`（`speech` / `vocal` / `all`），配置会保存到本地。开启 ASR 时，分轨完成后自动生成逐轨字幕。打开含对白轨的工程目录或其 `timeline.json`，可用「重跑 ASR」按当前 ITN 设置刷新字幕。单独打开 `timeline.asr.json` 或其他名称的清单时只能试听。GUI 使用离线 ASR。
+
+通过文件链接打开录音时，当前窗口和新工程目录沿用链接名。分轨读取链接指向的实际文件，工程清单的 `source_name` 会记录实际文件名，不含目录。分享工程前请确认文件名是否包含敏感信息。
+
 ## 命令行
 
 ### 多轨分解
@@ -59,17 +65,31 @@ bvr gui project/
 bvr decompose input.wav --out project/
 ```
 
+如果目标是把每个人的发言和背景分别导出，可以这样运行。先用 `bvr models download` 备齐模型，重叠发言还需要安装 `bvr[sepformer]`。
+
+```bash
+bvr decompose meeting.wav --out meeting/ --single speech --offline
+```
+
+逐人试听 `meeting/tracks/speech.speaker_*.wav`，剩余声音在 `meeting/tracks/background.wav`。未知人数时留空 `--num-speakers`，BVR 会检查重叠，再用两套声纹模型把同一个人的多次发言归到一轨。轨号在当前录音内有效。需要识别真实姓名时可提供已登记的声纹库。带明显配乐的音频建议使用默认模式，以启用音乐分离。
+
 常用选项：
 
 ```bash
 bvr decompose input.wav --out project/ --num-speakers 2          # 已知人数
 bvr decompose meeting.wav --out project/ --max-speakers 8       # 默认自适应估计，最多 8 人
+bvr decompose meeting.wav --out project/ --no-background-reduction  # 关闭持续底噪处理
+bvr decompose meeting.wav --out project/ --identity-review on      # 需要复核时要求双模型就绪
+bvr decompose song.wav --out project/ --single vocal            # 只保留 music.vocals 歌声轨
 bvr decompose input.wav --out project/ --gallery voices.sqlite3 # 可选：给匿名轨命名
 bvr decompose input.wav --out project/ --gallery voices.sqlite3 --gallery-guided
 bvr decompose input.wav --out project/ --no-music --no-events
 bvr decompose reverb.wav --out project/ --continuous-sepformer-stems   # 混响/噪声场景
+bvr decompose video.mp4 --out project/ --single remix --separator-device mps  # Apple Silicon 多人分轨加速，默认 cpu
 bvr decompose video.mp4 --out project/ --overwrite --json
 ```
+
+`--overwrite` 在新工程完成后更新旧清单登记的音轨，并移除失效的字幕。其他文件会保留。输入音频若是待替换的母带或音轨，请另选输出目录。已有工程只支持单写者，详见[覆盖与失败恢复](docs/INTEGRATION.md#覆盖与失败恢复)。
 
 更多选项：
 
@@ -88,9 +108,9 @@ bvr transcribe project/ --offline        # 生成 project/timeline.asr.json
 bvr transcribe interview.wav --json      # 输出带时间戳的 utterances
 ```
 
-转写使用 SenseVoiceSmall INT8 和 sherpa-onnx CPU，默认自动识别语种，也可指定 `--language zh|en|yue|ja|ko`。单段音频由 Silero 检测发言区间。工程使用原有 `speech` 轨道和片段，仅在派生时间线里添加 `tracks[].utterances` 和 `metadata.asr`。每条字幕含轨道 ID、可选说话人 ID、语种、文本和母带毫秒区间。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。两个人同时说话时，各自的字幕可重叠。
+转写使用 SenseVoiceSmall INT8 和 sherpa-onnx CPU，默认自动识别语种并开启 ITN，输出带标点和规范化数字的文本，也可指定 `--language zh|en|yue|ja|ko`。命令行用 `--no-itn`、Python 调用用 `Transcriber(use_itn=False)` 关闭 ITN 和标点输出。单段音频由 Silero 检测发言区间。工程使用原有 `speech` 轨道和片段，仅在派生时间线里添加 `tracks[].utterances` 和 `metadata.asr`。每条字幕含轨道 ID、可选说话人 ID、语种、文本和母带毫秒区间。句段起止是识别窗口边界，`tokens[].time_ms` 是模型给出的 token 时间点。两个人同时说话时，各自的字幕可重叠。
 
-Bines 可以常驻一个 `Transcriber`。整段 PCM 可用 `asr.transcribe((samples, sample_rate))`；麦克风可按任意块长连续传入 16 kHz 单声道浮点或 int16 PCM。每路录音使用独立的流，停顿或达到单段时长时返回定稿字幕，结束时用 `flush()` 取回末句。
+Bines 可以常驻一个 `Transcriber`。整段 PCM 可用 `asr.transcribe((samples, sample_rate))`；麦克风可按任意块长连续传入 16 kHz 单声道浮点或 int16 PCM。每路录音使用独立的流，停顿、语义安全收口或达到单段时长时返回定稿字幕，结束时用 `flush()` 取回末句。流式默认静音 200 ms 收句、单段最长 8 秒；AudioSet 音效标签模型可用时，每 0.5 秒用最近 1 秒窗口判断内容，连续四个同类重叠窗口确认纯背景或纯音乐、且当前段至少持续 1 秒后，在首个安全窗结束处提前收口。切点之后的音频继续交给 VAD 重新判定，不会丢掉新起音；说话、带音乐说话、歌声和模糊内容继续收集。一次提前收口后会等到重新出现非安全内容才再次触发，避免持续底噪反复切出空字幕。标签模型缺失时自动退回 VAD 加 8 秒上限。可在 `open_stream` 上传 `vad_threshold`、`min_silence_ms`、`max_speech_seconds` 和 `semantic_policy` 调整，也可用 `Transcriber(stream_semantic=False)` 关闭语义门控。每次 `accept()`/`flush()` 后，`stream.activity` 给出逐帧 VAD 语音活动快照（当前是否在语音中、当前语音段起点和已持续时长、本块结束的语音段区间、累计语音时长），宿主不用等字幕定稿就能判断流里是否包含语音并触发下游推理。
 
 ```python
 from bvr.asr import Transcriber
@@ -155,6 +175,26 @@ bvr decompose mix.wav --out project/ --gallery fused.sqlite3 --gallery-guided
 
 ## Python API
 
+宿主需要同时取得分轨文件与逐轨字幕时，可以复用一个 `BVRPipeline`。先分别运行 `bvr models download` 和 `bvr models download --asr-only` 准备两套模型。每次调用指定一个尚不存在的工程目录，分轨与转写都成功后才会生成该目录。
+
+```python
+from bvr import BVRPipeline
+from bvr.asr import ordered_utterances
+
+pipeline = BVRPipeline()  # 不传配置时禁止联网下载
+timeline = pipeline.process("meeting.wav", "meeting.bvr")
+for row in ordered_utterances(timeline):
+    print(row.start_ms, row.end_ms, row.speaker_id or row.track_id, row.text)
+```
+
+[`ordered_utterances`](docs/INTEGRATION.md#按时间读取多轨字幕) 按开始时间排列对白，保留同时发言、重复句子和 token 时间。
+
+`process` 也支持编码后的音频字节和 `(PCM 数组, 采样率)`，返回值与 `timeline.asr.json` 一致。**传入 `DecompositionConfig` 时两阶段都沿用其 `auto_download`，该配置项默认开启。** 离线部署请显式设为 `False`。详见[进程内接入](docs/INTEGRATION.md#2-方式一python-系统进程内接入)。
+
+使用其他语言的宿主可以启动 `python -m bvr.examples.stdio`，通过[逐行 JSON 协议](docs/INTEGRATION.md#4-方式三常驻-worker跨语言实时)生成工程、只读转写已有工程或发送实时 PCM。此离线示例仅适用于可信本地进程。
+
+也可以分别调用声纹和分轨接口。
+
 ```python
 from bvr import Decomposer, DecompositionConfig, EngineConfig, RecognitionStatus, VoiceprintEngine
 
@@ -207,8 +247,8 @@ project = decomposer.decompose("input.wav", "project/")
 - [ ] 分轨正确性优化
 - [x] asr
 - [x] 分轨asr
-- [ ] 流式asr
-- [ ] 外调接口
+- [x] 流式 ASR（端点定稿）
+- [x] Python 分轨与逐轨 ASR 联合接口
 
 ## 文档
 
@@ -219,3 +259,9 @@ project = decomposer.decompose("input.wav", "project/")
 - [多轨分解流程与输出格式](docs/DECOMPOSITION.md)
 - [基准评测](docs/EVALUATION.md)
 - [外部模型与校验值](docs/MODELS.md)
+
+## 许可证
+
+BVR 自有代码与文档依据 [Apache License 2.0](LICENSE) 授权，版权与归属声明见 [NOTICE](NOTICE)。该许可允许使用、修改和再分发，但要求保留适用声明，并包含商标限制、担保免责及责任限制条款。
+
+第三方模型、数据集、音频及可选依赖仍遵循各自上游许可，详见 [外部模型与校验值](docs/MODELS.md)。

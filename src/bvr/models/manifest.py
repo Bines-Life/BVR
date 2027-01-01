@@ -352,8 +352,14 @@ SENSE_VOICE_TOKENS = ModelAsset(
     size=315_894,
     license="FunASR Model License",
 )
-# 单独的 ASR 资产集合（不做降噪/分离时也能只下载这几个）；`MODEL_ASSETS` 是全量状态清单。
-ASR_ASSETS = (SENSE_VOICE_MODEL, SENSE_VOICE_TOKENS, SILERO_VAD_MODEL)
+# 单独的 ASR 资产集合。流式转写用 AudioSet 音效标签器判断纯背景/纯音乐，
+# 所以把标签模型也放进 `--asr-only`；`ASR_CORE_ASSETS` 是离线转写必需的最小集合。
+ASR_CORE_ASSETS = (SENSE_VOICE_MODEL, SENSE_VOICE_TOKENS, SILERO_VAD_MODEL)
+ASR_ASSETS = (
+    *ASR_CORE_ASSETS,
+    AUDIO_TAGGER_MODEL,
+    AUDIO_TAGGER_LABELS,
+)
 
 MODEL_ASSETS = (
     SENSE_VOICE_MODEL,
