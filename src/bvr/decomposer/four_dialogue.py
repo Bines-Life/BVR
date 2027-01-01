@@ -26,6 +26,7 @@ def recover_four(
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """尝试把短单声道混音重建成 4 条已验证的人声，成功返回 (候选列表, 残差)，否则 None喵。"""
     rate, wide = engine.sample_rate, getattr(engine, "_wideband", None)
+    checks = {"strict": True} if local_only else {}
     # 前置条件：采样率、时长、轨道数、人数上限、宽带模型和 diarizer 缺一不可，
     # 而且旧轨道必须都是匿名且不模糊的，否则不归这条路管。
     if (
@@ -38,7 +39,7 @@ def recover_four(
         or engine._blind_separator is None
         or engine._diarizer is None
         or any(c.identity_ambiguous or c.speaker_id for c in old)
-        or not consistent_role(engine, mix, "speech", strict=local_only)
+        or not consistent_role(engine, mix, "speech", **checks)
     ):
         return None
     guides = np.stack([c.audio for c in old])
@@ -67,13 +68,13 @@ def recover_four(
         if c is None:
             return None
         c = _restore_turn_edges(c, y, rate, engine.config.fade_ms)
-        if not consistent_role(engine, c.audio, "speech", strict=local_only):
+        if not consistent_role(engine, c.audio, "speech", **checks):
             return None
         result.append(c)
     actual = np.stack([c.audio for c in result])
     # 重建后的 4 条轨道既要能解释混音，也要通过活动与声纹双重校验。
     if not explains(mix, actual, rate) or not supports_activity(
-        engine, mix, result, strict=local_only
+        engine, mix, result, **checks
     ):
         return None
     engine._assign_known_identities(result)

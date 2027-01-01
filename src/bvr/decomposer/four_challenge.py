@@ -17,6 +17,7 @@ from .mixed_coverage import PAIR_CHECKED, RESTORED_BAND, protect_mixed, single_v
 from .music_first_turns import _signal_residual_ratio
 from .protected_anchor import protect_anchor
 from .recursive_four import affinity
+from .subset_progress import pulse_options
 from .sung_evidence import consistent_role
 from .types import _SpeechCandidate
 
@@ -124,10 +125,11 @@ def challenge_four(
     changed = not np.array_equal(last, proposed[3].audio)
     result = []
     witnesses = []
+    progress = pulse_options(engine)
     for i, c in enumerate(proposed):
         audio = actual[i]
         prior = before[i] if i < len(before) else np.zeros_like(audio)
-        primary = single_voice(pair, audio, prior, rate)
+        primary = single_voice(pair, audio, prior, rate, **progress)
         if primary is None:
             return None
         witnesses.append(primary)

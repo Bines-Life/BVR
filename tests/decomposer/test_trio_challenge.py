@@ -521,3 +521,43 @@ def test_two_short_windows_cannot_reassign_a_shared_phrase(scene, ms, recipient)
     result, rem = mono_consensus.recover_mono(engine, x, old, x * 0.5)
     assert all(a is b for a, b in zip(result, current, strict=True))
     np.testing.assert_array_equal(rem, 0)
+
+
+@pytest.mark.parametrize("interrupt", [None, 0, 1, 2, 7, 8])
+def test_cached_review_reports_each_offset_without_swallowing_callback(
+    scene, interrupt
+):
+    from bvr.progress import ProgressStage, ProgressTracker
+
+    engine, x, old, remaining, _, waves = scene
+    calls = engine._pair_separator.separate_cached
+    events = []
+    failure = RuntimeError("cancel review")
+
+    def report(event):
+        if event.busy:
+            assert event.stage == "speech" and event.fraction == 0.82
+            events.append(calls.call_count)
+            if len(events) - 1 == interrupt:
+                raise failure
+
+    def recursive(*args, local_only, pulse):
+        assert local_only
+        pulse("recursive")
+        return waves[[2, 3, 1, 0]]
+
+    four_dialogue.recursive_images.side_effect = recursive
+    engine._progress_tracker = ProgressTracker(
+        report, [ProgressStage("speech", "x", 1)]
+    )
+    engine._progress_tracker.update("speech", 0.82)
+    if interrupt is not None:
+        with pytest.raises(RuntimeError) as raised:
+            mono_consensus.recover_mono(engine, x, old, remaining)
+        assert raised.value is failure
+        assert calls.call_count == max(interrupt - 1, 0)
+        return
+    result, _ = mono_consensus.recover_mono(engine, x, old, remaining)
+    np.testing.assert_array_equal(np.stack([c.audio for c in result]), waves)
+    assert events == [0, *range(8)]
+    assert calls.call_count == 8

@@ -10,6 +10,7 @@ from .band_coverage import band_signals
 from .protected_anchor import smooth_protection
 from .recursive_four import cached_estimate
 from .shift_consensus import one_dominant_stream
+from .subset_progress import Pulse
 
 PAIR_CHECKED = "mono:pair_isolation_checked"
 RESTORED_BAND = "mono:restored_upper_band"
@@ -46,13 +47,20 @@ def _rival(
 
 
 def single_voice(
-    pair: WidebandSeparator, audio: np.ndarray, prior: np.ndarray, rate: int
+    pair: WidebandSeparator,
+    audio: np.ndarray,
+    prior: np.ndarray,
+    rate: int,
+    *,
+    pulse: Pulse | None = None,
 ) -> np.ndarray | None:
     """在两个独立起点复核单人归属，返回主声部供跨轨覆盖复核。"""
     y = audio.astype(np.float64)
     views = []
     for offset in (0, round(rate * 0.8)):
         padded = np.pad(audio, (offset, offset // 2))
+        if pulse is not None:
+            pulse("正在用本地双路模型复核四人候选的单人语音")
         raw = cached_estimate(pair, padded, 2)
         if raw is None:
             return None
