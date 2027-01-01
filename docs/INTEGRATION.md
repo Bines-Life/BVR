@@ -397,7 +397,8 @@ python -m bvr.examples.stdio --models-dir /opt/bvr/models --language auto
 {"id":4,"method":"stream_flush","stream_id":"mic-1"}
 {"id":5,"method":"process","audio":"/data/in/call.wav","output_dir":"/data/out/new-call"}
 {"id":6,"method":"transcribe_project","project":"/data/out/new-call"}
-{"id":7,"method":"shutdown"}
+{"id":7,"method":"review_uncovered_speech","project":"/data/out/new-call"}
+{"id":8,"method":"shutdown"}
 ```
 
 stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也可以是整数或非空字符串。响应回传该值，缺失或解析失败时为 `null`。成功时 `ok` 为 `true`，除 `shutdown` 外都有 `result`。失败示例为 `{"id":3,"ok":false,"error":"无效的 Base64 数据"}`。推理或文件系统错误只返回异常类型，避免将音频和路径带入响应。宿主需持续读取或另行重定向 stderr，避免原生库日志填满管道，切勿把它与 stdout 合并。
@@ -407,6 +408,7 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 | `transcribe` | `audio` 为共享文件路径，或用 `"encoding":"base64"` 传带容器的音频字节。返回定稿字幕数组。可选布尔值 `quiet_vad`、`reduce_echo`。 |
 | `process` | `audio` 同上，`output_dir` 必须尚不存在。可选 `source_name`。成功时发布新工程，返回与 `timeline.asr.json` 一致的对象。 |
 | `transcribe_project` | `project` 指向工程目录或清单。按 `write=False` 只读重转，返回带字幕的清单，既有字幕文件保持原样。 |
+| `review_uncovered_speech` | 仅接受 `project`，指向完整工程目录或原始 `timeline.json`。只读复核对白和歌声选区之外的背景，返回候选字幕数组，无候选时为 `[]`。 |
 | `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds`。成功返回空数组。 |
 | `stream_accept` | 传 `stream_id` 和 `pcm`。后者是 16 kHz 单声道、有符号 16 位小端 PCM 的标准 Base64，块长任意，须为完整采样。返回本块新定稿的字幕数组。 |
 | `stream_flush` | 传 `stream_id`，取完剩余字幕并关闭流。 |
@@ -416,6 +418,8 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 每种方法只接受本节列出的字段。传入不支持的字段会直接报错，流状态不变。例如 `transcribe` 不接受 `clips`，需要限定选区时可准备带 `clips` 的工程清单并调用 `transcribe_project`。`stream_accept` 的音频格式固定，请在宿主端转换后发送。
 
 `transcribe` 和 `stream_open` 都接受 `track_id`、`speaker_id` 和整数 `offset_ms`。默认轨道名分别为 `speech` 和 `mic`。`stream_id` 需要非空字符串或整数，多条流可以交错发送。重复打开已存在的流会报错并保留原流。Base64 或采样格式错误可修正后重发，进入推理后失败则关闭受影响的流，避免重放已处理的采样。
+
+复核背景时，候选保留工程时间和背景轨的 `track_id`，`speaker_id` 为 `null`。宿主应单独展示供人工确认，避免把误识别的声音自动并入定稿字幕。该调用不读写 `timeline.asr.json`，也不触发工程重转。有待复核的空档时需要本地语义标签模型，缺失时请求失败。
 
 ### 短句、实时活动与失败处理
 
