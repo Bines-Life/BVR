@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
 import numpy as np
@@ -34,6 +34,28 @@ def preserves_speech(
         for a in signals
     ):
         return False
+    if round(rate * 0.01) < 1 or round(rate * 0.08) > len(before):
+        return False
+    for _, _, energy, margin, reference in projection_windows(
+        before, after, rate, original
+    ):
+        # 默认保护低至该轨峰值功率以下 40 dB 的语音。任何一个活跃窗
+        # 里原声同向分量衰减超过一半，就保留原先的整组轨道。
+        # 分频时以相同窗长的全频峰功率作参考，带内可以没有活跃窗，
+        # 但全频轨不能全静音。这样不会把带限录音中的底噪当成短音。
+        floor = relative_floor * reference.max()
+        if not np.any(reference > floor) or not np.all(margin[energy > floor] >= 0):
+            return False
+    return True
+
+
+def projection_windows(
+    before: np.ndarray,
+    after: np.ndarray,
+    rate: int,
+    original: np.ndarray | None,
+) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """为已对齐且不短于 80 ms 的信号给出窗宽、起点、能量、半幅余量和参考能量。"""
     # 前缀和用于计算原轨功率与新轨在原波形方向上的投影。分别检查
     # 瞬态和音节，窗口重叠一半，最后一窗对齐录音末尾。
     old = before.astype(np.float64)
@@ -47,20 +69,11 @@ def preserves_speech(
     for seconds in (0.01, 0.08):
         width = round(rate * seconds)
         last = len(old) - width
-        if width < 1 or last < 0:
-            return False
         starts = np.r_[np.arange(0, last, max(1, width // 2)), last]
         windows = sums[:, starts + width] - sums[:, starts]
         energy, margin = windows[:2]
-        # 默认保护低至该轨峰值功率以下 40 dB 的语音。任何一个活跃窗
-        # 里原声同向分量衰减超过一半，就保留原先的整组轨道。
-        # 分频时以相同窗长的全频峰功率作参考，带内可以没有活跃窗，
-        # 但全频轨不能全静音。这样不会把带限录音中的底噪当成短音。
         reference = energy if original is None else windows[2]
-        floor = relative_floor * reference.max()
-        if not np.any(reference > floor) or not np.all(margin[energy > floor] >= 0):
-            return False
-    return True
+        yield width, starts, energy, margin, reference
 
 
 def coverage(
