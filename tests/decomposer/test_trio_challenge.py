@@ -474,7 +474,10 @@ def test_shared_phrase_cannot_be_taken_by_an_unrelated_anchor(scene, share, reta
 @pytest.mark.parametrize("hz", [300, 3890])
 @pytest.mark.parametrize("keep", [0.0, 0.2, 0.4])
 @pytest.mark.parametrize("relative", [0.0625, 0.5, 1.0])
-def test_a_shared_loud_voice_cannot_mask_a_moved_word(scene, hz, keep, relative):
+@pytest.mark.parametrize("leaked", [0.0, 0.2])
+def test_a_shared_loud_voice_cannot_mask_a_moved_word(
+    scene, hz, keep, relative, leaked
+):
     engine, _, _, _, current, original = scene
     section = slice(12800, 16640)
     proposed = original.copy()
@@ -486,7 +489,11 @@ def test_a_shared_loud_voice_cannot_mask_a_moved_word(scene, hz, keep, relative)
     ramp = np.ones(len(t), dtype="f")
     ramp[:160] = np.linspace(0, 1, 160)
     ramp[-160:] = ramp[:160][::-1]
-    moved = word * (1 - keep) * ramp
+    # A pre-existing quiet copy on C must not conceal a switch in ownership.
+    prior = word * leaked * ramp
+    current[1].audio[section] -= prior
+    current[2].audio[section] += prior
+    moved = prior + (word - prior) * (1 - keep) * ramp
     proposed[1, section] = word - moved
     proposed[2, section] += moved
     x = sum(c.audio for c in current)

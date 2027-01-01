@@ -87,27 +87,25 @@ def _moved(
     # 每窗从旧轨中减去与第四人同向的投影。直接算余量与各轨的
     # 内积，避免生成所有重叠窗的副本。此余量不能再给任何人计分。
     extra = _windows(data[:8] * data[7], width)
-    gain = np.divide(
-        np.maximum(projection[7], 0),
+    inverse = np.divide(
+        1.0,
         extra[7],
         out=np.zeros_like(extra[7]),
         where=extra[7] > 1e-12,
     )
+    gain = np.maximum(projection[7], 0) * inverse
     dot = projection[:8] - gain * extra
     power = dot[i + 1]
-    # 余量在混音中可闻，原先仅归本人，现在本人连半幅也没有保住。
-    missing = (
-        (power > floor)
-        & (dot[0] > 0.5 * power)
-        & (dot[4 + i] < 0.5 * power)
-        & (np.abs(dot[1:4][rivals]).max(0) < 0.13 * power)
-    )
+    # 余量在混音中可闻，现在本人连半幅也没有保住。
+    exclusive = np.abs(dot[1:4][rivals]).max(0) < 0.13 * power
+    missing = (power > floor) & (dot[0] > 0.5 * power) & (dot[4 + i] < 0.5 * power)
     for j in rivals:
         change = dot[4 + j] - dot[1 + j]
         # 竞争者实际取走过半，超出部分达到同一能量下限，且增加的
         # 波形与余量的相似度达到递归三人子集末轮的要求。
         moved = (
             missing
+            & (np.abs(dot[1 + j]) < power)
             & (change > 0.5 * power)
             & ((2 * change - power) ** 2 > floor * power)
         )
@@ -115,7 +113,18 @@ def _moved(
             continue
         delta = data[4 + j] - data[1 + j]
         energy = _windows(delta[None, :] ** 2, width)[0]
-        if np.any(moved & (change**2 > 0.93**2 * energy * power)):
+        moved &= change**2 > 0.93**2 * energy * power
+        if np.any(moved & exclusive):
+            return True
+        if not moved.any():
+            continue
+        # 原来就有串音时，接收轨变强也可能只是修复了它自己。只在两人合计
+        # 的改变量扣除第四人后几乎为零时，才能用这次此消彼长否决新方案。
+        net = data[1 + i] - data[4 + i] - delta
+        overlap = extra[1 + i] - extra[4 + i] + extra[1 + j] - extra[4 + j]
+        other = _windows(net[None, :] ** 2, width)[0]
+        other -= np.maximum(overlap, 0) ** 2 * inverse
+        if np.any(moved & (other < 0.13**2 * power)):
             return True
     return False
 
