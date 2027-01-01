@@ -1302,3 +1302,92 @@ def test_recover_onset_moves_token_clock_once_but_never_flush_padding(
     assert caption.end_ms == offset + round(len(pcm) / 16)
     _, seen = backend.create_stream.return_value.accept_waveform.call_args.args
     np.testing.assert_array_equal(seen, pcm[start * 16 :])
+
+
+def _pulse_train(n):
+    pcm = np.zeros(n, dtype=np.float32)
+    # 非整数周期和脉宽，离散后相邻周期或宽度相差一个样本。
+    pcm[112:] = np.where(np.arange(n - 112) * 7 % 16000 < 16, -0.25, 0)
+    return pcm
+
+
+@pytest.mark.parametrize("options", [{}, {"quiet_vad": True}, {"reduce_echo": True}])
+def test_vad_discards_regular_pulses_only_before_recognition(
+    backend, options, monkeypatch
+):
+    engine = Transcriber()
+    report = Mock()
+    pcm = _pulse_train(32000)
+    echo = Mock(side_effect=AssertionError("纯脉冲不需要回声估计"))
+    monkeypatch.setattr("bvr.asr.service.reduce_window_echo", echo)
+    assert engine.transcribe((pcm, 16000), progress=report, **options) == ()
+    assert report.call_args.args[0] == 1.0
+    echo.assert_not_called()
+    backend.create_stream.assert_not_called()
+
+
+def test_explicit_clips_bypass_pulse_check_but_missing_clips_use_vad(backend, tmp_path):
+    engine = Transcriber()
+    pcm = _pulse_train(16000)
+    sf.write(tmp_path / "track.wav", pcm, 16000)
+    tracks = [
+        {"kind": "speech", "track_id": key, "file": "track.wav"}
+        for key in ("auto", "selected")
+    ]
+    tracks[1]["clips"] = [{"start_ms": 0, "end_ms": 1000}]
+    manifest = {"schema_version": "bvr.timeline.v1", "tracks": tracks}
+    (tmp_path / "timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+    auto, selected = engine.transcribe_project(tmp_path, write=False)["tracks"]
+    assert not auto["utterances"]
+    assert len(selected["utterances"]) == backend.decode_stream.call_count == 1
+    np.testing.assert_array_equal(
+        backend.create_stream.return_value.accept_waveform.call_args.args[1], pcm
+    )
+
+
+def test_pulse_only_hard_cut_preserves_activity_and_next_word(backend):
+    stream, pcm = _continuous_stream()
+    pcm[:] = _pulse_train(len(pcm))
+    assert stream.accept(pcm[:-1]) == stream.accept(pcm[-1:]) == ()
+    assert stream.activity.spans == (SpeechSpan(197, 8197),)
+    assert stream.activity.speech_ms == 8000
+    backend.create_stream.assert_not_called()
+
+    # 重启后 VAD 回看，既不能把已处理的脉冲送回下一段，也不能吞掉尾段。
+    tail = np.linspace(0.001, -0.04, 5251, dtype=np.float32)
+    context = len(pcm) - stream._vad_base_sample
+    stream._vad.empty.side_effect = None
+    stream._vad.front = SimpleNamespace(
+        start=0, samples=np.concatenate((pcm[len(pcm) - context :], tail))
+    )
+    assert stream.accept(tail) == ()
+    (row,) = stream.flush()
+    assert (row.start_ms, row.end_ms, row.tokens[0].time_ms) == (8197, 8525, 8447)
+    assert stream.flush() == ()
+    assert backend.decode_stream.call_count == 1
+    np.testing.assert_array_equal(
+        backend.create_stream.return_value.accept_waveform.call_args.args[1], tail
+    )
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_flush_checks_actual_window_including_recovered_onset(backend, recover):
+    engine = Transcriber()
+    stream = engine.open_stream(recover_onset=recover)
+    pcm = _pulse_train(10001)
+    # 脉冲前导中哪怕只有一个低电平采样不是原码值，也不能据此删除整段。
+    pcm[161] = -1 / 32768
+    vad = stream._vad
+    vad.empty.return_value = True
+    assert stream.accept(pcm) == ()
+    vad.front = SimpleNamespace(start=1760, samples=np.pad(pcm[1760:], (0, 239)))
+    vad.empty.side_effect = [False, True]
+    rows = stream.flush()
+    assert len(rows) == backend.decode_stream.call_count == int(recover)
+    assert stream.flush() == ()
+    if recover:
+        assert rows[0].start_ms == 10
+        np.testing.assert_array_equal(
+            backend.create_stream.return_value.accept_waveform.call_args.args[1],
+            pcm[160:],
+        )

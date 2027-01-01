@@ -7,6 +7,7 @@ import operator
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from math import isfinite
 from pathlib import Path
 from threading import Lock, local
@@ -128,6 +129,36 @@ def _detected_regions(
         mean, gain = levels
         detected = vad.segments(samples, input_mean=mean, input_gain=gain)
     return [(s.start_sample, s.end_sample) for s in detected]
+
+
+def _regular_pulses(samples: np.ndarray) -> bool:
+    """仅识别完整的双电平数字脉冲列。输入是未经补零或回声处理的 16 kHz 窗口。"""
+    # 至少四个完整脉冲，每两个脉冲之间至少有 20 ms 的恒定底线。
+    gap = RATE // 50
+    if len(samples) < 3 * gap or samples[0] != samples[-1]:
+        return False
+    active = samples != samples[0]
+    count = np.count_nonzero(active)
+    if count < 4 or 50 * count > len(samples):  # 总占空比最多 2%
+        return False
+    # 不设振幅容差，哪怕一个采样点出现第三个码值也保留整窗。
+    indices = np.flatnonzero(active)
+    pulse = samples[indices[0]]
+    if not isfinite(samples[0]) or not isfinite(pulse):
+        return False
+    if not np.all(samples[indices] == pulse):
+        return False
+    steps = np.diff(indices)
+    breaks = np.flatnonzero(steps > 1)
+    if len(breaks) < 3 or np.any(steps[breaks] <= gap):
+        return False
+    starts = np.r_[0, breaks + 1]
+    widths = np.diff(starts, append=count)
+    periods = np.diff(indices[starts])
+    # 脉宽最多 2 ms。离散采样后宽度和周期各自的全距至多一点。
+    return bool(
+        widths.max() <= RATE // 500 and np.ptp(widths) <= 1 and np.ptp(periods) <= 1
+    )
 
 
 def _windows(
@@ -285,16 +316,18 @@ class Transcriber:
         if progress is not None:
             progress(0.0, f"共 {len(blocks)} 段语音")
         for index, (start, samples) in enumerate(blocks, 1):
-            caption = self._decode(
-                reduce_window_echo(samples, RATE) if reduce_echo else samples,
-                start,
-                offset_ms,
-                track_id,
-                speaker_id,
-                recording_end_ms=recording_end_ms,
-            )
-            if caption is not None:
-                utterances.append(caption)
+            # 只处理 VAD 窗口，不能把用户选区外补出的静音当作证据。
+            if clips is not None or not _regular_pulses(samples):
+                caption = self._decode(
+                    reduce_window_echo(samples, RATE) if reduce_echo else samples,
+                    start,
+                    offset_ms,
+                    track_id,
+                    speaker_id,
+                    recording_end_ms=recording_end_ms,
+                )
+                if caption is not None:
+                    utterances.append(caption)
             if progress is not None:
                 progress(index / max(1, len(blocks)), f"第 {index}/{len(blocks)} 段")
         return tuple(utterances)
@@ -421,13 +454,14 @@ class Transcriber:
                 ),
             )
 
-        def decode(samples: np.ndarray, start: int) -> Utterance | None:
-            """把流里切出来的一段音频交给本实例解码，固定绑定当前 track 和 offset。"""
-            return self._decode(samples, start, offset_ms, track_id, speaker_id)
-
-        def decode_at_limit(samples: np.ndarray, start: int) -> Utterance | None:
+        def decode(
+            samples: np.ndarray, start: int, *, pad_end: bool = False
+        ) -> Utterance | None:
+            # 此处已裁掉 flush 补零并完成起音恢复，硬切的模型尾静音尚未加入。
+            if _regular_pulses(samples):
+                return None
             return self._decode(
-                samples, start, offset_ms, track_id, speaker_id, pad_end=True
+                samples, start, offset_ms, track_id, speaker_id, pad_end=pad_end
             )
 
         verify_stream_vad(self._models_root)
@@ -449,7 +483,7 @@ class Transcriber:
         return TranscriptionStream(
             detector,
             decode,
-            decode_at_limit=decode_at_limit
+            decode_at_limit=partial(decode, pad_end=True)
             if 5 <= config.max_speech_seconds <= 10
             else None,
             max_speech_seconds=config.max_speech_seconds,

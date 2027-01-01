@@ -349,6 +349,22 @@ def test_real_quiet_speech_detects_the_whole_time_phrase(pinned_asr):
 
 
 @pytest.mark.integration
+def test_regular_pulses_keep_silero_activity_without_captions(pinned_asr):
+    root, _ = pinned_asr
+    engine = Transcriber(models_dir=root, auto_download=False, num_threads=1)
+    # 7 Hz、占空比 0.1% 的脉冲列，最后一帧不足 512 点。
+    t = np.arange(5 * 16000 + 215) / 16000
+    pcm = np.where((t * 7 % 1) < 0.001, 260, 0).astype(np.int16)
+    assert engine.transcribe((pcm, 16000)) == ()
+    for gain in (1, 4):
+        stream = engine.open_stream(vad_gain=gain)
+        for start in range(0, len(pcm), 1103):
+            assert stream.accept(pcm[start : start + 1103]) == ()
+        assert stream.flush() == ()
+        assert stream.activity.speech_ms > 0
+
+
+@pytest.mark.integration
 def test_real_quiet_noise_does_not_gain_spurious_words(pinned_asr):
     """只有五个脉冲或起伏的低频噪声时，提升电平曾产生完整单词。"""
     root, _ = pinned_asr
