@@ -68,25 +68,43 @@ def single_voice(
 
 
 def _needed(
-    data: np.ndarray, i: int, width: int, floor: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """计算未被解释的窗口和需保留的物理同向分量。"""
+    data: np.ndarray, i: int, width: int, peak: float
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """计算欠幅窗。未抵消的原声与混音完全反向时，无法核实其归属。"""
     source = data[1 + i]
     projection = _windows(data * source, width)
     energy = projection[1 + i]
+    rivals = [j for j in range(3) if j != i]
+    previous = projection[1:4][rivals]
+    # 只有另外两条旧轨能证明原估计相消。混音与原轨投影接近零时，
+    # 仍须保护未被抵消的原声，不能让一丝同向底噪替整句背书。
+    cancelled = -np.minimum(previous, 0).sum(0)
+    floor = 1e-4 * peak
+    exposed = (energy > floor) & (cancelled < 0.5 * energy)
+    if np.any(exposed & (projection[0] <= 0)):
+        return None
     heard = np.clip(projection[0], 0, energy)
-    # 旧估计可能凭空产生两条相互抵消的声音。仅在混音中同向分量也低于
-    # -40 dB 且另一路旧估计至少抵消一半时，跳过这种无物理支持的片段。
-    cancelled = -np.minimum(projection[1:4], 0).sum(0)
-    active = (energy > floor) & ((heard > floor) | (cancelled < 0.5 * energy))
+    active = exposed | ((energy > floor) & (heard > floor))
+    np.maximum(heard, energy - cancelled, out=heard, where=exposed)
     credit = projection[4:8].copy()
     if len(data) > 8:
         # 交给原先其他说话人的成分，还须被双路复核的主声部确认。
-        for j in range(3):
-            if j != i:
-                credit[j] = np.minimum(credit[j], projection[8 + j])
-    total = np.maximum(credit, 0).sum(0)
-    return active & (total < 0.5 * heard), heard
+        for j in rivals:
+            credit[j] = np.minimum(credit[j], projection[8 + j])
+    np.maximum(credit, 0, out=credit)
+    retained = credit[i] + credit[3]
+    # 对明显有声或原归属几乎消失的窗，要求原有声源至少保住半幅。
+    # 允许原轨间的串音，但不能把两位不同说话人的证据相加当作同一人。
+    # 若原归属已经消失，只认同一位说话人在更新前后都有的分量。
+    missing = retained < 0.13 * heard
+    np.minimum(previous, credit[rivals], out=previous, where=missing)
+    supported = retained + np.maximum(previous.max(0), 0)
+    shortfall = heard - 2 * supported
+    # 即使轻声仍有少量保留，缺失分量在原声方向上的能量
+    # shortfall² / energy 超过同一保护下限时，也不能让别的轨道认领。
+    verify_owner = missing | (energy > 0.01 * peak) | (shortfall**2 > floor * energy)
+    lost = active & (credit.sum(0) < 0.5 * heard)
+    return lost | (exposed & verify_owner & (shortfall > 0)), heard
 
 
 def _isolated(
@@ -143,9 +161,12 @@ def protect_mixed(
         if i == anchor:
             continue
         for width in (round(rate * 0.01), round(rate * 0.08)):
-            floor = 1e-4 * _windows(data[1 + i : 2 + i] ** 2, width).max()
+            peak = _windows(data[1 + i : 2 + i] ** 2, width).max()
             for band in (data, low, high):
-                lost, heard = _needed(band, i, width, floor)
+                check = _needed(band, i, width, peak)
+                if check is None:
+                    return None
+                lost, heard = check
                 if not lost.any():
                     continue
                 if witnesses is not None or band is not high:

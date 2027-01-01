@@ -64,6 +64,19 @@ def test_do_not_use_missing_or_other_speakers_treble(defect):
 def test_distributing_a_word_to_unconfirmed_rivals_cannot_claim_coverage():
     x, old, stems = _example(1.0)
     stems[[2, 3]] = stems[[3, 2]]
+    # A new recipient cannot claim the full word even with perfect estimates.
+    assert (
+        protect_mixed(x, old, stems, 0, rate=RATE, fade_ms=15, witnesses=stems) is None
+    )
+    # An extra copy on another speaker cannot certify this recipient.
+    old[0] = old[1]
+    assert (
+        protect_mixed(x, old, stems, 0, rate=RATE, fade_ms=15, witnesses=stems) is None
+    )
+    old[0] = 0
+    # If the same recipient already carried this word, its independent
+    # estimate still has to confirm the credited signal.
+    old[2] = old[1]
     assert (
         protect_mixed(x, old, stems, 0, rate=RATE, fade_ms=15, witnesses=stems)
         is not None
@@ -143,5 +156,54 @@ def test_do_not_amplify_a_competing_burst_in_the_fade():
     )
     assert (
         protect_mixed(old + competitor, before, proposal, 0, rate=RATE, fade_ms=80)
+        is None
+    )
+
+
+def test_two_previous_rivals_cannot_pool_disjoint_evidence_for_a_transfer():
+    x, old, stems = _example(1)
+    # The two other old voices each carried only part of this word, at
+    # distinct times. No one of them accounts for its full reassignment.
+    old[0, :8000] = 0.26 * x[:8000]
+    old[2, 8000:] = 0.26 * x[8000:]
+    stems[2] = x
+    stems[3] = 0
+    assert (
+        protect_mixed(x, old, stems, 0, rate=RATE, fade_ms=15, witnesses=stems) is None
+    )
+
+
+def test_only_the_other_old_stems_can_confirm_a_cancelled_estimate():
+    x, old, stems = _example(1)
+    old[2] = -old[1]
+    stems[:] = 0
+    silent = np.zeros_like(x)
+    assert protect_mixed(silent, old, stems, 0, rate=RATE, fade_ms=0) is not None
+    # An opposed observation from a new voice is not a cancellation between old ones.
+    old[2] = 0
+    stems[2] = -old[1]
+    assert protect_mixed(silent, old, stems, 0, rate=RATE, fade_ms=0) is None
+
+
+@pytest.mark.parametrize("retained", [0.129999, 0.130001, 0.25, 0.4])
+@pytest.mark.parametrize("offset", [-1600, 1600])
+def test_another_turn_cannot_certify_a_quiet_word_moving_to_a_neighbour(
+    retained, offset
+):
+    t = np.arange(2 * RATE) / RATE
+    voice = (0.04 * np.sin(2 * np.pi * 320 * t)).astype("f")
+    section = slice(RATE, RATE + 1280)
+    voice[section] *= 0.08
+    old = np.zeros((3, len(voice)), "f")
+    old[1] = voice
+    # This person carried the same sound immediately before or after the word.
+    old[2, RATE + offset : RATE + offset + 1280] = voice[section]
+    proposed = np.vstack((old, np.zeros_like(voice)))
+    proposed[1, section] *= retained
+    proposed[2, section] += (1 - retained) * voice[section]
+    assert (
+        protect_mixed(
+            old.sum(0), old, proposed, 0, rate=RATE, fade_ms=15, witnesses=proposed
+        )
         is None
     )

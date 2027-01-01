@@ -402,3 +402,48 @@ def test_independent_pair_failure_keeps_three_and_never_downloads(scene, failure
     if failure in ("absent", "unavailable"):
         four_dialogue.recursive_images.assert_not_called()
     np.testing.assert_array_equal(remaining, x - sum(c.audio for c in candidates))
+
+
+@pytest.mark.parametrize("gain", [-1.0, 0.0, 1e-6])
+def test_isolated_old_phrase_cannot_be_lost_to_an_opposed_mix(scene, gain):
+    engine, _, _, _, current, original = scene
+    section = slice(33600, 37440)
+    proposed = original.copy()
+    proposed[:, section] = 0
+    current[0].audio[section] = current[2].audio[section] = 0
+    current[1].audio[section] *= 0.25
+    x = sum(c.audio for c in current)
+    x[section] *= gain
+    # Barely positive correlation must not let a trace of noise certify the word.
+    if gain > 0:
+        proposed[1, section] = x[section]
+    old = [_track(0.5 * c.audio, BLIND) for c in current]
+    four_dialogue.recursive_images.return_value = proposed[[2, 3, 1, 0]]
+    result, rem = mono_consensus.recover_mono(
+        engine, x, old, x - sum(c.audio for c in old)
+    )
+    assert all(a is b for a, b in zip(result, current, strict=True))
+    np.testing.assert_array_equal(rem, x - sum(c.audio for c in current))
+
+
+@pytest.mark.parametrize("retained", [0.0, 1e-6, 0.13, 0.14, 0.25, 0.4])
+@pytest.mark.parametrize("swap", [False, True])
+def test_changing_the_owner_of_an_existing_syllable_is_not_coverage(
+    scene, retained, swap
+):
+    engine, x, old, remaining, current, original = scene
+    proposed = original.copy()
+    # Smooth 10 ms transitions leave all samples in the mixture. The
+    # independent pair model also returns each new stem as one clean voice.
+    section = slice(33600, 34880)
+    envelope = np.ones(1280, dtype="f")
+    envelope[:160] = np.linspace(0, 1, 160)
+    envelope[-160:] = envelope[:160][::-1]
+    delta = original[1, section] - (original[2, section] if swap else 0)
+    moved = delta * envelope * (1 - retained)
+    proposed[1, section] -= moved
+    proposed[2, section] += moved
+    four_dialogue.recursive_images.return_value = proposed[[2, 3, 1, 0]]
+    result, rem = mono_consensus.recover_mono(engine, x, old, remaining)
+    assert all(a is b for a, b in zip(result, current, strict=True))
+    np.testing.assert_array_equal(rem, x - sum(c.audio for c in current))
