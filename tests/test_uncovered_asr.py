@@ -450,7 +450,7 @@ def test_full_window_and_masked_detections_need_speech(tmp_path, mode):
 
     def probability(audio, rate):
         seen.append(audio)
-        masked = np.linalg.norm(audio[:1600]) < np.linalg.norm(audio[1600:3200]) * 0.2
+        masked = len(audio) > len(y)
         if (masked and mode == "padding") or (not masked and mode == "core"):
             return {"Speech": 0.1}
         return {"Speech": 0.95}
@@ -464,7 +464,9 @@ def test_full_window_and_masked_detections_need_speech(tmp_path, mode):
         core = y.copy()
         core[:1600] = core[7000:8500] = core[14400:] = 0
         assert len(seen) == 2
-        assert any(np.array_equal(normalize_level(core), wave) for wave in seen)
+        assert any(
+            np.array_equal(normalize_level(np.pad(core, 1600)), wave) for wave in seen
+        )
         assert any(np.array_equal(normalize_level(y), wave) for wave in seen)
         np.testing.assert_array_equal(t._recognize.call_args.args[0], y)
     else:
@@ -537,3 +539,24 @@ def test_two_cut_edges_need_a_shared_token_on_the_same_clock(
     if rows:
         assert rows[0].text == a + "甲"
         assert rows[0].tokens[0].time_ms == 400
+
+
+@pytest.mark.parametrize("n", [1, 512, 1359, 1360])
+def test_tagger_zeros_do_not_count_towards_minimum_evidence(tmp_path, n):
+    t = _engine()
+    source = _wave(16000)
+    source[n:] = 0
+    t._vad.segments.side_effect = lambda x: [SpeechSegment(0, n)]
+    _project(tmp_path, source)
+    rows = t.review_uncovered_speech(tmp_path)
+    if n < 1360:
+        assert rows == ()
+        t._stream_semantic.probabilities.assert_not_called()
+        t._recognize.assert_not_called()
+    else:
+        assert len(rows) == 1
+        first, second = t._stream_semantic.probabilities.call_args_list
+        assert sorted([len(first.args[0]), len(second.args[0])]) == [n + 1600, n + 4800]
+        np.testing.assert_array_equal(
+            t._recognize.call_args.args[0], source[: n + 1600]
+        )

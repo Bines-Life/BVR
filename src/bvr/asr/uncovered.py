@@ -105,7 +105,7 @@ def _supported(
     if np.all(detected):
         return _spoken(semantic, samples)
     active = samples[detected]
-    if not len(active) or np.ptp(active) <= _VAD_NOISE_PEAK:
+    if len(active) < minimum_tagger_samples(RATE) or np.ptp(active) <= _VAD_NOISE_PEAK:
         return False
     # 扣掉直流后，检测区间至少贡献一半能量。仅在统计时取出语音，
     # 标签器保留原时间轴，避免拼接产生新边界。
@@ -113,7 +113,11 @@ def _supported(
     if 2 * energy < np.var(samples, dtype=np.float64) * len(samples):
         return False
     isolated = np.where(detected, samples, np.float32(0))
-    return _spoken(semantic, isolated) and _spoken(semantic, samples)
+    # 掩码边缘位置有可能主导首个标签窗。只给标签器固定的额外静音，
+    # 不能借用相邻音频、补足最短证据、改变重听内容或发布时标。
+    return _spoken(semantic, samples) and _spoken(
+        semantic, np.pad(isolated, RATE // 10)
+    )
 
 
 def _caption(
