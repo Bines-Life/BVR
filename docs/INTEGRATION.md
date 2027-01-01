@@ -17,7 +17,7 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 ### 拿到与提交对应的 wheel
 
 - **从 CI 下载**。在 GitHub Actions 选择与目标提交 SHA 相同的 `ci` 运行。`package` 成功后，从 `bvr-dist` 解压 wheel。该构建产物保留 30 天。Release 中的同名文件可能来自较早的提交。
-- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例提交含本页的联合流水线、字幕排序、未归属对白复核和常驻进程。部署其他修订时请更换 `REV`。
+- **从本地提交构建**。在构建机的 BVR 仓库根目录运行下列 Bash 命令。这会从指定提交导出源码，不会打包工作区里未提交的修改。示例提交含本页的联合流水线、字幕排序、未归属对白复核、双人分离试验接口和常驻进程。部署其他修订时请更换 `REV`。
 
 ```bash
 set -e
@@ -219,6 +219,37 @@ Python 侧直接读 dataclass 字段。需要 JSON 时可用 `dataclasses.asdict
 对单人录音中的固定延时回声，可用 `asr.transcribe(source, reduce_echo=True)` 重试。它在语音检测之后、识别之前对每个 2 至 30 秒的窗口独立估计最多两个反射点，检查 30 至 500 毫秒之间的延迟。多个时间段的反射关系一致，且去除反射后相应时段仍有重叠能量，才将等长处理结果送入识别器。否则使用原窗口。原始音频、检测结果与窗口时钟不变，识别出的文字、词时间和是否输出该句仍可改变。录音中若有复读、多人或回声路径变化，可能损失原词。默认关闭，可与 `quiet_vad` 组合，不接受 `clips`（含空列表），也不用于工程、联合管线或流式识别。
 
 若已确认某条录音含有对白、整体电平偏低且转写漏句，可在同一实例上用 `asr.transcribe(source, quiet_vad=True)` 重试。此选项只影响本次离线语音区间检测。单独启用时识别器使用原始采样，变速机械声仍可能引起误识别。默认关闭，不能与 `clips`（含空列表）同时使用。工程和流式接口不接受该参数。
+
+#### 已确认只有两人重叠讲话的录音
+
+对已知只有两名说话人、有持续重叠的干净语音，可单独试用 `MossFormer2Separator`，再把两路候选波形各自交给 ASR。不要用它判断人数、认人或处理单人、三人、音乐及明显回声。即使返回了两路，也可能有串音、漏字、伪声或短时换位。保留原录音和常规工程供复核。它不会被 `BVRPipeline`、CLI、worker 或 `num_speakers=2` 自动启用。
+
+使用基础 wheel 已包含的 ONNX Runtime。请自行准备 [MossFormer2 SS 16K](https://huggingface.co/alibabasglab/MossFormer2_SS_16K) 的[指定第三方 ONNX 导出](https://huggingface.co/mhavo/mossformer2-ss-16k-onnx/tree/3be7f95237b5121caf41dec4c62b0af341a640af) 中的 `mossformer2_ss_16k.onnx`。构造函数只读取本地普通文件，固定校验 245120037 字节和 SHA-256 `54f956bd96736b6f8713d6d31599c31f12cfe591875768088cbe893193f7f1b6`。模型不随 wheel 分发，也不属于 `bvr models` 管理的缓存。路径、校验或推理出错会抛出 `ModelError` 或其子类。
+
+```python
+from bvr import PairSeparationError
+from bvr.asr import Transcriber
+from bvr.audio import load_audio
+from bvr.separation import MossFormer2Separator
+
+separator = MossFormer2Separator("/opt/models/mossformer2_ss_16k.onnx", num_threads=2)
+asr = Transcriber(auto_download=False)
+audio = load_audio("two-voices.wav", target_rate=16000)
+try:
+    waves = separator.separate(audio.samples, sample_rate=audio.sample_rate)
+except PairSeparationError:
+    print("无法可靠地分成两路，请复核原录音")
+else:
+    for i, wave in enumerate(waves, 1):
+        lines = asr.transcribe((wave, 16000), track_id=f"candidate-{i}", speaker_id=None)
+        print(i, [line.text for line in lines])
+```
+
+输入须为一维、有限、幅度在 `[-1, 1]` 以内的 16 kHz `float32` 数组。传入整段连续混音并保留静音，先裁掉停顿会破坏时钟。两份返回数组与输入等长，互相独立。首个有声窗决定匿名顺序。少于 320 毫秒、能量不足、检测到冲突、跨静音缺乏同一声部的对应证据或输出超幅时，会抛出 `PairSeparationError`，不交付部分结果。低电平串音、短至几十毫秒的局部换位和部分反向直流偏移仍可能通过检查。
+
+此路径适合离线试验。每窗 4 秒，长录音每次最多前进 2 秒。单实例复用 CPU 会话，`num_threads` 取 1 至 32。在一台 arm64 Mac 上用 ONNX Runtime 1.32、双线程连续跑同一窗 10 次，单窗约 4 秒，进程峰值约 2.8 GiB。请在目标机器实测吞吐和内存。
+
+`separate` 可传入 `progress` 回调和 `cancel` 事件。每窗前在调用线程发送一次 `ProgressEvent`，`stage="speech"`，全部校验通过才发送 100%。回调异常原样传出。设置 `threading.Event` 会在排队或窗口边界抛出 `PipelineCancelledError`，已进入的单窗推理会先跑完。在 100% 回调里设置事件已经来不及取消本次调用。
 
 #### 只读转写与字幕更新
 

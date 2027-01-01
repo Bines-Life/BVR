@@ -13,25 +13,23 @@ import stat
 import tarfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 from urllib.request import Request, urlopen
 
 from .._paths import resolve_directory
 from ..errors import ModelChecksumError, ModelError, ModelUnavailableError
 from .manifest import ArchiveAsset, ModelAsset
 
-if TYPE_CHECKING:
-    from typing import Protocol
 
-    class _FileIdentity(Protocol):
-        @property
-        def key(self) -> str: ...
+class _FileIdentity(Protocol):
+    @property
+    def key(self) -> str: ...
 
-        @property
-        def size(self) -> int: ...
+    @property
+    def size(self) -> int: ...
 
-        @property
-        def sha256(self) -> str: ...
+    @property
+    def sha256(self) -> str: ...
 
 
 def default_models_dir() -> Path:

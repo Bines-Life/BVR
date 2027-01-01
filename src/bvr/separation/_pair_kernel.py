@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from threading import Lock
+from threading import Event, RLock
 from typing import NamedTuple
 
 import numpy as np
 
 from .._audio_clock import integer
-from .._paths import existing_path
-from ..errors import BvrError, ModelError, ModelUnavailableError
+from .._paths import absolute_path, existing_path, raw_path
+from ..errors import BvrError, ModelError, ModelUnavailableError, PipelineCancelledError
 from ..models.storage import _verified_bytes
 
 SAMPLE_RATE = 16_000
@@ -41,7 +43,7 @@ def _load_bytes(model_path: str | Path) -> bytes:
         raw = os.fspath(model_path)
         if os.path.basename(raw) in ("", ".", "..") or "\0" in raw:
             raise ValueError("需要模型文件路径")
-        path, info = existing_path(Path(model_path).expanduser().absolute())
+        path, info = existing_path(absolute_path(raw_path(model_path).expanduser()))
         if not stat.S_ISREG(info.st_mode):
             raise ModelError("MossFormer2 需要普通模型文件")
         return _verified_bytes(path, _WEIGHTS)
@@ -64,6 +66,11 @@ def _tensor(nodes, name: str, rows: int) -> bool:
         and all(type(n) is int for n in node.shape)
         and tuple(node.shape) == (rows, WINDOW_SAMPLES)
     )
+
+
+def check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise PipelineCancelledError("双人分离任务已取消")
 
 
 class PairKernel:
@@ -94,9 +101,24 @@ class PairKernel:
         if not valid:
             raise ModelError("MossFormer2 执行后端或输入输出规格不符")
         self._session = session
-        self._lock = Lock()
+        self._lock = RLock()
 
-    def run(self, window: np.ndarray) -> np.ndarray:
+    @contextmanager
+    def _turn(self, cancel: Event | None) -> Iterator[None]:
+        check_cancel(cancel)
+        timeout = -1 if cancel is None else 0.05
+        try:
+            while not self._lock.acquire(timeout=timeout):
+                check_cancel(cancel)
+            check_cancel(cancel)
+            yield
+        finally:
+            # 与 BVRPipeline 一致，覆盖刚拿到锁就被中断的情形。
+            # 在等待中取消时，RLock 不会释放其他线程持有的锁。
+            with suppress(RuntimeError):
+                self._lock.release()
+
+    def run(self, window: np.ndarray, *, cancel: Event | None = None) -> np.ndarray:
         """输入 64000 点 16 kHz 单声道，原样返回两路模型信号，不在此做增益或拼接。"""
         if not issubclass(type(window), np.ndarray) or np.ma.isMaskedArray(window):
             raise TypeError("window 必须是无掩码的 NumPy 数组")
@@ -109,11 +131,12 @@ class PairKernel:
         batch = samples.astype(np.float32, order="C", copy=True)[None, :]
         if not np.isfinite(batch).all():
             raise ValueError("window 必须只含有限值")
-        with self._lock:
+        with self._turn(cancel):
             try:
                 outputs = self._session.run(["sources"], {"mix": batch})
             except Exception as exc:
                 raise ModelError("MossFormer2 分离失败") from exc
+            check_cancel(cancel)
             if type(outputs) not in (list, tuple) or len(outputs) != 1:
                 raise ModelError("MossFormer2 应返回一个输出张量")
             result = outputs[0]
