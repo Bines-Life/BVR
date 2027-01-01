@@ -40,6 +40,12 @@ PROJECT_DIR/
 
 每条轨道包含 `track_id`、`kind`、`label`、`file`、`render_mode`、`clips`（`start_ms`、`end_ms`、`labels`、`confidence`）、可选身份字段、`rms_dbfs`、`peak_dbfs`、`models` 和 `notes`。
 
+### 指定人数与导出轨数
+
+指定正整数 `num_speakers`（CLI 为 `--num-speakers`）时，`metadata.requested_num_speakers` 记录该值。自动估计人数时不写这个字段。`metadata.max_speakers` 是上限，`metadata.speakers_extracted` 统计输出模式筛选前的对白轨数。
+
+在 `all`、`speech` 和 `remix` 模式下，如果最终导出的 `kind="speech"` 轨数与指定人数不同，`warnings` 会包含 `speech_track_count_differs_from_request`。静音录音可能导出零条对白轨。歌声专用模式 `vocal` 保留请求值，主动排除对白轨，跳过这项检查。
+
 ### 媒体音轨的时间零点与空档
 
 对由 PyAV 解码的容器，以默认音轨的第一个有效解码采样为 0。母带、分轨和字幕都沿用这个零点，不用视频开头或容器总时长补头补尾。音频帧格式、布局和采样率稳定且与输出同采样率时，若相邻帧时间戳之间有明确空档，解码器会在所有声道补等长静音。小于等于一个时间刻度或一个采样点的抖动不补。多个空档从同一段起点累计计时。若后续帧持续回到原来的时钟，解码器会撤回多计的静音。若录制端逐包取整造成持续单向偏差，解码器会重新确定计时起点，避免长时间漂移抵消已确认的大空档。空档与时钟漂移、抖动同时出现时，边界仍可能有毫秒级误差，接近或短于一个解码帧的空档也可能与抖动混淆而被忽略。

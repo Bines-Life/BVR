@@ -1,5 +1,7 @@
 """独立控制音乐分离及事件输出，覆盖真实工程写盘、标签证据与模型失败。"""
 
+import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,7 +18,9 @@ from bvr.timeline import RenderMode, TrackKind
 from .helpers import _tone
 
 
-def _engine(monkeypatch, *, single="all", music=True, events=True, cinematic=False):
+def _engine(
+    monkeypatch, *, single="all", music=True, events=True, cinematic=False, requested=1
+):
     cfg = DecompositionConfig(
         single=single,
         enable_music_separation=music,
@@ -28,7 +32,7 @@ def _engine(monkeypatch, *, single="all", music=True, events=True, cinematic=Fal
         enable_background_reduction=False,
         identity_review="off",
         auto_download=False,
-        num_speakers=1,
+        num_speakers=requested,
         fade_ms=0,
     )
 
@@ -129,6 +133,81 @@ def _render(monkeypatch, out, engine, *, fail_at=(), family="singing", confidenc
             waves[TrackKind.ANIMAL][16000:32000], source[16000:32000] * 0.8, atol=2e-7
         )
     return tracks, project.warnings, len(calls)
+
+
+@pytest.mark.parametrize("single", ["all", "speech", "remix", "vocal"])
+def test_requested_speakers_count_exported_dialogue_only(monkeypatch, tmp_path, single):
+    engine = _engine(monkeypatch, single=single, requested=np.int32(2))
+    tracks, warnings, _ = _render(monkeypatch, tmp_path, engine)
+    data = json.loads((tmp_path / "timeline.json").read_text("utf-8"))
+    assert data["metadata"]["requested_num_speakers"] == 2
+    assert data["metadata"]["speakers_extracted"] == 1
+    assert (TrackKind.SPEECH in tracks) == (single != "vocal")
+    expected = () if single == "vocal" else ("speech_track_count_differs_from_request",)
+    assert warnings == expected and data["warnings"] == list(expected)
+
+
+@pytest.mark.parametrize("requested", [1, 2])
+def test_count_tracks_even_if_they_share_an_identity(monkeypatch, tmp_path, requested):
+    engine = _engine(monkeypatch, single="speech", requested=requested)
+    extract = engine._extract_conventional_speech_tracks
+
+    def split(x):
+        (speech,), _, _ = extract(x)
+        duplicate = replace(speech, speaker_id="same")
+        return [duplicate, replace(duplicate)], x - 2 * speech.audio, ["existing"]
+
+    engine._extract_conventional_speech_tracks = split
+    x = _tone(220, 0.1, 3)
+    project = engine.decompose((np.column_stack([x, -x]), 16000), tmp_path)
+    assert [t.speaker_id for t in project.tracks if t.kind == TrackKind.SPEECH] == [
+        "same",
+        "same",
+    ]
+    expected = ["existing", "inverted_stereo_using_left_channel"]
+    if requested == 1:
+        expected.append("speech_track_count_differs_from_request")
+    assert project.warnings == tuple(expected)
+
+
+def test_cli_silence_distinguishes_request_from_limit(monkeypatch, tmp_path, capsys):
+    _engine(monkeypatch, single="speech")
+    monkeypatch.setattr(
+        Decomposer, "_extract_speech_tracks", lambda self, x: ([], x, [])
+    )
+    audio = tmp_path / "silence.wav"
+    sf.write(audio, np.zeros(16000), 16000)
+    out = tmp_path / "project"
+    args = [
+        "decompose",
+        str(audio),
+        "--out",
+        str(out),
+        "--single",
+        "speech",
+        "--offline",
+        "--no-diarization",
+        "--no-target-extraction",
+        "--no-blind-separation",
+        "--max-speakers",
+        "2",
+        "--overwrite",
+    ]
+    warning = "speech_track_count_differs_from_request"
+    explicit = [*args, "--num-speakers", "2"]
+    assert main(explicit) == 0
+    assert capsys.readouterr().out.count(warning) == 1
+    assert main([*explicit, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["warnings"] == [warning]
+    assert result["metadata"]["requested_num_speakers"] == 2
+    assert result["metadata"]["speakers_extracted"] == 0
+    assert main([*args, "--json"]) == 0
+    auto = json.loads(capsys.readouterr().out)
+    assert auto == json.loads((out / "timeline.json").read_text("utf-8"))
+    assert auto["metadata"]["speaker_count_estimated"]
+    assert "requested_num_speakers" not in auto["metadata"]
+    assert warning not in auto["warnings"]
 
 
 @pytest.mark.parametrize("music", [False, True])

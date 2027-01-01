@@ -953,6 +953,14 @@ class Decomposer(
             metadata["analysis_downmix"] = "mono_master_left"
             if remix:
                 metadata["remix_target"] = "mono_master_left"
+        requested = self.config.num_speakers
+        if requested > 0:
+            metadata["requested_num_speakers"] = requested
+            # final_speakers 在轨道筛选前统计。只导出歌声时，主动略过对白轨。
+            if self.config.single != "vocal" and (
+                sum(t.kind == TrackKind.SPEECH for t in tracks) != requested
+            ):
+                warnings.append("speech_track_count_differs_from_request")
         project = TimelineProject(
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
             source_name=source_name

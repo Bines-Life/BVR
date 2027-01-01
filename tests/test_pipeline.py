@@ -368,6 +368,8 @@ def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(
         assert master_rate == rate
         np.testing.assert_array_equal(master, samples)
         (speech,) = [t for t in result["tracks"] if t["kind"] == "speech"]
+        assert result["metadata"]["requested_num_speakers"] == 1
+        assert "speech_track_count_differs_from_request" not in result["warnings"]
         rows = speech["utterances"]
         assert "早上9点至下午5点" in "".join(r["text"] for r in rows)
         if expected is None:
@@ -376,6 +378,8 @@ def test_real_pipeline_reuses_models_across_file_pcm_bytes_and_silence(
     silent = pipeline.process((np.zeros(32000, np.float32), 16000), tmp_path / "silent")
     assert not any(t["kind"] == "speech" for t in silent["tracks"])
     assert "asr" in silent["metadata"]
+    assert silent["metadata"]["requested_num_speakers"] == 1
+    assert silent["warnings"].count("speech_track_count_differs_from_request") == 1
 
 
 def linked_parent(tmp_path):
