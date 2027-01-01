@@ -16,6 +16,8 @@
 
 门控、对白修复和匿名轨渲染完成后，检查具有多个独立片段的匿名 `separated_stem`。登记身份、区域切片和背景不参加。复核在混音和落盘之前完成，保留滑窗中的同时发言互斥约束。以下模板门槛只用于这个阶段。
 
+仅由 `mono:verified_four_speakers` 分离的四人轨已经通过两两重叠活动和声纹校验。工程将这些轨标为 `separated_stem`，末端复核保留原有分组。如果同轨还含有参加末端复核的其他分离来源，则沿用该来源的复核规则。
+
 ## 判据与不变量
 
 - 每个时间片只贡献一个票：至少 1 秒，邻近不足 80 ms 的片段不重复投票。最多均匀抽 24 个时间片、每段取中间最多 5 秒；算中心时每段权重最多 3 秒。跨模型只比较分数，不混用不同维度的向量坐标。
@@ -53,4 +55,4 @@ python benchmarks/identity_trials.py score /tmp/voice-bank.npz
 python benchmarks/identity_replay.py "$MODELS" "$PROJECT" "$TURNS"/projects/TURN-*
 ```
 
-`SHARD_CACHE` 使用 BVR-Dialogue-46 缓存的 `en.parquet`、`zh0.parquet`、`zh1.parquet`、`zh2.parquet`；提取工具需要 PyArrow。声纹库仅在本地用于实验，不应提交或分享；报告和工程仅记分数，不写声纹。`identity_replay.py` 只回放末端，不会覆盖工程，也不会替代从原始音频的集成验证。
+`SHARD_CACHE` 使用 BVR-Dialogue-46 缓存的 `en.parquet`、`zh0.parquet`、`zh1.parquet`、`zh2.parquet`；提取工具需要 PyArrow。声纹库仅在本地用于实验，不应提交或分享；报告和工程仅记分数，不写声纹。`identity_replay.py` 只回放末端，不会覆盖工程，也不会替代从原始音频的集成验证。重放按轨道 `notes` 的 `origin=` 标签恢复四人路线的复核资格。缺少来源记录的旧工程仍按原来的 `render_mode` 判定。

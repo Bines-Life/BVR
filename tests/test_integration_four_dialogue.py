@@ -8,7 +8,7 @@ import pytest
 import soundfile as sf
 from scipy.optimize import linear_sum_assignment
 
-from bvr import Decomposer, DecompositionConfig, TrackKind
+from bvr import Decomposer, DecompositionConfig, RenderMode, TrackKind
 from bvr.evaluation.separation import si_sdr
 
 
@@ -44,6 +44,11 @@ def test_unknown_count_four_dialogue(tmp_path, scene):
         assert route == "mono:verified_fragment_remix" and len(tracks) == 3
         return
     assert len(tracks) == 4 and route == "mono:verified_four_speakers"
+    assert all(
+        t.render_mode is RenderMode.SEPARATED_STEM
+        for t in tl.tracks
+        if t.kind is TrackKind.SPEECH
+    )
     refs = [sf.read(p, dtype="float32")[0] for p in sorted(q.glob("speech_*.wav"))]
     waves = [sf.read(p, dtype="float32")[0] for p in tracks]
     matrix = np.asarray([[si_sdr(v, r) for v in waves] for r in refs])

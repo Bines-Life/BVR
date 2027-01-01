@@ -1,14 +1,18 @@
 """Guardrails for late dual-model review, independent of model downloads."""
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from bvr import Decomposer, DecompositionConfig
+from bvr.decomposer.four_dialogue import ORIGIN as FOUR_ORIGIN
 from bvr.decomposer.identity_review import model_vectors, passes_pair, review_tracks
-from bvr.decomposer.types import _RenderedTrack
+from bvr.decomposer.types import _RenderedTrack, _SpeechCandidate
 from bvr.timeline import RenderMode, TimelineClip, TrackKind
 
 RATE = 16000
@@ -39,6 +43,85 @@ def second(w, rate):
 
 def review(ts, limit=8):
     return review_tracks(ts, RATE, [embedding, second], limit)
+
+
+@pytest.mark.parametrize(
+    ("origins", "count"),
+    [
+        ((FOUR_ORIGIN,), 4),
+        (("sepformer:sepformer_3mix",), 5),
+        ((FOUR_ORIGIN, "sepformer:sepformer_3mix"), 5),
+    ],
+)
+def test_render_mode_does_not_reopen_four_speaker_identity_decisions(
+    origins, count, tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from benchmarks.identity_replay import replay
+
+    def five_tones(w, rate):
+        peak = np.argmax(np.abs(np.fft.rfft(w)))
+        return np.eye(5)[(peak - 200) // 100]
+
+    engine = object.__new__(Decomposer)
+    engine.config = DecompositionConfig(auto_download=False)
+    engine._gallery = engine._gallery_warning = None
+    nets = [five_tones, lambda w, sr: five_tones(w, sr)[::-1]]
+    engine._identity_models = lambda: (
+        [SimpleNamespace(embed=f) for f in nets],
+        {},
+    )
+    # Six one-second turns fit into eight seconds and can trigger a late split.
+    clips = tuple((1.4 * i, 1.4 * i + 1, 0.9) for i in range(6))
+    candidates = []
+    for i in range(4):
+        audio = np.zeros(8 * RATE, np.float32)
+        for j, (start, end, _) in enumerate(clips):
+            tone = 200 + (j % 2) * 100 if i == 0 else 300 + 100 * i
+            audio[round(start * RATE) : round(end * RATE)] = 0.05 * np.sin(
+                2 * np.pi * tone * np.arange(RATE) / RATE
+            )
+        candidates.append(
+            _SpeechCandidate(
+                audio, clips, np.eye(5)[i], 0.9, origins if i == 0 else (FOUR_ORIGIN,)
+            )
+        )
+    stems = engine._speech_rendered_tracks(candidates, 1.0, 8.0)
+    reviewed, audit = engine._review_speaker_tracks(stems)
+    assert all(t.render_mode is RenderMode.SEPARATED_STEM for t in reviewed)
+    assert len(reviewed) == count
+    assert len(audit["changes"]) == count - 4
+
+    rows = []
+    for stem in stems:
+        name = f"{stem.track_id}.wav"
+        sf.write(tmp_path / name, stem.audio, RATE, subtype="PCM_24")
+        rows.append(
+            {
+                "file": name,
+                "kind": "speech",
+                "track_id": stem.track_id,
+                "label": stem.label,
+                "render_mode": stem.render_mode.value,
+                "notes": stem.notes,
+                "clips": [
+                    {"start_ms": c.start_ms, "end_ms": c.end_ms} for c in stem.clips
+                ],
+            }
+        )
+
+    def replay_count():
+        manifest = {"tracks": rows, "metadata": {"max_speakers": 8}}
+        (tmp_path / "timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return replay(tmp_path, nets)["after"]
+
+    assert replay_count() == count
+    if origins == (FOUR_ORIGIN,):
+        # Legacy stems and lookalike tags keep their original eligibility.
+        del rows[0]["notes"]
+        assert replay_count() == 5
+        rows[0]["notes"] = [f"origin={FOUR_ORIGIN}_extra", f"other={FOUR_ORIGIN}"]
+        assert replay_count() == 5
 
 
 def test_complementary_speaker_merges_once_without_affecting_other_buses():
