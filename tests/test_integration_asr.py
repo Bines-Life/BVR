@@ -202,6 +202,38 @@ def test_network_pcm_and_numpy_timing_match_native_stream(pinned_asr):
 
 
 @pytest.mark.integration
+def test_stream_vad_gain_keeps_silero_clock_and_original_pcm(pinned_asr):
+    root, wav = pinned_asr
+    engine = Transcriber(models_dir=root, auto_download=False, stream_semantic=False)
+    original, rate = sf.read(wav, dtype="float32")
+    assert rate == 16000
+    quiet = original / 4
+    reference = engine.open_stream(max_speech_seconds=3.2)
+    enhanced = engine.open_stream(max_speech_seconds=3.2, vad_gain=4)
+    windows, control = [], []
+
+    def capture(pcm, log):
+        def decode(samples, start):
+            end = start + len(samples)
+            np.testing.assert_array_equal(samples, pcm[start:end])
+            log.append((start, end))
+
+        return decode
+
+    reference._decode = capture(original, control)
+    enhanced._decode = capture(quiet, windows)
+    for i in range(0, len(original), 1103):
+        reference.accept(original[i : i + 1103])
+        enhanced.accept(quiet[i : i + 1103])
+        assert reference.activity == enhanced.activity
+        assert control == windows
+    assert reference.flush() == enhanced.flush() == ()
+    assert reference.activity == enhanced.activity
+    assert windows == control
+    assert len(windows) >= 2 and windows[0][1] == windows[1][0]
+
+
+@pytest.mark.integration
 def test_audio_tagger_minimum_window_on_sample_clock(pinned_asr, monkeypatch):
     root, wav = pinned_asr
     engine = Transcriber(models_dir=root, auto_download=False, num_threads=1)

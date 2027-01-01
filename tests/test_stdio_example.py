@@ -328,3 +328,23 @@ def test_onset_is_a_strict_per_stream_boolean_checked_before_loading_models(
     assert all(r["ok"] for r in _exchange(worker, *opened))
     calls = model.return_value.open_stream.call_args_list
     assert [c.kwargs["recover_onset"] for c in calls] == [True, False, True]
+
+
+def test_vad_gain_rejected_before_loading_and_scoped_to_one_stream(monkeypatch):
+    model = Mock()
+    monkeypatch.setattr(stdio, "Transcriber", model)
+    worker = _worker()
+    start = {"stream_id": "a", "method": "stream_open"}
+    bad = [{**start, "vad_gain": v} for v in (0, 3, 32, "4", 4.0, True, False, None)]
+    bad.append({"method": "transcribe", "audio": "x", "vad_gain": 4})
+    assert all(not r["ok"] for r in _exchange(worker, *bad))
+    model.assert_not_called()
+    opened = [
+        {**start, "vad_gain": 4},
+        {**start, "stream_id": "b"},
+        {**start, "stream_id": "c", "vad_gain": 16},
+    ]
+    assert all(r["ok"] for r in _exchange(worker, *opened))
+    assert [
+        c.kwargs["vad_gain"] for c in model.return_value.open_stream.call_args_list
+    ] == [4, 1, 16]

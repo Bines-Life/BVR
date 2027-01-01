@@ -35,6 +35,7 @@ from ..semantic import SemanticAssessor
 from ..soundscape import SoundscapeAnalyzer
 from ..timeline import TimedToken, TimelineClip, Utterance
 from ..vad import SileroSegmenter
+from ._stream_gain import LevelDetector, stream_vad_gain
 from .activity import SemanticActivityGate, SemanticCutPolicy
 from .clip_audio import clip_windows, padded_regions, split_long_region
 from .echo import reduce_window_echo
@@ -366,6 +367,7 @@ class Transcriber:
         max_speech_seconds: float | None = None,
         semantic_policy: SemanticCutPolicy | None = None,
         recover_onset: bool = True,
+        vad_gain: SupportsIndex = 1,
     ) -> TranscriptionStream:
         """开启一条 16 kHz 单声道 PCM 流式转写；端点检测结束后才输出定稿的语音。
 
@@ -378,8 +380,11 @@ class Transcriber:
         ``semantic_policy`` 覆盖。静音时长须为正整数毫秒，单段上限为 0.8 至 60 秒。
         自然端点与最终冲刷时，在上限内尝试补回 100 ms 未解码的真实起音。
         设 ``recover_onset=False`` 可保留原 VAD 窗口。逐帧活动始终按 VAD 统计。
+        低电平输入可显式将 vad_gain 设为 2、4、8 或 16，仅增强 VAD 的输入。
+        默认 1。增益可能使底噪也触发端点，语义判断和识别仍使用原始波形。
         """
         recover_onset = boolean(recover_onset, "recover_onset")
+        gain = stream_vad_gain(vad_gain)
         offset_ms = offset_millis(offset_ms)
         policy = (
             self.stream_semantic_policy if semantic_policy is None else semantic_policy
@@ -427,6 +432,8 @@ class Transcriber:
 
         verify_stream_vad(self._models_root)
         detector = self._vad.new_detector(config)
+        if gain > 1:
+            detector = LevelDetector(detector, config, gain)
         semantic_gate = None
         assessor = self._get_stream_semantic()
         if assessor is not None:

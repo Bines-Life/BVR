@@ -16,6 +16,7 @@ import numpy as np
 
 from .. import BVRPipeline, DecompositionConfig, PairSeparationError
 from ..asr import Transcriber, TranscriptionStream
+from ..asr._stream_gain import stream_vad_gain
 from ..asr.service import LANGUAGES
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ _FIELDS = {
         "min_silence_ms",
         "max_speech_seconds",
         "recover_onset",
+        "vad_gain",
     },
     "stream_accept": {"stream_id", "pcm"},
     "stream_flush": {"stream_id"},
@@ -238,7 +240,12 @@ class _Worker:
             recover_onset = request.get("recover_onset", True)
             if type(recover_onset) is not bool:
                 raise _RequestError("recover_onset 须为布尔值")
+            try:
+                gain = stream_vad_gain(request.get("vad_gain", 1))
+            except ValueError as exc:
+                raise _RequestError("vad_gain 须为整数 1、2、4、8 或 16") from exc
             self.streams[key] = self.asr.open_stream(
+                vad_gain=gain,
                 recover_onset=recover_onset,
                 track_id=track,
                 speaker_id=speaker,
