@@ -21,6 +21,7 @@ def preserves_speech(
     *,
     relative_floor: float = 1e-4,
     original: np.ndarray | None = None,
+    all_offsets: bool = False,
 ) -> bool:
     """校验原轨短音的时刻、轨道和波形。分频检查时 original 提供原轨全频功率。"""
     signals = (before, after) if original is None else (before, after, original)
@@ -36,8 +37,8 @@ def preserves_speech(
         return False
     if round(rate * 0.01) < 1 or round(rate * 0.08) > len(before):
         return False
-    for _, _, energy, margin, reference in projection_windows(
-        before, after, rate, original
+    for _, energy, margin, reference in projection_windows(
+        before, after, rate, original, all_offsets=all_offsets
     ):
         # 默认保护低至该轨峰值功率以下 40 dB 的语音。任何一个活跃窗
         # 里原声同向分量衰减超过一半，就保留原先的整组轨道。
@@ -54,8 +55,10 @@ def projection_windows(
     after: np.ndarray,
     rate: int,
     original: np.ndarray | None,
-) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """为已对齐且不短于 80 ms 的信号给出窗宽、起点、能量、半幅余量和参考能量。"""
+    *,
+    all_offsets: bool,
+) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
+    """给出窗宽、能量、半幅余量和原半窗步进下的参考能量。"""
     # 前缀和用于计算原轨功率与新轨在原波形方向上的投影。分别检查
     # 瞬态和音节，窗口重叠一半，最后一窗对齐录音末尾。
     old = before.astype(np.float64)
@@ -73,7 +76,11 @@ def projection_windows(
         windows = sums[:, starts + width] - sums[:, starts]
         energy, margin = windows[:2]
         reference = energy if original is None else windows[2]
-        yield width, starts, energy, margin, reference
+        # 仅对需要逐采样点保护的场景加密。门槛仍以原来各窗长的
+        # 半步网格及尾窗定标，不因新发现的更高峰值而漏检原有轻声。
+        if all_offsets:
+            energy, margin = sums[:2, width:] - sums[:2, :-width]
+        yield width, energy, margin, reference
 
 
 def coverage(

@@ -107,5 +107,70 @@ def test_abstains_without_an_already_aligned_voice():
 
 def test_filter_neighbours_still_have_to_pass_the_final_evidence_check(monkeypatch):
     y = _tone(250)
-    monkeypatch.setattr(protected_anchor, "preserves_speech_bands", lambda *_: False)
+    monkeypatch.setattr(
+        protected_anchor, "preserves_speech_bands", lambda *_, **__: False
+    )
     assert protect_anchor(y, y, rate=RATE, fade_ms=15) is None
+
+
+@pytest.mark.parametrize("prefix", [0, 1, 7, 39, 40, 41, 79, 80, 87])
+@pytest.mark.parametrize("width", [160, 1280])
+def test_between_grid_consonant_is_still_protected(prefix, width):
+    n = 2 * RATE + 71
+    t = np.arange(n) / RATE
+    old = (0.15 * np.sin(2 * np.pi * 2800 * t)).astype("f")
+    region = slice(RATE + prefix, RATE + prefix + width)
+    old[region] = 0.008 * np.sin(2 * np.pi * 3800 * t[region])
+    new = old.copy()
+    new[region] = 0
+    assert not preserves_speech(old, new, RATE, all_offsets=True)
+    actual = protect_anchor(old, new, rate=RATE, fade_ms=15)
+    assert actual is not None
+    assert preserves_speech(old, actual, RATE, all_offsets=True)
+    assert preserves_speech_bands(old, actual, RATE, all_offsets=True)
+    assert old[region] @ actual[region] >= 0.5 * (old[region] @ old[region])
+
+
+def test_new_peak_cannot_raise_the_original_silence_floor():
+    old = np.zeros(RATE, dtype="f")
+    old[40:200] = 1.0
+    old[-160:] = 0.0095
+    new = old.copy()
+    new[-160:] = 0
+    # 原半步峰能量为120，连续峰能量为160，尾部位于两者的万分之一之间。
+    assert not preserves_speech(old, new, RATE)
+    assert not preserves_speech(old, new, RATE, all_offsets=True)
+    result = protect_anchor(old, new, rate=RATE, fade_ms=15)
+    assert result is not None
+    assert preserves_speech(old, result, RATE)
+    assert not np.any(result[2800:6400])
+
+
+def test_80ms_syllable_between_steps_is_not_hidden_by_two_spikes():
+    x = np.full(RATE, 0.0005, dtype="f")
+    x[8490] = x[9802] = 0.8
+    y = x.copy()
+    y[8500:9780] = 0
+    assert preserves_speech(x, y, RATE)
+    assert not preserves_speech(x, y, RATE, all_offsets=True)
+    actual = protect_anchor(x, y, rate=RATE, fade_ms=15)
+    assert actual is not None
+    assert preserves_speech(x, actual, RATE, all_offsets=True)
+
+
+@pytest.mark.parametrize("frequency", [3900, 5100, 6300])
+def test_consonant_hidden_by_both_a_carrier_and_the_window_grid(frequency):
+    time = np.arange(RATE * 2) / RATE
+    low = 0.1 * np.sin(2 * np.pi * 230 * time)
+    high = 0.13 * np.sin(2 * np.pi * frequency * time)
+    hole = slice(12040, 12200)
+    high[hole] *= 0.07
+    old = (high + low).astype("f")
+    new = old.copy()
+    new[hole] = low[hole]
+    assert preserves_speech(old, new, RATE, all_offsets=True)
+    assert preserves_speech_bands(old, new, RATE)
+    assert not preserves_speech_bands(old, new, RATE, all_offsets=True)
+    recovered = protect_anchor(old, new, rate=RATE, fade_ms=15)
+    assert recovered is not None
+    assert preserves_speech_bands(old, recovered, RATE, all_offsets=True)
