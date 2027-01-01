@@ -15,9 +15,14 @@ from bvr import AudioLoadError, BvrError, _paths
 from bvr.asr.clip_audio import clip_windows
 from bvr.asr.project import write_project_transcript
 from bvr.audio import load_audio
-from bvr.cli import main
+from bvr.cli import _output, main
 from bvr.cli._output import NewOutput
 from bvr.decomposer.publication import _protect_source
+from bvr.evaluation import wsj0mix
+from bvr.evaluation.audio import discover_room_responses, load_room_response
+from bvr.evaluation.diarization import parse_rttm
+from bvr.evaluation.separation import librimix_manifest, load_separation_manifest
+from bvr.evaluation.speaker import load_trial_list
 
 
 @pytest.fixture
@@ -40,6 +45,12 @@ def alias(tmp_path, monkeypatch):
         return system_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", lexical_stat)
+    file_open = Path.open
+
+    def lexical_open(path, *args, **kwargs):
+        return file_open(Path(os.path.normpath(path)), *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", lexical_open)
     return link, physical.resolve(strict=True)
 
 
@@ -129,12 +140,138 @@ def test_project_and_report_never_update_the_lexical_directory(alias, monkeypatc
     assert not any((root / "new").exists() for root in (link.parent, real, real.parent))
 
 
+def test_evaluate_stems_reads_one_project(alias, capsys):
+    link, real = alias
+    for root, name in [(real, "b.wav"), (link.parent, "a.wav")]:
+        directory = root / "job"
+        directory.mkdir()
+        project = {"tracks": [{"kind": "speech", "file": name}]}
+        (directory / "timeline.json").write_text(json.dumps(project), encoding="utf-8")
+    # 放在真实工程里的同名轨与参考完全不同，排除读错清单而碰巧算对。
+    time = np.arange(16000)
+    reference = real / "job/master.wav"
+    for path in (reference, real / "job/b.wav"):
+        sf.write(path, 0.2 * np.sin(0.025 * time), 16000)
+    sf.write(real / "job/a.wav", 0.2 * np.cos(0.047 * time), 16000)
+    for job in (str(real / "job"), "link/../job"):
+        assert main(["evaluate", "stems", job, "--references", str(reference)]) == 0
+        assert json.loads(capsys.readouterr().out)["si_sdr_db"][0][0] > 50
+
+
+def test_rttm_and_timeline_use_the_same_physical_directory(alias, capsys):
+    link, real = alias
+    for root, end in ((real, 1000), (link.parent, 2000)):
+        (root / "ref.rttm").write_text(
+            f"SPEAKER name 1 0 {end / 1000} <NA> <NA> ref <NA> <NA>\n", encoding="utf-8"
+        )
+        track = {
+            "kind": "speech",
+            "track_id": "x",
+            "clips": [{"start_ms": 0, "end_ms": end}],
+        }
+        (root / "timeline.json").write_text(
+            json.dumps({"tracks": [track]}), encoding="utf-8"
+        )
+    assert parse_rttm("link/../ref.rttm")[0].end == 1.0
+    args = ["evaluate", "diarization", "--reference", str(real / "ref.rttm"), "--json"]
+    for source in (
+        ["--hypothesis", "link/../ref.rttm"],
+        ["--timeline", "link/../timeline.json"],
+    ):
+        assert main(args + source) == 0
+        assert json.loads(capsys.readouterr().out)["der"] == 0
+
+
+def test_evaluation_lists_and_audio_roots_use_the_physical_parent(alias, monkeypatch):
+    link, real = alias
+    for root, name in ((real, "expected"), (link.parent, "other")):
+        case = {"id": name, "mixture": "mix.wav", "references": ["ref.wav"]}
+        (root / "cases.jsonl").write_text(json.dumps(case), encoding="utf-8")
+        (root / "trials.csv").write_text(f"{name}.wav,b.wav,1\n", encoding="utf-8")
+    assert load_separation_manifest("link/../cases.jsonl")[0].case_id == "expected"
+    assert load_trial_list("link/../trials.csv")[0].left == Path("expected.wav")
+    for directory in ("mix_clean", "s1"):
+        folder = real / "test" / directory
+        folder.mkdir(parents=True)
+        (folder / "one.wav").touch()
+    assert librimix_manifest("link/..")[0].mixture == real / "test/mix_clean/one.wav"
+    assert librimix_manifest(".", subset="link/../test")[0].case_id == "one"
+    folder = real / "responses"
+    folder.mkdir()
+    impulse = folder / "impulse.wav"
+    sf.write(impulse, np.array([0.5, -0.5]), 16000)
+    assert discover_room_responses("link/../responses") == (impulse,)
+    read = sf.read
+    monkeypatch.setattr(
+        sf, "read", lambda path, **kw: read(os.path.normpath(path), **kw)
+    )
+    np.testing.assert_array_equal(
+        load_room_response("link/../responses/impulse.wav"), [1, -1]
+    )
+
+
+def test_wsj0mix_source_checkpoint_and_output_agree(alias, monkeypatch):
+    link, real = alias
+    (real / "model").mkdir()
+    out = link.parent / "out"
+    out.mkdir()
+    (out / "private").touch()
+    sf.write(real / "mix.wav", np.sin(np.arange(1600)) * 0.2, 16000)
+
+    def model(count, checkpoint):
+        assert count == 2 and checkpoint == real / "model"
+        return SimpleNamespace(separate=lambda audio: (audio, audio))
+
+    monkeypatch.setattr(wsj0mix, "_separator", model)
+    base = Path("link/..")
+    wsj0mix.export_wsj0mix(
+        base / "mix.wav", base / "out", sources=2, checkpoint=base / "model"
+    )
+    assert (real / "out/timeline.json").is_file()
+    assert list(out.iterdir()) == [out / "private"]
+    with pytest.raises(ValueError):
+        wsj0mix.export_wsj0mix(base / "mix.wav", base, sources=2)
+
+
+def test_wsj0mix_staging_failure_leaves_neither_orphans_nor_foreign_changes(
+    tmp_path, monkeypatch
+):
+    child = tmp_path / "real/child"
+    child.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(child, target_is_directory=True)
+    other = tmp_path / "job"
+    other.mkdir()
+    private = other / "private"
+    private.write_bytes(b"keep")
+    source = child.parent / "mix.wav"
+    sf.write(source, np.sin(np.arange(1600)) * 0.2, 16000)
+    model = SimpleNamespace(separate=lambda audio: (audio, audio))
+    monkeypatch.setattr(wsj0mix, "_separator", lambda *_: model)
+    write = sf.write
+
+    def fail_after_write(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        assert path.parents[2].samefile(child.parent)
+        raise OSError("disk error")
+
+    monkeypatch.setattr(sf, "write", fail_after_write)
+    with pytest.raises(OSError, match="disk error"):
+        wsj0mix.export_wsj0mix(source, link / "../job", sources=2)
+    assert private.read_bytes() == b"keep"
+    assert set(child.parent.iterdir()) == {child, source}
+    assert set(tmp_path.iterdir()) == {link, other, child.parent}
+
+
 @pytest.mark.parametrize(
     "root", ["C:/", "//host/share/", "//?/C:/", "//?/UNC/host/share/"]
 )
 def test_windows_volume_and_share_root_are_not_popped(monkeypatch, root):
     # 不接触真实远程卷。模拟盘符、UNC、扩展长度路径和跨盘目录链接。
     class WindowsPath(PureWindowsPath):
+        def expanduser(self):
+            return self
+
         def absolute(self):
             assert self.is_absolute()
             return self
@@ -173,5 +310,10 @@ def test_windows_volume_and_share_root_are_not_popped(monkeypatch, root):
             "E:/profiles/alice/link/../out"
         )
         assert _paths.io_path(request) == WindowsPath("D:/audio/out")
+        monkeypatch.setattr(_output, "Path", WindowsPath)
+        monkeypatch.setattr(_output, "_directory", _paths.io_path)
+        requested, target = _output.output_paths(request)
+        assert requested == WindowsPath("E:/profiles/alice/link/../out")
+        assert target == WindowsPath("D:/audio/out")
         with pytest.raises(ValueError):
             _paths.io_path(WindowsPath("E:link/../C:out"))

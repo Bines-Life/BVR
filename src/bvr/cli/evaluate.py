@@ -320,7 +320,9 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
         hypothesis = parse_rttm(args.hypothesis)
     else:
         # 没有提供系统 RTTM 时，从 `bvr decompose` 的 timeline.json 还原话轮。
-        timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8-sig"))
+        timeline = json.loads(
+            io_path(Path(args.timeline)).read_text(encoding="utf-8-sig")
+        )
         hypothesis = timeline_to_turns(timeline)
     metrics = diarization_metrics(
         reference,

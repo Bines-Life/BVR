@@ -10,13 +10,14 @@ from typing import Any
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .._paths import io_path
 from .models import DiarizationMetrics, DiarizationTurn
 
 
 def parse_rttm(path: Path | str) -> list[DiarizationTurn]:
     """读取 RTTM 文件里 `SPEAKER` 行，返回按 (start, end, speaker) 排好序的发言区间列表喵。"""
     turns = []
-    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+    for raw in io_path(Path(path)).read_text(encoding="utf-8-sig").splitlines():
         # 跳过空行和 # 开头的注释行
         if not raw.strip() or raw.startswith("#"):
             continue

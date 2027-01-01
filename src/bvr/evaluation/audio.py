@@ -12,6 +12,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import fftconvolve
 
+from .._paths import io_path
 from .._resampling import resample
 from ..errors import AudioLoadError
 
@@ -52,7 +53,7 @@ _ROOM_RESPONSE_SUFFIXES = {".wav", ".flac", ".ogg"}
 
 def discover_room_responses(directory: Path | str) -> tuple[Path, ...]:
     """扫描 `directory` 下的房间响应文件，按文件名排序返回 tuple，顺序保证可复现喵。"""
-    root = Path(directory).expanduser()
+    root = io_path(Path(directory).expanduser())
     if not root.is_dir():
         raise ValueError(f"房间响应目录不存在：{root}")
     paths = tuple(
@@ -85,7 +86,7 @@ def load_room_response(
     if sample_rate <= 0:
         raise ValueError("sample_rate 必须为正整数")
     try:
-        data, source_rate = sf.read(source, dtype="float32", always_2d=True)
+        data, source_rate = sf.read(io_path(source), dtype="float32", always_2d=True)
     except Exception as exc:
         raise AudioLoadError(f"无法解码房间响应：{source}") from exc
     if data.shape[0] == 0:

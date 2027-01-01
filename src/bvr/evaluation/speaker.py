@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .._audio_clock import integer
+from .._paths import io_path
 from ..calibration import (
     _NEGATIVE,
     _POSITIVE,
@@ -177,7 +178,7 @@ def load_trial_list(
         limit = integer(limit, "limit")
         if limit < 1:
             raise ValueError("limit 必须是正整数")
-    source = Path(path)
+    source = io_path(Path(path))
     root = Path(dataset_root) if dataset_root is not None else None
     suffix = source.suffix.lower()
     trials = []

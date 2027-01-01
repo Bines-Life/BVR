@@ -10,7 +10,7 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import IO
 
-from .._paths import resolve_directory
+from .._paths import absolute_path, resolve_directory
 
 
 def _directory(path: Path) -> Path:
@@ -51,7 +51,7 @@ def output_paths(path: str | Path) -> tuple[Path, Path]:
             if (os.name == "nt" and not home.is_absolute()) or not home.is_dir():
                 raise ValueError(f"用户主目录不存在或不可用：{parts[0]}")
             source = home.joinpath(*parts[1:])
-        requested = source.absolute()
+        requested = absolute_path(source)
     except RuntimeError as exc:
         raise ValueError(f"无法解析输出路径：{path}") from exc
     return requested, _directory(requested.parent) / requested.name

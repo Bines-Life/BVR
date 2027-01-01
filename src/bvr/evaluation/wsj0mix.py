@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 
+from .._paths import io_path, resolve_directory
 from ..audio import load_audio
 from ..errors import ModelChecksumError, ModelUnavailableError
 from ..separation.sepformer import SepFormerSeparator
@@ -84,13 +85,19 @@ def export_wsj0mix(
     """
     if sources not in _MODELS:
         raise ValueError("WSJ0-Mix 需要指定 2 或 3 路输出")
+    if output.name in ("", ".."):
+        raise ValueError("请选择有名称的工程目录")
+    # 暂存与发布使用同一父目录，避免 TemporaryDirectory 再次按字面折叠 ..。
+    output = resolve_directory(output.parent) / output.name
     # 目标已存在且非空（或不是目录）就不覆盖，别乱动别人的东西
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"请选择空的工程目录：{output}")
     model_name = f"sepformer-wsj0{sources}mix"
     rate = SepFormerSeparator.sample_rate
     mix = load_audio(source, target_rate=rate).samples
-    separator = _separator(sources, checkpoint)
+    separator = _separator(
+        sources, io_path(checkpoint) if checkpoint is not None else None
+    )
     channels = np.stack(separator.separate(mix))
     # 只用混合信号自身拟合模型输出的增益和极性，不依赖任何干净参考
     gains = np.linalg.lstsq(channels.T.astype(np.float64), mix, rcond=1e-5)[0]
