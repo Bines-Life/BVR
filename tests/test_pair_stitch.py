@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, Mock
+
 import numpy as np
 import pytest
 
@@ -299,3 +301,60 @@ def test_quiet_but_active_pair_keeps_both_levels(volume):
     y = _pair(SIZE + 319) * volume
     result = stitch_pair(y.sum(axis=0), _windows(y))
     np.testing.assert_allclose(result, y, atol=2e-8 * volume)
+
+
+@pytest.mark.parametrize("case", ["leak", "solo", "ambiguous", "inverted"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("at", [0, STEP - 640])
+def test_strong_contradiction_is_not_hidden_by_a_competing_signal(case, reverse, at):
+    t = np.arange(SIZE + STEP) / 16000
+    y = np.array([0.12 * np.sin(2 * np.pi * hz * t) for hz in (250, 400)], "f")
+    if case in ("solo", "inverted"):
+        y[1, STEP:SIZE] = 0
+    if case == "ambiguous":
+        y[1, STEP + at : STEP + at + 640] = y[0, STEP + at : STEP + at + 640]
+    a, b = y[:, :SIZE].copy(), y[:, STEP:].copy()
+    section = b[:, at : at + 640]
+    p, q = section.copy()
+    if case == "inverted":
+        section[0], section[1] = -0.75 * p, 1.75 * p
+    elif case != "ambiguous":
+        # 一路还留下原声的一部分，但主体已经转到了另一槽，合成信号仍正确。
+        section[0], section[1] = q + 0.25 * p, 0.75 * p
+    if reverse:
+        b = b[::-1]
+    np.testing.assert_allclose(b.sum(0), y[:, STEP:].sum(0), atol=3e-8)
+    with pytest.raises(PairSeparationError, match="相互矛盾|反相"):
+        stitch_pair(y.sum(axis=0), [(0, a), (STEP, b)])
+
+
+@pytest.mark.parametrize("factory", [Mock, MagicMock])
+def test_clock_requires_a_real_integer(factory):
+    clock = factory(spec=int)
+    with pytest.raises(PairSeparationError):
+        window_starts(clock)
+    y = _pair(SIZE + 1)
+    with pytest.raises(PairSeparationError):
+        stitch_pair(y.sum(0), [(0, y[:, :SIZE]), (clock, y[:, 1:])])
+
+
+@pytest.mark.parametrize("frames", [15, 16])
+def test_a_competing_signal_never_counts_as_support(frames):
+    t = np.arange(SIZE + STEP) / 16000
+    y = np.array([0.12 * np.sin(2 * np.pi * hz * t) for hz in (250, 400)], "f")
+    y[1, STEP:SIZE] = 0
+    a, b = y[:, :SIZE].copy(), y[:, STEP:].copy()
+    section = b[:, frames * 320 : STEP]
+    section[1] = 0.25 * section[0]
+    section[0] *= 0.75
+    windows = [(0, a), (STEP, b)]
+    x = y.sum(0)
+    if frames == 15:
+        with pytest.raises(PairSeparationError, match="共同信号"):
+            stitch_pair(x, windows)
+    else:
+        first, second = stitch_pair(x, windows)
+        np.testing.assert_allclose(first + second, x, atol=3e-8)
+        np.testing.assert_allclose(
+            [first[SIZE:], second[SIZE:]], y[:, SIZE:], atol=2e-8
+        )

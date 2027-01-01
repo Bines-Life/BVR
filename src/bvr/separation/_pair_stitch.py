@@ -15,8 +15,8 @@ _SUPPORT = 16  # 至少 320 ms，不重复累计相交帧
 
 
 def _integer(value: object) -> bool:
-    return isinstance(value, (int, np.integer)) and not isinstance(
-        value, (bool, np.timedelta64)
+    return issubclass(type(value), (int, np.integer)) and not issubclass(
+        type(value), (bool, np.timedelta64)
     )
 
 
@@ -96,11 +96,16 @@ def _swapped(
     # 沿用稳定候选的 .90 同向相关门槛及独立双人估计的 .20 竞争上限。
     # 另一行、另一列都不能出现强竞争者；暂时空闲的槽不参与投票。
     rivals = audible & (np.abs(corr) > 0.20)
-    same = comparable & (corr >= 0.90) & ~rivals[::-1] & ~rivals[:, ::-1]
+    strong = comparable & (corr >= 0.90)
+    same = strong & ~rivals[::-1] & ~rivals[:, ::-1]
     keep = same[0, 0] | same[1, 1]
     swap = same[0, 1] | same[1, 0]
     count = old.shape[1] // _FRAME
-    if keep.any() and swap.any():
+    # 串音可使两个槽同时相关。只有唯一对应能贡献时长，但相反的
+    # 强对应即使有竞争也构成反证，避免漏掉同一窗口内的短时换位。
+    if (keep.any() and (strong[0, 1] | strong[1, 0]).any()) or (
+        swap.any() and (strong[0, 0] | strong[1, 1]).any()
+    ):
         raise PairSeparationError("相邻分离窗的局部槽位相互矛盾")
     if np.count_nonzero((keep | swap)[:count]) < _SUPPORT:
         raise PairSeparationError("相邻分离窗缺少可确认顺序的共同信号")
