@@ -316,6 +316,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="mixed",
         help="默认中日韩文字按字、英文按词；char 按字，word 按词",
     )
+    asr_eval.add_argument(
+        "--assignment",
+        metavar="JSON",
+        help="指定参考 ID 到字幕 track_id 的 JSON 配对文件，未配对的文字算漏字或多字",
+    )
     asr_eval.add_argument("--out", metavar="JSON")
     asr_eval.add_argument("--json", action="store_true")
     asr_eval.set_defaults(func=_cmd_evaluate_asr)

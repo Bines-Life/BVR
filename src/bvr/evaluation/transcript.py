@@ -1,11 +1,11 @@
-"""按整条说话人轨做最优一一匹配，统计字、词或混合单位的转写错误。"""
+"""按整条说话人轨做最优或指定的一一匹配，统计字、词或混合单位的转写错误。"""
 
 from __future__ import annotations
 
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
-from typing import Any
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal, TypeGuard
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -35,16 +35,29 @@ class TranscriptMetrics:
     errors: int
     error_rate: float | None
     matches: tuple[TranscriptMatch, ...]
+    assignment_mode: Literal["optimal", "fixed"] = field(
+        default="optimal", kw_only=True
+    )
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
+        # 默认报告沿用原 v1 的字段集合；指定配对时显式标出计分方式。
+        if self.assignment_mode == "optimal":
+            result.pop("assignment_mode")
         result["matches"] = list(result["matches"])
         return {"schema_version": "bvr.asr-metrics.v1", **result}
 
 
+def _string(value: object) -> TypeGuard[str]:
+    """ID 要写进 JSON，文本交由 unicodedata 处理，均需真实的字符串。"""
+    return issubclass(type(value), str)
+
+
 def _track_id(value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
+    if not _string(value) or not str.strip(value):
         raise ValueError("轨道或参考 ID 必须为非空字符串")
+    value = str.__str__(value)
+    value.encode("utf-8")
     return value
 
 
@@ -64,7 +77,7 @@ def transcript_tracks(payload: dict[str, Any]) -> dict[str, str]:
             if parent is not None and track_id != parent:
                 raise BvrError("字幕 track_id 与所属语音轨不符")
             start, text = row.get("start_ms"), row.get("text")
-            if type(start) is not int or start < 0 or not isinstance(text, str):
+            if type(start) is not int or start < 0 or not _string(text):
                 raise BvrError("字幕需要非负整数 start_ms 和字符串 text")
             if "end_ms" in row and (
                 type(row["end_ms"]) is not int or row["end_ms"] <= start
@@ -164,24 +177,11 @@ def _edit_counts(reference: list[str], hypothesis: list[str]) -> tuple[int, int,
     return substitutions, deletions, errors - substitutions - deletions
 
 
-def transcript_metrics(
-    reference: Mapping[str, str],
-    hypothesis: Mapping[str, str],
-    *,
-    unit: str = "mixed",
-) -> TranscriptMetrics:
-    """按每人/每轨完整文本求最小总编辑数。空参考的错误率为 None。"""
-    if unit not in ("mixed", "char", "word"):
-        raise ValueError("unit 必须是 mixed、char 或 word")
+_Prepared = list[tuple[str, list[str]]]
+_Edits = dict[tuple[int, int], tuple[int, int, int]]
 
-    def prepare(texts: Mapping[str, str]) -> list[tuple[str, list[str]]]:
-        if not isinstance(texts, Mapping) or not all(
-            isinstance(text, str) for text in texts.values()
-        ):
-            raise ValueError("需要从 ID 到文本字符串的映射")
-        return [(_track_id(key), _units(text, unit)) for key, text in texts.items()]
 
-    refs, hyps = prepare(reference), prepare(hypothesis)
+def _optimal_pairs(refs: _Prepared, hyps: _Prepared) -> tuple[dict[int, int], _Edits]:
     # 以全部漏轨、全部多轨为基准，每次匹配只计相对这两项罚分的差值。
     # 等价于补空轨后求方阵最小费用，无需为轨数悬殊的录音分配大量虚拟轨。
     costs = np.empty((len(refs), len(hyps)), dtype=np.int64)
@@ -195,12 +195,76 @@ def transcript_metrics(
             costs[i, j] = delta * stride + counts[i, j][0]
     rows, cols = linear_sum_assignment(costs)
     assignment = dict(zip(rows.tolist(), cols.tolist(), strict=True))
-    used = set(assignment.values())
+    return assignment, counts
+
+
+def _fixed_pairs(
+    refs: _Prepared, hyps: _Prepared, assignment: Mapping[str, str]
+) -> tuple[dict[int, int], _Edits]:
+    if not issubclass(type(assignment), Mapping):
+        raise ValueError("assignment 必须是参考 ID 到转写轨 ID 的映射")  # noqa: TRY004
+    people = {name: i for i, (name, _) in enumerate(refs)}
+    tracks = {name: i for i, (name, _) in enumerate(hyps)}
+    pairs: dict[int, int] = {}
+    used: set[int] = set()
+    for person, track in assignment.items():
+        person, track = _track_id(person), _track_id(track)
+        if person not in people or track not in tracks:
+            raise ValueError("assignment 中的参考 ID 或转写轨 ID 不存在")
+        i, j = people[person], tracks[track]
+        if i in pairs or j in used:
+            raise ValueError("assignment 必须是一一对应的配对")
+        pairs[i] = j
+        used.add(j)
+    # 先验证整份映射，再仅计算已配对文本的编辑距离。
+    counts = {(i, j): _edit_counts(refs[i][1], hyps[j][1]) for i, j in pairs.items()}
+    return pairs, counts
+
+
+def transcript_metrics(
+    reference: Mapping[str, str],
+    hypothesis: Mapping[str, str],
+    *,
+    unit: str = "mixed",
+    assignment: Mapping[str, str] | None = None,
+) -> TranscriptMetrics:
+    """按人和轨的完整文本计算编辑数。空参考的错误率为 None。
+
+    默认求全局最优配对。assignment 显式指定参考 ID 到转写 track_id 的
+    一一关系。映射外的参考与转写分别按删除、插入计，空映射也不补配。
+    """
+    if not _string(unit) or str.__str__(unit) not in ("mixed", "char", "word"):
+        raise ValueError("unit 必须是 mixed、char 或 word")
+
+    unit = str.__str__(unit)
+
+    def prepare(texts: Mapping[str, str]) -> _Prepared:
+        if not issubclass(type(texts), Mapping):
+            raise ValueError("需要从 ID 到文本字符串的映射")  # noqa: TRY004
+        result: _Prepared = []
+        seen: set[str] = set()
+        for name, text in texts.items():
+            key = _track_id(name)
+            if key in seen:
+                raise ValueError("参考或转写轨 ID 重复")
+            if not _string(text):
+                raise ValueError("需要从 ID 到文本字符串的映射")
+            seen.add(key)
+            result.append((key, _units(str.__str__(text), unit)))
+        return result
+
+    refs, hyps = prepare(reference), prepare(hypothesis)
+    pairs, counts = (
+        _optimal_pairs(refs, hyps)
+        if assignment is None
+        else _fixed_pairs(refs, hyps, assignment)
+    )
+    used = set(pairs.values())
     matches: list[TranscriptMatch] = []
     for i, (name, left) in enumerate(refs):
         n = len(left)
-        if i in assignment:
-            j = assignment[i]
+        if i in pairs:
+            j = pairs[i]
             track_id, right = hyps[j]
             matches.append(
                 TranscriptMatch(name, track_id, n, len(right), *counts[i, j])
@@ -227,4 +291,5 @@ def transcript_metrics(
         errors,
         errors / total if total else None,
         tuple(matches),
+        assignment_mode="optimal" if assignment is None else "fixed",
     )
