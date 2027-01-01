@@ -461,6 +461,7 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 | `transcribe_project` | `project` 指向工程目录或清单。按 `write=False` 只读重转，返回带字幕的清单，既有字幕文件保持原样。 |
 | `review_uncovered_speech` | 仅接受 `project`，指向完整工程目录或原始 `timeline.json`。只读复核对白和歌声选区之外的背景，返回候选字幕数组，无候选时为 `[]`。 |
 | `transcribe_confirmed_pair` | 仅限宿主已确认恰好两人持续重叠的干净录音。用下方的完整请求返回两路候选字幕。 |
+| `transcribe_confirmed_speech` | 仅限宿主已确认含真人语音并划好首尾的一条短句。跳过语音检测，返回候选字幕。 |
 | `stream_open` | 必填 `stream_id`，可选 `vad_threshold`、`min_silence_ms`、`max_speech_seconds`、整数 `vad_gain`（1、2、4、8、16，默认 1）和布尔值 `recover_onset`。后者默认开启，传 `"recover_onset":false` 可关闭本流的起音恢复。成功返回空数组。 |
 | `stream_accept` | 传 `stream_id` 和 `pcm`。后者是 16 kHz 单声道、有符号 16 位小端 PCM 的标准 Base64，块长任意，须为完整采样。返回本块新定稿的字幕数组。 |
 | `stream_flush` | 传 `stream_id`，取完剩余字幕并关闭流。 |
@@ -472,6 +473,35 @@ stdout 逐行返回 UTF-8 JSON，每条响应立即刷新。`id` 可省略，也
 `transcribe` 和 `stream_open` 都接受 `track_id`、`speaker_id` 和整数 `offset_ms`。默认轨道名分别为 `speech` 和 `mic`。`stream_id` 需要非空字符串或整数，多条流可以交错发送。重复打开已存在的流会报错并保留原流。Base64 或采样格式错误可修正后重发，进入推理后失败则关闭受影响的流，避免重放已处理的采样。
 
 复核背景时，候选保留工程时间和背景轨的 `track_id`，`speaker_id` 为 `null`。宿主应单独展示供人工确认，避免把误识别的声音自动并入定稿字幕。该调用不读写 `timeline.asr.json`，也不触发工程重转。有待复核的空档时需要本地语义标签模型，缺失时请求失败。
+
+### 宿主已确认的单人短句
+
+当宿主已确认有人说话并保留了整句原声时，可以直接送入选区。例如在对讲界面里，用户可以回听并选中刚刚说完的一句话。按键事件本身不能证明录到了语音。**请勿在流式识别没有出字时自动调用。** 这条路径跳过语音检测和自动窗口过滤，噪声、歌曲和脉冲也可能产生看似合理的文字。候选须先复核，不能直接用来执行指令。
+
+等当前 worker 的所有实时流都结束，或使用单独进程。以下示例把宿主截取的一段 PCM 编成一行请求。偏移量是整段在原录音中的起点，单位为毫秒。
+
+```python
+import base64
+import json
+
+def confirmed_request(pcm16le: bytes, start_ms: int) -> bytes:
+    message = {
+        "id": "ptt-1",
+        "method": "transcribe_confirmed_speech",
+        "confirmed_speech": True,
+        "sample_rate": 16000,
+        "channels": 1,
+        "pcm": base64.b64encode(pcm16le).decode("ascii"),
+        "offset_ms": start_ms,
+        "track_id": "mic",
+    }
+    return (json.dumps(message) + "\n").encode("utf-8")
+```
+
+- 必须传 JSON 布尔值 `confirmed_speech: true`、整数 `sample_rate: 16000`、整数 `channels: 1` 和 `pcm`。仅接受标准 Base64 编码的单声道有符号 16 位小端裸采样。长度为 400 至 32000 点（25 毫秒至 2 秒）。下限沿用解码器最小窗口，上限将本次同步解码限制在短句内。格式合法不保证短音可识别。
+- 可选 `offset_ms` 默认为 0，须为非负整数。偏移加上向上取整的整段毫秒数不得超过 2⁵³ − 1。可选 `track_id` 默认为 `speech`，`speaker_id` 默认为 `null`。两个标识仅透传，服务不验证身份。
+- 成功时 `result` 包含 `candidate_only: true`、`sample_rate`、采样数 `samples`、`offset_ms`、两个标识和 `utterances`。句子和词的时间已含偏移。恒定电平、无识别结果时字幕数组为空，均不自动重试。请求不读写项目或录音文件。
+- Python 宿主可对同一段非恒定原声调用 `asr.transcribe((samples, 16000), clips=[TimelineClip(0, (len(samples) + 15) // 16)], offset_ms=start_ms)`。其中 `TimelineClip` 从 `bvr` 导入，`samples` 为一维 NumPy PCM16 数组。选区末端向上取整以涵盖最后一个采样，识别器会把时间限制在原录音内。
 
 ### 已确认双人重叠的候选字幕
 
