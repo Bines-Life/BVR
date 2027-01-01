@@ -68,7 +68,7 @@ def single_voice(
 
 
 def _needed(
-    data: np.ndarray, i: int, width: int, peak: float
+    data: np.ndarray, i: int, width: int, peak: float, *, syllable: bool
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """计算欠幅窗。未抵消的原声与混音完全反向时，无法核实其归属。"""
     source = data[1 + i]
@@ -95,9 +95,14 @@ def _needed(
     retained = credit[i] + credit[3]
     # 对明显有声或原归属几乎消失的窗，要求原有声源至少保住半幅。
     # 允许原轨间的串音，但不能把两位不同说话人的证据相加当作同一人。
-    # 若原归属已经消失，只认同一位说话人在更新前后都有的分量。
     missing = retained < 0.13 * heard
-    np.minimum(previous, credit[rivals], out=previous, where=missing)
+    if syllable:
+        # 80 ms 内只认同一个人前后都有的分量。先为他自己扣留半幅，
+        # 否则两条残片就能互相担保，把共同的整句话让给无关的人。
+        previous = np.minimum(previous, credit[rivals]) - 0.5 * np.maximum(previous, 0)
+    else:
+        # 单个瞬态可能被串音主导，原归属消失时仍须核对同一接收轨。
+        np.minimum(previous, credit[rivals], out=previous, where=missing)
     supported = retained + np.maximum(previous.max(0), 0)
     shortfall = heard - 2 * supported
     # 即使轻声仍有少量保留，缺失分量在原声方向上的能量
@@ -160,10 +165,11 @@ def protect_mixed(
     for i in range(3):
         if i == anchor:
             continue
-        for width in (round(rate * 0.01), round(rate * 0.08)):
+        for seconds in (0.01, 0.08):
+            width = round(rate * seconds)
             peak = _windows(data[1 + i : 2 + i] ** 2, width).max()
             for band in (data, low, high):
-                check = _needed(band, i, width, peak)
+                check = _needed(band, i, width, peak, syllable=seconds == 0.08)
                 if check is None:
                     return None
                 lost, heard = check

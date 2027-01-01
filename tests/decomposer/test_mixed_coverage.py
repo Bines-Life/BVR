@@ -207,3 +207,17 @@ def test_another_turn_cannot_certify_a_quiet_word_moving_to_a_neighbour(
         )
         is None
     )
+
+
+@pytest.mark.parametrize("source", [0, 2])
+def test_no_double_credit_for_a_partially_retained_voice(source):
+    x, old, after = _example(1)
+    old[1] = 0.75 * x
+    old[source] = 0.25 * x
+    after[3] = 0
+    after[source] = 0.15 * x
+    after[1] = 0.25 * x
+    after[2 - source] = 0.6 * x
+    # Although the first two owners jointly keep more than half of
+    # the larger old share, they have lost most of their common sound.
+    assert protect_mixed(x, old, after, source, rate=RATE, fade_ms=15) is None

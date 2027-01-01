@@ -447,3 +447,25 @@ def test_changing_the_owner_of_an_existing_syllable_is_not_coverage(
     result, rem = mono_consensus.recover_mono(engine, x, old, remaining)
     assert all(a is b for a, b in zip(result, current, strict=True))
     np.testing.assert_array_equal(rem, x - sum(c.audio for c in current))
+
+
+@pytest.mark.parametrize("share", [0.5, 0.6, 0.7])
+@pytest.mark.parametrize("retained", [0.14, 0.25])
+def test_shared_phrase_cannot_be_taken_by_an_unrelated_anchor(scene, share, retained):
+    engine, _, _, _, current, original = scene
+    section = slice(33600, 37440)
+    phrase = 0.25 * original[1, section]
+    current[0].audio[section] = 0
+    current[1].audio[section] = share * phrase
+    current[2].audio[section] = (1 - share) * phrase
+    proposed = original.copy()
+    proposed[0, section] = (1 - retained) * phrase
+    proposed[3, section] = 0
+    for i in (1, 2):
+        proposed[i, section] = retained * current[i].audio[section]
+    x = sum(c.audio for c in current)
+    old = [_track(0.5 * c.audio, BLIND) for c in current]
+    four_dialogue.recursive_images.return_value = proposed[[2, 3, 1, 0]]
+    result, rem = mono_consensus.recover_mono(engine, x, old, x * 0.5)
+    assert all(a is b for a, b in zip(result, current, strict=True))
+    np.testing.assert_array_equal(rem, 0)
