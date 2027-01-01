@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 
 from bvr import cli
+from bvr.cli._trials import calibration_trials
+from bvr.evaluation import load_trial_list
 from bvr.types import AnalysisStatus
 
 
@@ -126,13 +128,39 @@ def test_manifest_paths_and_parameters_are_checked_before_loading(
     assert not capsys.readouterr().out
 
 
+def test_trial_csv_preserves_multiline_quoted_paths_before_file_checks(tmp_path):
+    # Windows 不能创建含换行和双引号的文件，两个解析器仍须保留字段原文。
+    name = ' 音频,\r\n"B".wav '
+    manifest = tmp_path / "quoted.csv"
+    with manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream).writerows(
+            [
+                ("file_a", "file_b", "same"),
+                (name, "a.wav", "no"),
+                ("b.wav", name, "yes"),
+            ]
+        )
+    root = tmp_path.resolve()
+    for rows in (
+        calibration_trials(manifest),
+        load_trial_list(manifest, dataset_root=root),
+    ):
+        assert [(r.left, r.right, r.same) for r in rows] == [
+            (root / name, root / "a.wav", False),
+            (root / "b.wav", root / name, True),
+        ]
+
+
+@pytest.mark.parametrize(
+    "name", [" 音频, B.wav"] + ([] if os.name == "nt" else [' a,\n"B".wav'])
+)
 def test_calibration_and_evaluation_keep_their_own_relative_paths(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, name
 ):
     folder = tmp_path / "recordings"
     child = folder / "inner"
     child.mkdir(parents=True)
-    first, second = folder / "a.wav", folder / ' a,\n"B".wav'
+    first, second = folder / "a.wav", folder / name
     first.touch()
     second.touch()
     (folder / "alias").symlink_to(child, target_is_directory=True)
