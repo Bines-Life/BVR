@@ -7,13 +7,17 @@ import hashlib
 import json
 from importlib.util import find_spec
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
 
-from .._paths import io_path, resolve_directory
+from .._paths import io_path
 from ..audio import load_audio
+from ..decomposer.publication import (
+    StagedProject,
+    pending_empty_output,
+    publish_project,
+)
 from ..errors import ModelChecksumError, ModelUnavailableError
 from ..separation.sepformer import SepFormerSeparator
 from ..timeline import RenderMode, TimelineClip, TimelineProject, Track, TrackKind
@@ -81,17 +85,11 @@ def export_wsj0mix(
     """用 WSJ0-Mix 模型把 `source` 拆成 2/3 路，写成 BVR 工程目录到 `output` 并返回 timeline 喵。
 
     `output` 必须是空目录或不存在；母带轨保持原始混合，其余为 `speech.speaker_xx` 分离轨。
-    写入先落临时目录再整体 rename，避免留下半成品工程。
+    在同一文件系统暂存。新目录整体发布，已有空目录保留原实体并在失败时回滚。
     """
     if sources not in _MODELS:
         raise ValueError("WSJ0-Mix 需要指定 2 或 3 路输出")
-    if output.name in ("", ".."):
-        raise ValueError("请选择有名称的工程目录")
-    # 暂存与发布使用同一父目录，避免 TemporaryDirectory 再次按字面折叠 ..。
-    output = resolve_directory(output.parent) / output.name
-    # 目标已存在且非空（或不是目录）就不覆盖，别乱动别人的东西
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
-        raise ValueError(f"请选择空的工程目录：{output}")
+    checked_output = pending_empty_output(output)
     model_name = f"sepformer-wsj0{sources}mix"
     rate = SepFormerSeparator.sample_rate
     mix = load_audio(source, target_rate=rate).samples
@@ -105,11 +103,8 @@ def export_wsj0mix(
     # 整体缩放到不超过 0.99，给写入留出峰值余量
     channels *= min(1.0, 0.99 / max(1e-12, float(np.max(np.abs(channels)))))
     duration = round(1000 * len(mix) / rate)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    # 先在 output 同级的临时目录里写完整工程，最后再 rename 到目标位置
-    with TemporaryDirectory(dir=output.parent) as staging:
-        project = Path(staging) / "project"
-        project.mkdir()
+
+    def render(staged: StagedProject) -> TimelineProject:
         tracks = []
         # index 0 是原始混合母带，后面依次是各路分离结果
         for index, samples in enumerate((mix, *channels)):
@@ -118,7 +113,10 @@ def export_wsj0mix(
             path = key + ".wav"
             # 母带用 24-bit PCM，分离轨用浮点，省得量化损失又被算进评测
             sf.write(
-                project / path, samples, rate, subtype="PCM_24" if master else "FLOAT"
+                staged.reserve(path),
+                samples,
+                rate,
+                subtype="PCM_24" if master else "FLOAT",
             )
             # 母带记作 ORIGINAL_MASTER 且不挂模型；分离轨记作 SEPARATED_STEM 并登记来源模型
             tracks.append(
@@ -149,11 +147,11 @@ def export_wsj0mix(
                 "evaluation_baseline": True,
             },
         )
-        (project / "timeline.json").write_text(
+        staged.reserve("timeline.json").write_text(
             json.dumps(timeline.to_dict(), indent=2) + "\n", encoding="utf-8"
         )
-        # Windows 上无法把目录 rename 到一个已存在的空目录，所以先删空目录
-        if output.is_dir():
-            output.rmdir()
-        project.rename(output)
-    return timeline
+        return timeline
+
+    return publish_project(
+        checked_output(), source, overwrite=False, render=render, flat=True
+    )

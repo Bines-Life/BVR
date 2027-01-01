@@ -12,13 +12,27 @@ from .errors import AudioLoadError, BvrError
 _WINDOWS = os.name == "nt"
 
 
+def _check_drives(path: Path) -> None:
+    # 末级文件名也会在绑定父目录后重新拼接，不能让它另起一个盘符。
+    if _WINDOWS and any(
+        os.path.splitdrive(part)[0] for part in path.parts[1 if path.anchor else 0 :]
+    ):
+        raise ValueError(f"路径中有多余盘符：{path}")
+
+
+def raw_path(source: Path | str) -> Path:
+    """保留原始路径组件。Windows Python 3.11 的 Path(Path(...)) 会从内嵌盘符重新起算。"""
+    path = source if isinstance(source, Path) else Path(source)
+    _check_drives(path)
+    return path
+
+
 def absolute_path(path: Path) -> Path:
     """固定工作目录，保留所有 ..。Python 3.11 尚未处理其他盘符的相对路径。"""
+    _check_drives(path)
     if _WINDOWS and path.drive and not path.root:
         cwd = Path(os.path.abspath(path.drive))
-        if not cwd.is_absolute() or any(
-            os.path.splitdrive(p)[0] for p in path.parts[1:]
-        ):
+        if not cwd.is_absolute():
             raise ValueError(f"无法定位盘符相对路径：{path}")
         return cwd.joinpath(*path.parts[1:])
     return path.absolute()
@@ -27,6 +41,7 @@ def absolute_path(path: Path) -> Path:
 def io_path(path: Path) -> Path:
     """在 Win32 折叠 .. 之前逐次找到实际父目录。保留末级文件名及链接。"""
     if not _WINDOWS or ".." not in path.parts:
+        _check_drives(path)
         return path
     path = absolute_path(path)
     if not path.is_absolute():
@@ -34,8 +49,6 @@ def io_path(path: Path) -> Path:
     current = Path(path.anchor)
     for name in path.parts[1:]:
         if name != "..":
-            if os.path.splitdrive(name)[0]:
-                raise ValueError(f"路径中有多余盘符：{path}")
             current /= name
             continue
         # 每次只解析 .. 之前的前缀，不能让一个失效的中间目录被跳过。
@@ -63,7 +76,7 @@ def check_parent_steps(path: Path) -> None:
 
 
 def existing_path(source: Path | str) -> tuple[Path, os.stat_result]:
-    requested = Path(source)
+    requested = raw_path(source)
     path = io_path(requested)
     check_parent_steps(path)
     # 原路径也要能实际遍历，防止不可穿过的组件藏在软链接目标中。
@@ -81,7 +94,7 @@ def _audio_paths(source: Path | str) -> tuple[Path, Path]:
         # Path 会去掉末尾的 / 和 /.，不能因此把无效的目录访问改成读取文件。
         if os.path.basename(source) in ("", ".", "..") or "\0" in os.fspath(source):
             raise ValueError("需要音频文件路径")
-        requested = absolute_path(Path(source).expanduser())
+        requested = absolute_path(raw_path(source).expanduser())
         path = io_path(requested)
         check_parent_steps(path)
         # 输出父目录可能随后自动创建，不能借此让源路径中隐藏的 missing/.. 变得可达。
@@ -144,3 +157,14 @@ def resolve_directory(root: Path) -> Path:
             missing.append(root.name)
             root = root.parent
     return root.resolve(strict=True).joinpath(*reversed(missing))
+
+
+def directory_anchor(parent: Path) -> tuple[Path, os.stat_result]:
+    """在创建缺失的末级目录前，登记实际父路径上最深的已有目录。"""
+    while True:
+        try:
+            return parent, parent.stat()
+        except FileNotFoundError:
+            if parent == parent.parent:
+                raise
+            parent = parent.parent

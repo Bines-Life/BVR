@@ -13,7 +13,7 @@ from typing import Any, cast
 import numpy as np
 import soundfile as sf
 
-from .._paths import existing_path, io_path
+from .._paths import existing_path, io_path, raw_path
 from ..audio import load_audio, normalize_level
 from ..config import EngineConfig
 from ..decomposer import Decomposer, DecompositionConfig
@@ -180,7 +180,7 @@ def _cmd_evaluate_speaker(
     )
     response_directory = getattr(args, "room_responses", None)
     response_root = (
-        io_path(Path(response_directory).expanduser()).resolve()
+        io_path(raw_path(response_directory).expanduser()).resolve()
         if response_directory
         else None
     )
@@ -321,7 +321,7 @@ def _cmd_evaluate_diarization(args: argparse.Namespace) -> int:
     else:
         # 没有提供系统 RTTM 时，从 `bvr decompose` 的 timeline.json 还原话轮。
         timeline = json.loads(
-            io_path(Path(args.timeline)).read_text(encoding="utf-8-sig")
+            io_path(raw_path(args.timeline)).read_text(encoding="utf-8-sig")
         )
         hypothesis = timeline_to_turns(timeline)
     metrics = diarization_metrics(
@@ -356,7 +356,7 @@ def _asr_input_path(value: str, *, project: bool = False) -> Path:
     if not value:
         raise ValueError("评测输入路径不能为空")
     try:
-        path, state = existing_path(Path(value).expanduser())
+        path, state = existing_path(raw_path(value).expanduser())
         if project and stat.S_ISDIR(state.st_mode):
             path, state = existing_path(path / "timeline.asr.json")
         elif os.path.basename(value) in ("", ".", ".."):

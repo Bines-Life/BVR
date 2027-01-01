@@ -17,7 +17,7 @@ from bvr.asr.project import write_project_transcript
 from bvr.audio import load_audio
 from bvr.cli import _output, main
 from bvr.cli._output import NewOutput
-from bvr.decomposer.publication import _protect_source
+from bvr.decomposer.publication import _protect_source, prepare_output, publish_project
 from bvr.evaluation import wsj0mix
 from bvr.evaluation.audio import discover_room_responses, load_room_response
 from bvr.evaluation.diarization import parse_rttm
@@ -210,12 +210,16 @@ def test_evaluation_lists_and_audio_roots_use_the_physical_parent(alias, monkeyp
     )
 
 
-def test_wsj0mix_source_checkpoint_and_output_agree(alias, monkeypatch):
+@pytest.mark.parametrize("existing", [False, True])
+def test_wsj0mix_source_checkpoint_and_output_agree(alias, monkeypatch, existing):
     link, real = alias
     (real / "model").mkdir()
     out = link.parent / "out"
     out.mkdir()
     (out / "private").touch()
+    if existing:
+        (real / "out").mkdir()
+        identity = (real / "out").lstat()
     sf.write(real / "mix.wav", np.sin(np.arange(1600)) * 0.2, 16000)
 
     def model(count, checkpoint):
@@ -227,7 +231,14 @@ def test_wsj0mix_source_checkpoint_and_output_agree(alias, monkeypatch):
     wsj0mix.export_wsj0mix(
         base / "mix.wav", base / "out", sources=2, checkpoint=base / "model"
     )
-    assert (real / "out/timeline.json").is_file()
+    if existing:
+        assert os.path.samestat((real / "out").lstat(), identity)
+    assert {path.name for path in (real / "out").iterdir()} == {
+        "master.wav",
+        "speech.speaker_01.wav",
+        "speech.speaker_02.wav",
+        "timeline.json",
+    }
     assert list(out.iterdir()) == [out / "private"]
     with pytest.raises(ValueError):
         wsj0mix.export_wsj0mix(base / "mix.wav", base, sources=2)
@@ -261,6 +272,110 @@ def test_wsj0mix_staging_failure_leaves_neither_orphans_nor_foreign_changes(
     assert private.read_bytes() == b"keep"
     assert set(child.parent.iterdir()) == {child, source}
     assert set(tmp_path.iterdir()) == {link, other, child.parent}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing-parent",
+        "replace-parent",
+        "replace-output",
+        "claim-output",
+        "alias",
+        "write",
+    ],
+)
+def test_wsj0mix_refuses_foreign_directory_during_inference_or_staging(
+    alias, tmp_path, monkeypatch, change
+):
+    link, real = alias
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "job").mkdir()
+    parent = real / "leaf"
+    output = parent / "job"
+    if change != "missing-parent":
+        parent.mkdir()
+    if change == "replace-output":
+        output.mkdir()
+    sf.write(real / "mix.wav", np.sin(np.arange(1600)) * 0.2, 16000)
+    originals = {foreign / "job": (foreign / "job").stat()}
+
+    def separate(samples):
+        if change == "missing-parent":
+            parent.symlink_to(foreign, target_is_directory=True)
+        elif change == "replace-parent":
+            parent.rename(real / "renamed")
+            parent.mkdir()
+        elif change in ("replace-output", "claim-output"):
+            if change == "replace-output":
+                output.rename(parent / "previous")
+            output.mkdir()
+            originals[output] = output.stat()
+        elif change == "alias":
+            link.unlink()
+            link.symlink_to(foreign, target_is_directory=True)
+        return samples, samples
+
+    monkeypatch.setattr(
+        wsj0mix, "_separator", lambda *_: SimpleNamespace(separate=separate)
+    )
+    write = sf.write
+
+    def redirect_during_write(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if change == "write" and link.is_symlink():
+            link.unlink()
+            (link / "leaf").mkdir(parents=True)
+
+    monkeypatch.setattr(sf, "write", redirect_during_write)
+    with pytest.raises((ValueError, BvrError)):
+        wsj0mix.export_wsj0mix(real / "mix.wav", link / "../leaf/job", sources=2)
+    for folder, identity in originals.items():
+        assert os.path.samestat(folder.lstat(), identity) and not list(folder.iterdir())
+    assert not (output / "timeline.json").exists()
+    assert not list(tmp_path.rglob(".bvr-*"))
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_wsj0mix_late_failure_rolls_back(tmp_path, monkeypatch, existing):
+    source = tmp_path / "mix.wav"
+    output = tmp_path / "project"
+    sf.write(source, np.sin(np.arange(1600)) * 0.2, 16000)
+    model = SimpleNamespace(separate=lambda audio: (audio, audio))
+    monkeypatch.setattr(wsj0mix, "_separator", lambda *_: model)
+    if existing:
+        output.mkdir()
+        identity = output.lstat()
+    name = "replace" if existing else "rename"
+    move = getattr(Path, name)
+
+    def interrupted(path, target):
+        result = move(path, target)
+        if target == (output / "timeline.json" if existing else output):
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(Path, name, interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        wsj0mix.export_wsj0mix(source, output, sources=2)
+    if existing:
+        assert os.path.samestat(output.lstat(), identity) and not list(output.iterdir())
+    else:
+        assert not output.exists()
+    assert not list(tmp_path.rglob(".bvr-*"))
+
+
+def test_flat_export_must_not_request_overwrite(tmp_path):
+    with pytest.raises(ValueError):
+        publish_project(
+            tmp_path / "job",
+            tmp_path / "in.wav",
+            overwrite=True,
+            flat=True,
+            render=lambda _: pytest.fail("render"),
+        )
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -315,5 +430,27 @@ def test_windows_volume_and_share_root_are_not_popped(monkeypatch, root):
         requested, target = _output.output_paths(request)
         assert requested == WindowsPath("E:/profiles/alice/link/../out")
         assert target == WindowsPath("D:/audio/out")
+        for name in (
+            "C:/host/link/../E:result",
+            "link/D:result",
+            "E:C:result",
+            "./E:result",
+            "local/link/../D:out",
+        ):
+            bad = WindowsPath(name)
+            with pytest.raises(ValueError):
+                _paths.raw_path(bad)
+            with pytest.raises(ValueError):
+                _paths.raw_path(name)
+            with pytest.raises(ValueError):
+                _paths.absolute_path(bad)
+            with pytest.raises(ValueError):
+                _paths.io_path(bad)
+            with pytest.raises(ValueError):
+                _output.output_paths(bad)
+            with pytest.raises(BvrError):
+                prepare_output(bad)
+            with pytest.raises(ValueError):
+                wsj0mix.export_wsj0mix(None, bad, sources=2)
         with pytest.raises(ValueError):
             _paths.io_path(WindowsPath("E:link/../C:out"))

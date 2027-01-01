@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import soundfile as sf
 
 from .._options import boolean
-from .._paths import absolute_path, io_path
+from .._paths import absolute_path, io_path, raw_path
 from .._paths import existing_path as _existing_path
 from ..errors import AudioLoadError, BvrError
 from ..models.manifest import SENSE_VOICE_MODEL, SENSE_VOICE_REVISION
@@ -68,7 +68,7 @@ def _requested_manifest(project: Path | str) -> Path:
         raise BvrError("工程路径不能为空")
     try:
         # absolute 保留软链接之后的 ..，同时固定相对路径在回调前的工作目录。
-        path = absolute_path(Path(project).expanduser())
+        path = absolute_path(raw_path(project).expanduser())
         if stat.S_ISDIR(io_path(path).stat().st_mode):
             return path / "timeline.json"
     except FileNotFoundError as exc:

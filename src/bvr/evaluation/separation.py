@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .._paths import io_path
+from .._paths import io_path, raw_path
 from ..audio import load_audio
 from .models import (
     SeparationCase,
@@ -213,7 +213,7 @@ def load_separation_manifest(
     空行和 `#` 开头的行跳过；每行至少要带 `mixture` 和非空的 `references`，
     `limit` 限制读取条数，没有有效条目时抛 `ValueError`。
     """
-    manifest = io_path(Path(path))
+    manifest = io_path(raw_path(path))
     cases: list[SeparationCase] = []
     for line_number, raw in enumerate(
         manifest.read_text(encoding="utf-8-sig").splitlines(), 1
@@ -256,7 +256,7 @@ def librimix_manifest(
     其次 `mix_clean`，参考轨取 `s1/s2/s3`。只保留三路参考都齐全的 mixture；
     `limit` 给定时按等间隔抽样而不是取前 N 条。
     """
-    root = io_path(Path(root))
+    root = io_path(raw_path(root))
     # 候选目录按常见程度排序，第一个存在的就采用
     candidates = [
         root / f"wav{sample_rate // 1000}k" / mode / subset,
