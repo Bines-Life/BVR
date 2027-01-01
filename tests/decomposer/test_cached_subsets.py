@@ -115,15 +115,16 @@ def test_unusable_cached_observations_reject_without_online_retry(source, fault)
 
 @pytest.mark.parametrize("count", [4, 5])
 @pytest.mark.parametrize("interval_ms", [90, 160, 240, 300])
-@pytest.mark.parametrize("floor", [0.0, -0.01])
+@pytest.mark.parametrize(("floor", "dc"), [(0.0, 0.0), (-0.01, 0.0), (0.0, 0.005)])
 def test_alternating_voices_cannot_validate_each_other_via_detector_tails(
-    count, interval_ms, floor
+    count, interval_ms, floor, dc
 ):
     signals = np.tile(_signals(count), (1, 2))
     samples = np.arange(signals.shape[1])
     state = (samples // (interval_ms * 16)) % 2
     for i in (0, 1):
         signals[i, state != i] *= floor
+        signals[i] += dc if i == 0 else -dc
     candidates = [
         _SpeechCandidate(
             y, ((0.0, len(y) / RATE, 0.95),), np.eye(count)[j], 0.95, ("test",)

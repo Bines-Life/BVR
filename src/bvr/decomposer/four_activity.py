@@ -57,6 +57,7 @@ def _pairs_supported(
     rate: int,
     *,
     shared: np.ndarray | None = None,
+    centered: np.ndarray | None = None,
 ) -> bool:
     """核对 VAD 标签里单人轨和每个两人组合轨的活动是否符合预期喵。"""
     count = len(y)
@@ -84,10 +85,18 @@ def _pairs_supported(
     power = np.mean(y[:, positions] ** 2, axis=-1)
     audible = (power > 0.01 * power.max(axis=1, keepdims=True)) & (singles.sum(-1) == 1)
     if shared is not None:
-        peaks = power.max(axis=1, keepdims=True)
-        if not np.isfinite(peaks).all() or np.any(peaks <= 0):
+        if centered is None:
             return False
-        relative = np.square(y, dtype=np.float64) / peaks
+        # 直流偏置可能在原轨造成伪重叠，去均值也可能填满原本的零。
+        # 同一采样点只取原声与送入活动模型的信号都能证实的功率。
+        relative = np.full(y.shape, np.inf)
+        centered_power = np.mean(centered[:, positions] ** 2, axis=-1)
+        for waveform, frames in ((y, power), (centered, centered_power)):
+            peaks = frames.max(axis=1, keepdims=True)
+            if not np.isfinite(peaks).all() or np.any(peaks <= 0):
+                return False
+            data = np.square(waveform, dtype=np.float64) / peaks
+            np.minimum(relative, data, out=relative)
         primary = np.argmax(singles.sum(axis=1), axis=1)
     for k, (i, j) in enumerate(pairs):
         both = audible[i] & audible[j]
@@ -136,10 +145,11 @@ def supports_activity(
     # 一次送入混音、所有单轨以及所有两人组合，各做归一化。
     clips = [normalize_level(v) for v in (mix, *y, *(y[i] + y[j] for i, j in pairs))]
     rate = engine.sample_rate
-    shared = None
+    shared = centered = None
     if strict:
         if any(not np.isfinite(a).all() or not np.any(a) for a in clips):
             return False
+        centered = np.stack(clips[1 : 1 + len(y)])
         shared = np.ones((len(clips) - len(y) - 1, len(mix)), dtype=bool)
     # 0 和 0.8 秒两个 offset 都要通过，避免偏移带来的偶然结果。
     for offset in (0, round(0.8 * rate)):
@@ -151,7 +161,9 @@ def supports_activity(
         labels, centers, hop = data
         if strict:
             centers = centers.astype(np.intp, copy=False)
-        if not _pairs_supported(y, labels, centers, hop, rate, shared=shared):
+        if not _pairs_supported(
+            y, labels, centers, hop, rate, shared=shared, centered=centered
+        ):
             return False
         # 声纹身份只在第一个 offset 上核对一次，省点时间。
         if (
