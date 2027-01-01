@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .._paths import absolute_path, io_path, raw_path, resolve_directory
 from ..decomposer.config import SINGLE_MODES
 from ..models import default_data_dir
 
@@ -32,12 +33,24 @@ def config_path() -> Path:
     return default_data_dir() / "gui_config.json"
 
 
+def _requested(path: Path | str | None) -> Path:
+    try:
+        raw = config_path() if path is None else path
+        if os.path.basename(raw) in ("", ".", "..") or "\0" in os.fspath(raw):
+            raise OSError("配置路径必须包含文件名")
+        return raw_path(raw)
+    except (RuntimeError, ValueError) as exc:
+        raise OSError(f"无效的配置路径：{exc}") from exc
+
+
 def load_config(path: Path | str | None = None) -> GuiConfig:
     """读取配置；文件缺失、损坏或字段非法时逐项回退到默认值喵。"""
-    target = Path(path) if path is not None else config_path()
     try:
+        target = io_path(absolute_path(_requested(path)))
+        if not target.is_file():
+            return GuiConfig()
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return GuiConfig()
     if not isinstance(data, dict):
         return GuiConfig()
@@ -57,8 +70,17 @@ def load_config(path: Path | str | None = None) -> GuiConfig:
 
 def save_config(config: GuiConfig, path: Path | str | None = None) -> Path:
     """把配置原子写入磁盘，返回实际写入路径喵。"""
-    target = Path(path) if path is not None else config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    requested = _requested(path)
+    try:
+        # tempfile 会先按字面折叠 ..。在创建目录和临时文件前固定实际父级，
+        # 保留末级文件名，替换时不跟随该文件自身的软链接。
+        alias = absolute_path(requested).parent
+        parent = resolve_directory(alias)
+        target = parent / requested.name
+    except (RuntimeError, ValueError) as exc:
+        raise OSError(f"无效的配置目录：{exc}") from exc
+    parent.mkdir(parents=True, exist_ok=True)
+    parent_id = parent.stat()
     payload = {
         "use_itn": config.use_itn,
         "asr": config.asr,
@@ -75,12 +97,23 @@ def save_config(config: GuiConfig, path: Path | str | None = None) -> Path:
             suffix=".tmp",
             delete=False,
         ) as stream:
+            temporary_id = os.fstat(stream.fileno())
             temporary = Path(stream.name)
             json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
+        if (
+            not os.path.samestat(parent_id, parent.lstat())
+            or not os.path.samestat(parent_id, io_path(alias).stat())
+            or not os.path.samestat(temporary_id, temporary.lstat())
+        ):
+            raise OSError("保存配置期间目录或临时文件已更改")
         os.replace(temporary, target)
         temporary = None
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    return target
+            try:
+                if os.path.samestat(temporary_id, temporary.lstat()):
+                    temporary.unlink()
+            except FileNotFoundError:
+                pass
+    return target if ".." in requested.parts else requested
