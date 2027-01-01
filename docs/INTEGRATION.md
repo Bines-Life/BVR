@@ -21,7 +21,7 @@ BVR 可以脱离源码仓库运行：宿主系统安装 wheel 或固定提交，
 
 ```bash
 set -e
-REV=55505d181bcb82e806d322b46654a87ab1304899
+REV=dbfa858cccbd3b10ce43fe3a909e502ed9d8f039
 OUT=$(mktemp -d)
 mkdir "$OUT/src"
 git archive --format=tar --output="$OUT/source.tar" "$REV"
@@ -59,7 +59,7 @@ wheel 包含 Python 代码和命令行入口。PyAV、NumPy、SciPy、SoundFile�
 如果目标提交已能从 GitHub 访问，且机器有 Git 和网络，也可以在新环境中直接安装该提交。
 
 ```bash
-python -m pip install "bvr[sepformer] @ git+https://github.com/Bines-Life/BVR.git@55505d181bcb82e806d322b46654a87ab1304899"
+python -m pip install "bvr[sepformer] @ git+https://github.com/Bines-Life/BVR.git@dbfa858cccbd3b10ce43fe3a909e502ed9d8f039"
 ```
 
 ### 不加载模型的自检
