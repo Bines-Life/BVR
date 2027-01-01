@@ -55,6 +55,7 @@ def test_malformed_lines_and_shutdown_do_not_load_models(monkeypatch):
         {"method": "transcribe", "audio": 1},
         {"method": "transcribe", "audio": "raw", "encoding": "pcm"},
         {"method": "process", "audio": "x", "output_dir": "old", "overwrite": True},
+        {"method": "process", "audio": "x", "output_dir": "old", "num_speakers": 2},
         {"method": "transcribe_project", "project": "x", "write": True},
     ]
     replies = _exchange(_worker(), *errors, {"id": "结束", "method": "shutdown"}, {})
@@ -69,7 +70,12 @@ def test_lazy_offline_engines_and_no_sensitive_error_echo(monkeypatch):
     secret = "audio payload" * 5000
     asr, pipeline = Mock(), Mock()
     asr.return_value.transcribe.side_effect = [RuntimeError(secret), ()]
-    asr.return_value.transcribe_project.return_value = {"tracks": []}
+    manifest = {
+        "tracks": [],
+        "metadata": {"requested_num_speakers": 2},
+        "warnings": ["speech_track_count_differs_from_request"],
+    }
+    asr.return_value.transcribe_project.return_value = manifest
     pipeline.return_value.process.return_value = {"tracks": []}
     monkeypatch.setattr(stdio, "Transcriber", asr)
     monkeypatch.setattr(stdio, "BVRPipeline", pipeline)
@@ -83,6 +89,7 @@ def test_lazy_offline_engines_and_no_sensitive_error_echo(monkeypatch):
     )
     assert failed == {"id": 3, "ok": False, "error": "RuntimeError"}
     assert valid == {"id": None, "ok": True, "result": []} and project["ok"]
+    assert project["result"] == manifest
     asr.assert_called_once_with(models_dir="cache", language="en", auto_download=False)
     assert asr.return_value.transcribe.call_args_list[0].args == (b"file",)
     asr.return_value.transcribe_project.assert_called_once_with("folder", write=False)
@@ -98,6 +105,7 @@ def test_lazy_offline_engines_and_no_sensitive_error_echo(monkeypatch):
         )
     pipeline.assert_called_once()
     cfg = pipeline.call_args.args[0]
+    assert cfg.num_speakers == -1
     assert not cfg.auto_download and cfg.min_speaker_track_seconds == 0.30
     assert pipeline.call_args.kwargs == {"language": "en", "models_dir": "cache"}
 

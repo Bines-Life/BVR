@@ -132,6 +132,7 @@ for track in timeline["tracks"]:
 - **重叠语音**。宿主安装了 Torch 和 SpeechBrain，也可能没有分发 SepFormer 权重。默认 CPU 离线任务可在整套权重缺失时继续，重叠发言可能漏拆或误拆。请检查 `warnings` 中的 `blind_speaker_separation_unavailable:` 及 `metadata.separator_device`。依赖盲分离的宿主应安装 `bvr[sepformer]`、运行 `bvr models download` 并重新创建实例。详见[离线模型与回退条件](MODELS.md#离线使用-sepformer)。
 - **输入**。支持文件路径、编码音频字节、`(numpy 数组, 采样率)` 和 `AudioData`。例如，宿主拿到完整录音后可调用 `pipeline.process((samples, 48000), "jobs/call-002.bvr", source_name="room-2")`。数组按帧排列，单声道形状为 `(frames,)`，多声道为 `(frames, channels)`。裸 PCM 不能直接当作编码字节传入。实时转写使用下文的 `open_stream`。
 - **结果**。返回的字典与工程中的 `timeline.asr.json` 一致。原始 `timeline.json` 不含字幕。轨道的 `file` 相对于工程目录，时间以母带毫秒计。字幕只写入 `speech` 轨。没有语音轨或字幕列表为空也是成功，宿主可以检查 `warnings` 和 `metadata`。原有 `processing_seconds` 只统计分轨。
+- **指定人数**。例如设置 `num_speakers=2` 时，工程会记录 `metadata.requested_num_speakers=2`。若 `warnings` 含 `speech_track_count_differs_from_request`，请向用户展示指定人数与实际导出的对白轨数，提示复核。统计 `tracks` 中 `kind="speech"` 的轨道时，字幕为空或多轨共享同一 `speaker_id` 也各计一条。数量相符仍可能串音或错分。自动估计和旧版工程可能缺少请求值，请勿从上限或提取数反推。工程转写会保留原有请求和提示。
 - **发布与失败**。将工程写入输出路径同一父目录下的临时目录，转写成功后整体改名。输出路径必须是新路径，父目录可自动创建。检测到已有文件、空目录或符号链接时抛出 `BvrError`，不接受 `overwrite=True`。任一阶段失败时清理本次暂存并传递原异常，例如 `AudioLoadError`、`ModelError` 或文件系统的 `OSError`，可继续用同一实例重试。若希望在 ASR 失败时保留分轨成果，请分别调用下文的两个接口。
 - **并发**。同一实例的 `process` 会串行执行。并行作业应使用独立实例和独立的输出路径。父目录可以包含符号链接和 `..`，暂存和发布在解析后的实际父目录内完成。请选择宿主管理的本地父目录，并在处理期间保持目录和链接不变。如果发布前发现父目录改指别处，操作会失败。外部程序替换暂存目录或分轨回滚后仍有来历不明的文件时，BVR 会记录告警并跳过清理。目录改名提供完整工程的可见性，进程被强制终止时可能遗留 `.bvr-*` 暂存目录。
 

@@ -100,6 +100,27 @@ def test_read_only_never_touches_sidecar_or_writes(engine, project, monkeypatch)
     assert json.loads(sidecar.read_text(encoding="utf-8")) == result
 
 
+@pytest.mark.parametrize("requested", [None, 2, 3])
+def test_transcription_preserves_speaker_request_and_warnings(
+    engine, project, requested
+):
+    # 旧工程也可能采用固定人数。第二条 speech 的选区和字幕都为空。
+    metadata = {"speaker_count_estimated": False, "speakers_extracted": 2}
+    warnings = ["existing"]
+    if requested is not None:
+        metadata["requested_num_speakers"] = requested
+    if requested == 3:
+        warnings.append("speech_track_count_differs_from_request")
+    update(project, lambda data: data.update(metadata=metadata, warnings=warnings))
+    result = engine.transcribe_project(project, write=False)
+    assert not (project / "timeline.asr.json").exists()
+    assert result == engine.transcribe_project(project)
+    assert result == json.loads((project / "timeline.asr.json").read_text("utf-8"))
+    assert result["warnings"] == warnings
+    assert result["tracks"][1]["utterances"] == []
+    assert {k: v for k, v in result["metadata"].items() if k != "asr"} == metadata
+
+
 @pytest.mark.parametrize("value", [None, 0, 1, "false"])
 def test_write_must_be_boolean(engine, project, value):
     with pytest.raises(TypeError, match="write"):
