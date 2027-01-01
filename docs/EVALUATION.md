@@ -131,9 +131,33 @@ print(scores.errors, scores.reference_units, scores.error_rate)
 
 - 工程只取 `kind=speech` 的轨。每轨按 `start_ms` 稳定排序，用空格连接字幕。缺少 `utterances` 的语音轨会报错，已转写但为空的轨正常计分。
 - 默认 `--unit mixed` 沿用 BVR-Dialogue-46 的切分规则，中日韩文字按字，连续的其他字母和数字按词，保留字母数字间的撇号。选 `char` 按单个字母或数字计分（cpCER），选 `word` 按连续字母数字计分（cpWER，适用于有词界的文本）。各模式都使用 Unicode NFKC 与大小写折叠，忽略其他标点。数字写法不互换，建议参考文本和识别输出使用相同的 ITN 设置。
-- 全段只做一次最小总代价的一一匹配。多余轨的文字全部算插入，漏轨的文字全部算删除。编辑总数有并列时，配对与每对的编辑路径都优先选替换较少的方案。报告给出配对、替换数 S、删除数 D、插入数 I 和参考总长度 N，不输出原文。
+- 默认在全段做一次最小总代价的一一匹配。多余轨的文字全部算插入，漏轨的文字全部算删除。编辑总数有并列时，配对与每对的编辑路径都优先选替换较少的方案。报告给出配对、替换数 S、删除数 D、插入数 I 和参考总长度 N，不输出原文。
 - `error_rate` 为 (S + D + I) / N，可超过 100%。参考无计分单位时 JSON 返回 `null`，保留插入数。汇总多段录音时用总错误数除以参考总长度。
-- 此指标对整条轨道换号不敏感。整段说话人标签互换也可能得到零错误，此处只用起始时间排序，字幕是否超出母带及时间偏移需另行核查。建议同时检查轨道人数和 DER。长文本的编辑距离计算量随两侧单位数的乘积增长。
+- 默认配对对整条轨道换号不敏感。整段说话人标签互换也可能得到零错误，此处只用起始时间排序，字幕是否超出母带及时间偏移需另行核查。建议同时检查轨道人数和 DER。长文本的编辑距离计算量随两侧单位数的乘积增长。
+
+### 固定说话人与字幕轨的对应关系
+
+当宿主已知说话人身份，或已独立按整轨波形为参考声源匹配输出轨时，可以用同一份配对核查字幕是否交给正确的人。下面两人说的内容都识别对了，但给错了人。按文本最优配对会得到零错误，指定配对能检出两处替换。
+
+```python
+from bvr.evaluation import transcript_metrics
+
+reference = {"alice": "早", "bob": "晚"}
+hypothesis = {"speech.speaker_01": "晚", "speech.speaker_02": "早"}
+assignment = {"alice": "speech.speaker_01", "bob": "speech.speaker_02"}
+score = transcript_metrics(reference, hypothesis, assignment=assignment)
+assert (score.substitutions, score.reference_units) == (2, 2)
+```
+
+命令行用 `--assignment` 指定一个 JSON 文件。文件内容与上例的 `assignment` 字典相同，值应与转写结果里的 `track_id` 完全一致。参考与轨道的 ID 均须是已有的非空字符串，每条轨最多分给一人。文件内有重复键、多个参考指定同一轨、出现未知 ID 或使用 `null` 都会报错。
+
+```bash
+bvr evaluate asr --reference refs.json --hypothesis meeting/ --assignment assignment.json --unit mixed --json
+```
+
+指定配对后，只比较明确关联的文本。未关联的参考文字全计删除，未关联的转写文字全计插入。传入 `{}` 会把两边所有文字分别计入删除和插入。省略选项或向 Python 传入 `assignment=None` 时才按文本自动配对。固定配对的错误率也包含归属错误，不能当作最优换序的 cpCER 或 cpWER。两种方法都不核对单词发音时刻，重名或相同文本仍需单独核验。
+
+`TranscriptMetrics.assignment_mode` 分别为 `optimal` 和 `fixed`。默认生成的 `bvr.asr-metrics.v1` JSON 字段保持原样，固定配对报告额外包含 `"assignment_mode": "fixed"`。两种报告都可用 `--out` 原位更新。需要并排比较时请分别保存。
 
 ## 6. 从盲分轨工程复跑本地 ASR
 

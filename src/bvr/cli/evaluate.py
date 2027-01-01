@@ -364,7 +364,19 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     transcript = json.loads(
         hypothesis.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
     )
-    metrics = transcript_metrics(refs, transcript_tracks(transcript), unit=args.unit)
+    sources = [reference, hypothesis]
+    assignment = None
+    if args.assignment is not None:
+        path = Path(args.assignment).expanduser()
+        assignment = json.loads(
+            path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
+        )
+        if not isinstance(assignment, dict):
+            raise ValueError("配对文件必须是参考 ID 到转写轨 ID 的 JSON 对象")
+        sources.append(path)
+    metrics = transcript_metrics(
+        refs, transcript_tracks(transcript), unit=args.unit, assignment=assignment
+    )
     payload = metrics.to_dict()
     if args.out is not None:
         requested, target = output_paths(args.out)
@@ -379,7 +391,7 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
             if (
                 target.is_symlink()
                 or not target.is_file()
-                or any(target.samefile(path) for path in (reference, hypothesis))
+                or any(target.samefile(path) for path in sources)
             ):
                 raise ValueError(message)
             try:
@@ -390,9 +402,12 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
                     saved = json.load(previous, object_pairs_hook=unique)
             except ValueError as exc:
                 raise ValueError(message) from exc
+            # 只有指定配对的 v1 报告带有 assignment_mode，原版字段不变。
             if (
                 saved.get("schema_version") != payload["schema_version"]
-                or saved.keys() != payload.keys()
+                or saved.keys() - {"assignment_mode"}
+                != payload.keys() - {"assignment_mode"}
+                or ("assignment_mode" in saved and saved["assignment_mode"] != "fixed")
             ):
                 raise ValueError(message)
 
@@ -417,7 +432,8 @@ def _cmd_evaluate_asr(args: argparse.Namespace) -> int:
     else:
         rate = "N/A" if metrics.error_rate is None else f"{metrics.error_rate:.2%}"
         print(
-            f"unit={metrics.unit} error_rate={rate} errors={metrics.errors} "
+            ("assignment=fixed " if metrics.assignment_mode == "fixed" else "")
+            + f"unit={metrics.unit} error_rate={rate} errors={metrics.errors} "
             f"S={metrics.substitutions} D={metrics.deletions} "
             f"I={metrics.insertions} N={metrics.reference_units}"
         )
