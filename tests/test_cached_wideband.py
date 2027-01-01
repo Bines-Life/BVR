@@ -33,8 +33,11 @@ def cached(tmp_path, monkeypatch):
 def test_cached_request_cannot_download_or_mix_different_files(cached, monkeypatch):
     sep, data, path, locate = cached
     x = np.ones(31000, np.float32)
+    assert not sep.has_local_weights
+    locate.assert_not_called()
     assert sep.separate_cached(x) is None
     path.write_bytes(data[::-1])
+    assert sep.has_local_weights  # 预检只看文件，实际读取仍会拒绝错误摘要。
     assert sep.separate_cached(x) is None
     assert not sep._attempted
     path.write_bytes(data)
@@ -80,3 +83,13 @@ def test_cached_failure_preserves_later_download(cached, monkeypatch, error):
     locate.assert_called_once_with(sep.root, download=True, asset=sep.asset)
     assert sep.separate_cached(x) is x
     assert loader.call_count == 2
+
+
+def test_cached_preflight_does_not_follow_a_symlink_loop(cached):
+    sep, _, path, locate = cached
+    try:
+        path.symlink_to(path)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink not available")
+    assert not sep.has_local_weights
+    locate.assert_not_called()

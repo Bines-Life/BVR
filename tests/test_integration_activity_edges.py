@@ -1,6 +1,7 @@
 """用整段录音共用一个说话人分配的方式，给真实导出的 WAV 打分喵。"""
 
 import csv
+import json
 import os
 from itertools import islice
 from pathlib import Path
@@ -157,6 +158,16 @@ def test_anonymous_pair_restores_the_quiet_end_of_a_sentence(tmp_path):
     assert si_sdr(stems[quiet], refs[1]) > 13
     assert "sepformer:corroborated_pair" in ",".join(tracks[quiet].notes)
     assert "sepformer:corroborated_pair" not in ",".join(tracks[strong].notes)
+    used = {
+        "convtasnet-libri2mix-16k",
+        "convtasnet-libri3mix-16k",
+        "pyannote-segmentation-3.0",
+    }
+    assert used.issubset(tracks[quiet].models)
+    assert used.isdisjoint(tracks[strong].models)
+    assert used.issubset(
+        json.loads((tmp_path / "timeline.json").read_text(encoding="utf-8"))["models"]
+    )
     tail = slice(5 * 16000, 6 * 16000)
     assert si_sdr(stems[quiet][tail], refs[1][tail]) > 8
     assert np.linalg.norm(mix - sum(stems) - background) < 0.01 * np.linalg.norm(mix)

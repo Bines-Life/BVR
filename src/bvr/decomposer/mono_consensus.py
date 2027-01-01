@@ -218,9 +218,7 @@ def _accept(engine, x, old, candidates, old_ratio, usual_retry, norm):
     )
 
 
-def _align_replacement(
-    engine, x, old, candidates, old_ratio, norm, *, recovered_triple
-):
+def _align_replacement(engine, x, old, candidates, old_ratio, norm, *, recovered_triple):
     """按现有轨序对齐替代组，核对覆盖，保留可靠的原轨，再复算实际残差。"""
     rate = engine.sample_rate
     empty = np.zeros_like(x)

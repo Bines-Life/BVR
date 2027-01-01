@@ -30,7 +30,9 @@ def scene(monkeypatch):
     engine._engine_config = EngineConfig()
     engine._gallery = engine._gallery_warning = None
     engine._pending_speech_bus = engine._music_first_state = None
-    engine._diarizer = engine._semantic = engine._blind_separator = object()
+    engine._diarizer = engine._blind_separator = object()
+    engine._semantic = Mock()
+    engine._semantic.probabilities.return_value = {"Speech": 0.95, "Music": 0.05}
     a, b = np.random.default_rng(732).normal(0, 0.05, (2, 4 * RATE)).astype("f")
     # 短语两侧留出真实停顿，避免硬切随机信号制造人工的爆破音。
     for boundary in (24_000, 32_000):
@@ -52,7 +54,6 @@ def scene(monkeypatch):
     engine._embed_track = Mock(return_value=np.array([1, 0], dtype="f"))
     engine._speech_probability = Mock(return_value=0.95)
     monkeypatch.setattr(pair_refresh, "contains_two_voices", lambda *_: False)
-    monkeypatch.setattr(pair_refresh, "consistent_role", lambda *_: True)
     monkeypatch.setattr(pair_refresh, "confirms_activity", Mock(return_value=True))
     monkeypatch.setattr(pair_refresh, "independent_dialogue", Mock(return_value=new))
     return engine, a + b, old, a - first
@@ -90,6 +91,7 @@ def test_refresh_checks_actual_output_and_retains_unchanged_speaker(scene):
         {"enforce_extraction_consistency": False},
         {"identity_review": "off"},
         {"identity_review": "on"},
+        {"single": "speech"},
         {"single": "remix"},
         {"single": "vocal"},
     ],
@@ -205,7 +207,7 @@ def test_quiet_phrase_needs_evidence_on_both_original_and_new_peer():
     assert not check(x, y, peer, peer, RATE)
 
 
-def test_partial_extension_never_rewrites_the_other_speaker(scene):
+def test_one_candidate_cannot_claim_an_extension_if_both_tracks_would_change(scene):
     engine, _, old, _ = scene
     other, proposed = pair_refresh.independent_dialogue.return_value
     whole = proposed.audio.copy()
@@ -214,7 +216,7 @@ def test_partial_extension_never_rewrites_the_other_speaker(scene):
     prior = whole.copy()
     prior[:8_000] = 0
     old[0] = replace(old[0], audio=prior, clips=((0.5, 4.0, 0.9),))
-    # 两条原提案都更换了选区，只有第一人的句首有充分的补音证据。
+    # 只修一人也能完整解释混音，但第二人并非独立确认保留的原轨。
     other.origins = (*other.origins, mono_consensus.EDGE_ORIGIN)
     proposed.origins = other.origins
     other.audio = other.audio * 1.005
@@ -229,15 +231,8 @@ def test_partial_extension_never_rewrites_the_other_speaker(scene):
         [old[1].audio, whole, np.zeros_like(whole)]
     )
     all_old = [c.audio.copy() for c in old]
-    result, tail = mono_consensus.recover_verified_pair(engine, x, old, rem)
-    assert result[1] is old[1]
-    assert result[0].origins[-1] == pair_refresh.PARTIAL_ORIGIN
-    assert result[0].clips == ((0.0, 4.0, 0.95),)
-    assert np.any(result[0].audio[:8000])
-    for target, original in zip(result, all_old, strict=True):
-        np.testing.assert_array_equal(original[8000:], target.audio[8000:])
-    np.testing.assert_array_equal(tail[8000:], rem[8000:])
-    np.testing.assert_allclose(result[0].audio + result[1].audio + tail, x, atol=1e-7)
+    assert mono_consensus.recover_verified_pair(engine, x, old, rem) is None
+    engine._wideband.separate_cached.assert_not_called()
     for c, original in zip(old, all_old, strict=True):
         np.testing.assert_array_equal(c.audio, original)
 
@@ -292,3 +287,112 @@ def test_only_final_audio_can_prove_the_repair(scene, monkeypatch, fault):
     assert mono_consensus.recover_verified_pair(*scene) is None
     assert not np.any(old[0].audio[24000:32000])
     witnesses.separate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        None,
+        {},
+        [],
+        {None: 0.8},
+        {"Speech": None},
+        {"Speech": 1.0, "Music": np.nan},
+        {"Speech": True},
+        {"Speech": 1.2},
+        {"Speech": "0.95"},
+        {"Speech": 0.9, "Music": -0.1},
+    ],
+)
+def test_bad_semantic_evidence_cannot_silence_a_competing_label(scene, label):
+    scene[0]._semantic.probabilities.return_value = label
+    assert mono_consensus.recover_verified_pair(*scene) is None
+    pair_refresh.independent_dialogue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "score",
+    [
+        None,
+        [],
+        True,
+        np.bool_(True),
+        np.nan,
+        np.timedelta64(1, "ns"),
+        np.array([0.91]),
+        "0.8",
+        1.2,
+    ],
+)
+def test_score_for_repaired_waveform_must_be_a_valid_probability(scene, score):
+    scene[0]._speech_probability.return_value = score
+    assert mono_consensus.recover_verified_pair(*scene) is None
+    scene[0]._speech_probability.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["_wideband", "_pair_separator"])
+def test_missing_local_weights_skip_before_new_inference(scene, name):
+    engine = scene[0]
+    getattr(engine, name).has_local_weights = False
+    assert mono_consensus.recover_verified_pair(*scene) is None
+    engine._semantic.probabilities.assert_not_called()
+    pair_refresh.independent_dialogue.assert_not_called()
+
+
+def test_only_changed_track_adds_verification_models_and_original_guide(scene):
+    engine, _, old, _ = scene
+    old[0].origins = (pair_refresh._BLIND, pair_refresh._RECOVERED)
+    before = engine._speech_rendered_tracks(old, 1.0, 4.0)
+    result, _ = mono_consensus.recover_verified_pair(*scene)
+    after = engine._speech_rendered_tracks(result, 1.0, 4.0)
+    assert {
+        "convtasnet-libri2mix-16k",
+        "convtasnet-libri3mix-16k",
+        "pyannote-segmentation-3.0",
+        "sepformer-libri3mix",
+    } <= set(after[0].models)
+    for origin in old[0].origins:
+        assert "guide:" + origin in after[0].notes[0]
+    assert after[1].models == before[1].models
+    assert after[1].clips == before[1].clips
+
+
+def test_coverage_is_limited_to_old_speech_and_supports_joined_phrases(scene):
+    old = scene[2]
+    proposal = pair_refresh.independent_dialogue.return_value[1]
+    other = replace(old[1], clips=((1.5, 1.75, 0.9), (1.81, 2.2, 0.9)))
+    assert pair_refresh._anchored_spans(old[0], other, proposal) == [
+        (0, 1.75),
+        (1.81, 4),
+    ]
+    assert pair_refresh._anchored_spans(old[0], old[1], proposal) == [(0, 4)]
+    # 另一人选区内的孤立片段不能作为第一人的新发言。
+    other = replace(old[1], clips=((1.6, 1.8, 0.9),))
+    assert not pair_refresh._anchored_spans(old[0], other, proposal)
+
+
+def test_no_audio_or_asr_region_is_created_in_common_silence(scene):
+    engine, x, old, rem = scene
+    # 非整毫秒边界。两个原有选区之间只有一小段缺口。
+    a, b = 26533, 26583
+    old[1].clips = ((0, a / RATE, 0.9), (b / RATE, 4, 0.9))
+    stored = old[1].audio[a:b].copy()
+    old[1].audio[a:b] = 0
+    x[a:b] -= stored
+    pair_refresh.independent_dialogue.return_value[0].audio[a:b] = 0
+    first = pair_refresh.independent_dialogue.return_value[1].audio
+    peer = old[1].audio
+    engine._pair_separator.separate_cached.side_effect = lambda signal: (
+        np.stack([first, peer])
+        if np.array_equal(signal, x)
+        else np.stack([signal, np.zeros_like(signal)])
+    )
+    engine._wideband.separate_cached.return_value = np.stack(
+        [first, peer, np.zeros_like(first)]
+    )
+    result = mono_consensus.recover_verified_pair(engine, x, old, rem)
+    assert result is not None
+    tracks, after = result
+    assert not np.any(tracks[0].audio[a:b])
+    assert all(hi <= a / RATE or lo >= b / RATE for lo, hi, _ in tracks[0].clips)
+    np.testing.assert_array_equal(after[a:b], rem[a:b])

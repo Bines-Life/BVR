@@ -18,7 +18,6 @@ from .context import _DecomposerContext
 from .extension_evidence import confirms_extensions
 from .guide_coverage import accounted_speech, preserves_speech
 from .independent_speech import ORIGIN
-from .pair_extension import single_extension, verified_partial
 from .pair_spectrum import additions
 from .program_windows import independent_dialogue
 from .residual_windows import contains_two_voices
@@ -26,7 +25,7 @@ from .residual_witness import explains_mixture, unexplained_regions
 from .sung_evidence import consistent_role, correlation
 from .types import _SpeechCandidate
 
-PARTIAL_ORIGIN = "sepformer:partial_pair_extension"
+PAIR_ORIGIN = "sepformer:corroborated_pair"
 _BLIND = "sepformer:sepformer_3mix"
 _RECOVERED = "sepformer:voiceprint_recovery"
 
@@ -68,7 +67,7 @@ def propose_pair(
         or cfg.max_speakers < 3
         or cfg.speaker_count_mode != "adaptive"
         or cfg.identity_review != "auto"
-        or cfg.single not in ("all", "speech")
+        or cfg.single != "all"
         or cfg.gallery_guided
         or cfg.refine_crowded_speech
         or cfg.cinematic_vocals
@@ -90,6 +89,8 @@ def propose_pair(
         or engine._diarizer is None
         or engine._pair_separator is None
         or engine._wideband is None
+        or not engine._pair_separator.has_local_weights
+        or not engine._wideband.has_local_weights
         or not all(
             _anonymous(c, x) and c.origins in ((_BLIND,), (_BLIND, _RECOVERED))
             for c in old
@@ -101,7 +102,9 @@ def propose_pair(
     if not np.linalg.norm(actual - residual) <= 1e-5 * norm:
         return None
     # 有一轨已经反复检测到两位说话人时，先前的三人检查优先。
-    if contains_two_voices(engine, old) or not consistent_role(engine, x, "speech"):
+    if contains_two_voices(engine, old) or not consistent_role(
+        engine, x, "speech", strict=True
+    ):
         return None
     fresh = independent_dialogue(engine, x, minimum=2)
     if (
@@ -178,7 +181,7 @@ def verified_pair(
             or not _keeps_soft_words(
                 guide.audio, current.audio, old[1 - i].audio, result[1 - i].audio, rate
             )
-            or not consistent_role(engine, current.audio, "speech")
+            or not consistent_role(engine, current.audio, "speech", strict=True)
         ):
             return False
         for a, b in ((old, result), (result, old)):
@@ -197,6 +200,30 @@ def verified_pair(
     return confirms_activity(engine, x, sources, result, strict=True)
 
 
+def _anchored_spans(
+    guide: _SpeechCandidate,
+    peer: _SpeechCandidate,
+    proposal: _SpeechCandidate,
+) -> list[tuple[float, float]]:
+    """补音须与原发言相接，两人共同空白的区间不能新增波形或字幕选区。"""
+    prior = [(a, b) for a, b, _ in guide.clips]
+    covered = merge_intervals([*prior, *((a, b) for a, b, _ in peer.clips)])
+    joined = merge_intervals(
+        [
+            *prior,
+            *(
+                (max(lo, a), min(hi, b))
+                for lo, hi in covered
+                for a, b, _ in proposal.clips
+                if a < hi and b > lo
+            ),
+        ]
+    )
+    if any(not any(a < hi and b > lo for a, b in prior) for lo, hi in joined):
+        return []
+    return joined
+
+
 def refresh_pair(
     engine: _DecomposerContext,
     x: np.ndarray,
@@ -207,6 +234,13 @@ def refresh_pair(
     norm: float,
 ) -> tuple[list[_SpeechCandidate], np.ndarray] | None:
     """各自独立的声源与旧轨一致时，补音后用实际导出的样本重新验证。"""
+    # 另一人的旧轨须已被独立观测确认保留。两边都想换时，
+    # 双旧轨的共同静音处可能另有很轻的第三人，不能交给单个提案。
+    changed = [i for i in range(2) if old[i].audio is not proposed[i].audio]
+    if len(changed) != 1:
+        return None
+    target = changed[0]
+    other = 1 - target
     if not explains_mixture(
         x, np.stack([c.audio for c in proposed]), engine.sample_rate
     ) or not verified_pair(engine, x, old, proposed):
@@ -217,6 +251,10 @@ def refresh_pair(
     )
     if not regions:
         return None
+    guide, candidate = old[target], proposed[target]
+    spans = _anchored_spans(guide, old[other], candidate)
+    if not spans:
+        return None
     delta = additions(
         engine,
         x,
@@ -225,30 +263,14 @@ def refresh_pair(
     )
     if delta is None or not np.isfinite(delta).all():
         return None
-    # 每次仅修复一条。原来没有可靠保留槽时，至多延长一位说话人的一个旧选区。
-    levels = np.linalg.norm(delta, axis=1)
-    target = int(np.argmax(levels))
-    other = 1 - target
-    guide, candidate = old[target], proposed[target]
-    change = delta[target]
-    partial = old[other].audio is not proposed[other].audio
+    # 超限窗口之外只补原本被裁掉的部分。
+    prior_spans = [(a, b) for a, b, _ in guide.clips]
+    ones = np.ones_like(x)
     fade = engine.config.fade_ms
-    if partial:
-        # 若两边都想换，只有一侧占增量功率的八成以上才允许修它的边界。
-        if levels[target] <= 2 * levels[other]:
-            return None
-        extension = single_extension(guide, candidate, change, regions, rate, fade)
-        if extension is None:
-            return None
-        change, spans = extension
-    else:
-        # 超限窗口之外只补原本被裁掉的部分。
-        spans = [(a, b) for a, b, _ in guide.clips]
-        ones = np.ones_like(change)
-        prior = _fade_regions(ones, rate, spans, fade_ms=fade)
-        missing = _fade_regions(ones, rate, regions, fade_ms=fade)
-        change *= np.maximum(1 - prior, missing)
-        spans = merge_intervals([*spans, *((a, b) for a, b, _ in candidate.clips)])
+    prior = _fade_regions(ones, rate, prior_spans, fade_ms=fade)
+    missing = _fade_regions(ones, rate, regions, fade_ms=fade)
+    change = delta[target] * np.maximum(1 - prior, missing)
+    change = _fade_regions(change, rate, spans, fade_ms=fade)
     audio = guide.audio + change
     if (
         not np.any(change)
@@ -259,23 +281,15 @@ def refresh_pair(
     residual = remaining - (audio - guide.audio)
     if np.linalg.norm(residual) > 0.62 * ratio * norm:
         return None
-    if partial:
-        touched = np.zeros(len(audio), dtype=bool)
-        for lo, hi in spans:
-            touched[round(lo * rate) : round(hi * rate)] = True
-        for lo, hi, _ in guide.clips:
-            touched[round(lo * rate) : round(hi * rate)] = False
-        touched |= audio != guide.audio
-        if not verified_partial(x, remaining, residual, touched, rate):
-            return None
-    elif not explains_mixture(x, np.stack((audio, old[other].audio)), rate):
+    if not explains_mixture(x, np.stack((audio, old[other].audio)), rate):
         return None
     voice = engine._embed_track(audio, spans)
-    score = engine._speech_probability(normalize_level(audio))
+    score = finite_real(
+        engine._speech_probability(normalize_level(audio)), "speech confidence"
+    )
     if (
         not valid_embedding(voice)
         or voice.shape != guide.embedding.shape
-        or score is None
         or not engine.config.semantic_speech_threshold <= score <= 1.0
     ):
         return None
@@ -286,9 +300,14 @@ def refresh_pair(
         embedding=voice,
         clips=tuple((a, b, score) for a, b in spans),
         confidence=score,
-        origins=(
-            *candidate.origins,
-            PARTIAL_ORIGIN if partial else "sepformer:corroborated_pair",
+        origins=tuple(
+            dict.fromkeys(
+                (
+                    *candidate.origins,
+                    *(f"guide:{o}" for o in guide.origins),
+                    PAIR_ORIGIN,
+                )
+            )
         ),
     )
     if not verified_pair(engine, x, old, result) or not confirms_extensions(
