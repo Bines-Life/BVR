@@ -110,6 +110,14 @@ def cached_estimate(
     return result if np.isfinite(power).all() else None
 
 
+def _anchor_slot(strength: np.ndarray, minimum: float) -> int | None:
+    """按候选顺序打破双精度内的平局，所选候选本身仍须满足原门槛。"""
+    best = float(strength.max())
+    if not np.isfinite(best) or best < minimum:
+        return None
+    return int(np.argmax(strength >= max(minimum, best - 1e-12)))
+
+
 def recursive_images(
     x: np.ndarray,
     guides: np.ndarray,
@@ -157,15 +165,19 @@ def recursive_images(
             pool = pool[abs(affinity(pool, np.stack(seeds))).max(1) < 0.28]
         if not len(pool):
             return None
-        old = low(pool)
-        # 必须在宽带和窄带两个视图里都够强，取两者的较小值当 strength
+        # 五人第二轮的 pool 在原始引导轨后面追加了宽带候选。两种模型
+        # 若把同两人合成一条，其自相关也等于 1。用双精度累加再按原顺序
+        # 解平局，避免 float32 归约误差让混合轨抢先一次扣掉两个人。
+        dtype = np.float64 if seeds else np.float32
+        old = low(pool).astype(dtype, copy=False)
         strength = np.minimum(
-            affinity(old, low(primary)).max(1), affinity(old, low(witness)).max(1)
+            affinity(old, low(primary).astype(dtype, copy=False)).max(1),
+            affinity(old, low(witness).astype(dtype, copy=False)).max(1),
         )
-        # 五人假设的第一轮放宽到 0.80，其余都要 >= 0.85
-        if strength.max() < (0.80 if count == 5 and k == 0 else 0.85):
+        slot = _anchor_slot(strength, 0.80 if count == 5 and k == 0 else 0.85)
+        if slot is None:
             return None
-        anchor = pool[int(np.argmax(strength))]
+        anchor = pool[slot]
         seeds.append(anchor)
         remaining = remaining - anchor
     rest = separate(remaining)
